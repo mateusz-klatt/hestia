@@ -127,12 +127,13 @@ class ReceiptReadTests(_Rpc, unittest.IsolatedAsyncioTestCase):
             with self.subTest(refused=refused):
                 self.assert_error(await self.call("list_receipts", refused), "invalid_arguments")
 
-    async def test_a_search_never_confirms_a_number_that_the_answer_hides(self):
+    async def test_a_search_finds_words_but_never_confirms_a_number_that_the_answer_hides(self):
         self.save(BAKERY, raw_shop_name="Alpha 400000123456", items=[("Synthetic bread", "10.00")])
         self.save(MARKET, raw_shop_name="Beta Market", receipt_date="2026-11-19",
                   items=[("Synthetic card 500000123456", "4.00"), ("Synthetic milk", "6.00")])
         self.assertNotIn("4000", (await self.read("list_receipts"))["receipts"][0]["raw_shop_name"])
-        for query, expected in (("4000", []), ("alpha", []), ("5000", []), ("card", []), ("milk", [MARKET]),
+        for query, expected in (("4000", []), ("alpha 4", []), ("\u0664\u0660\u0660", []), ("5000", []), ("card 5", []),
+                                ("alpha", [BAKERY]), ("card", [MARKET]), ("milk", [MARKET]),
                                 ("synthetic", [BAKERY, MARKET])):
             with self.subTest(query=query):
                 self.assertEqual(await self.ids({"query": query}), expected)
@@ -237,6 +238,12 @@ class ReceiptReadTests(_Rpc, unittest.IsolatedAsyncioTestCase):
             {(row.owner, row.subject_id, row.action, json.loads(row.after_json)["via"])
              for row in self.rows(db.BudgetAnalyticsAudit)},
             {("alice", "receipt_viewer", "receipts/" + part, "browser") for part in ("list", "status")})
+        # A read that can't be recorded gives nothing.
+        for failure, code in ((mcp_tools.BudgetAccessDenied(403), "forbidden"), (OSError(), "internal_error")):
+            with mock.patch.object(mcp_tools, "record_delegated_read", side_effect=failure):
+                for name, arguments in calls:
+                    with self.subTest(code=code, name=name):
+                        self.assert_error(await self.call(name, arguments, token=viewer), code)
         # A cursor works only for the person who got it.
         tokens = (None, viewer)
         cursors = [(await self.read("list_receipts", {"limit": 2}, token=token))["next_cursor"] for token in tokens]

@@ -271,6 +271,7 @@ All tools are annotated `destructiveHint: false`. All except `receipt_add` are a
 | `alarm_status` | none | Mode, effective armed state, household and per-member presence, last event, why Auto mode cannot arm, which members it does not count |
 
 `currency` must be three uppercase ASCII letters; only the format is checked. Unknown arguments are rejected.
+The read tools also reject a text with a control character other than tab and newline.
 Amounts are decimal strings. Results are sanitized: control characters are stripped (tab and newline
 are kept) and strings are clipped to 4096 characters, except `cursor` and `next_cursor`. If the
 sanitized result, serialized as compact UTF-8 JSON, exceeds 1 MiB, the tool returns `too_large`. The
