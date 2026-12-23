@@ -1293,7 +1293,8 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_texts_of_a_suggested_payment_need_the_permission_of_the_search(self):
         """Someone who may only add and view receipts doesn't learn what the bank calls a payment (#568)."""
-        texts = {"counterparty": "Synthetic Shop Centre", "title": "Purchase 4711"}
+        # The name fits the shop on the receipt: otherwise the search finds nothing.
+        texts = {"counterparty": "BIEDRONKA Centre", "title": "Purchase 4711"}
         with self.sessions.begin() as session:
             session.add(db.BudgetTransaction(
                 account_id=self.owner_account, entry_reference="suggested", observed_at=1.0, uncertain=False,

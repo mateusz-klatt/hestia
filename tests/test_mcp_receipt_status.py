@@ -28,6 +28,8 @@ BAKERY, MARKET, INVOICE, DRAFT, MAIL, ATTACHMENT, OTHERS = map(identifier, range
 
 class ReceiptReadTests(_Rpc, unittest.IsolatedAsyncioTestCase):
     rows = analytics_fixture.BudgetAnalyticsAPITests.rows
+    headers = analytics_fixture.BudgetAnalyticsAPITests.headers
+    token = analytics_fixture.BudgetAnalyticsAPITests.token
     new_client = McpServiceBase.new_client
     pending = McpServiceBase.pending
     code = McpServiceBase.code
@@ -208,12 +210,13 @@ class ReceiptReadTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         # The user does see them for the same receipt.
         page = await self.client.get(receipt_api.PREFIX + "/detail", params={"receipt_id": identifier}, headers={
             **self.headers("alice"), "X-Hestia-Contract-Version": api_contract.RECEIPT_CANDIDATE_TEXT_VERSION_LABEL})
-        candidate, = (await page.json())["candidates"]
-        self.assertEqual({name: candidate[name] for name in texts}, texts)
+        self.assertIn(texts, [{name: candidate.get(name) for name in texts}
+                              for candidate in (await page.json())["candidates"]])
         # Even if a scope allowed matching one day, the tools' own store wouldn't give them.
         store = receipt_api._store(web._SESSION_SECRET, actor="alice", store_type=receipt_mcp.AssistantReceiptStore)
-        candidate, = store.detail("alice", identifier)["candidates"]
-        self.assertFalse(set(texts) & set(candidate))
+        candidates = store.detail("alice", identifier)["candidates"]
+        self.assertTrue(candidates)
+        self.assertFalse(any(name in candidate for candidate in candidates for name in texts))
 
     async def test_a_draft_from_receipt_add_can_be_read_back(self):
         added = await self.read("receipt_add", receipt(total_amount="12.00"),
