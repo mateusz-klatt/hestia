@@ -4,7 +4,7 @@ Spending has three parts, and each is treated in its own way:
 
 - fixed: mortgages and recurring payments. Each is added once, on its own date, while it is still due;
 - one-off: purchases the owner labelled. They are part of what is spent, but not of the pace;
-- everyday: all the rest. The last 30 full days give its pace.
+- everyday: all the rest. The last 30 full days give its pace, which counts for the rest of today as well.
 
 The parts lead to two results. The budget at the month end follows the rules of ``summary.spent``, where rent
 covers mortgages. The money that can leave the current accounts starts from the balances: blocked purchases are
@@ -20,6 +20,9 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from fractions import Fraction
+from functools import cache, cached_property
+from itertools import combinations
+from operator import itemgetter
 
 from . import analytics_core as core
 from . import forecast as commitments
@@ -27,35 +30,61 @@ from . import money as money_mod
 from . import month_budget as month
 from . import recurring
 from .cashflow import _cutoff_hints
+from .loan_references import loan_debit_kind, normalized_loan_label
 from .mortgage_reminders import MortgageSchedule
 
 PACE_DAYS = 30
 MIN_PACE_DAYS = 14
 _ZERO = "0"
+_NOTHING = Fraction(0)
 _MATCH_DAYS = commitments._MAX_MATCH_DISTANCE
+_LATE_DAYS = 15  # Half a month: later than that, a debit is closer to the next instalment.
+_HISTORY_DAYS = 2 * commitments.LAPSED_AFTER_DAYS
+_RECENT_PAYMENTS = 6  # Enough to tell a series' usual day from the days that weekends moved.
 _REGULAR_GAP_SPREAD = 7
 _NOBODY = money_mod.holder_key(None)
 
 
 @dataclass(frozen=True, repr=False)
-class _Spending:
-    """A booked row that counts as spending. A refund has a negative amount."""
-
-    key: tuple[str, str]
-    day: str
-    amount: str
-    category_id: str | None
-    row: Mapping
-
-
-@dataclass(frozen=True, repr=False)
 class _Payment:
-    """The last payment of a series. The next one is expected to be like it."""
+    """The last payment of a series or a loan. The next one is expected to be like it."""
 
     day: str
     account_id: str | None
     category_id: str | None
     in_budget: bool = True
+
+
+@dataclass(frozen=True, repr=False)
+class _Booked:
+    """A booked debit or refund. A refund has a negative amount."""
+
+    key: tuple[str, str]
+    day: str
+    amount: str
+    category_id: str | None
+    kind: str
+    row: Mapping
+
+    @property
+    def payment(self) -> _Payment:
+        return _Payment(self.day, self.key[0], self.category_id, self.kind == "expense")
+
+    @cached_property
+    def label(self) -> str | None:
+        label = recurring._label((self.row["metadata"] or {}).get("creditor_name"),
+                                 "\n".join(self.row["payload"]["remittance_information"]))
+        return None if label is None else label[2]
+
+    @property
+    def is_one_off(self) -> bool:
+        return core.active_one_off_label(self.row["annotation"], self.amount) is not None
+
+    @property
+    def is_own_transfer(self) -> bool:
+        """Hestia knows or suspects that the money only went to another own account."""
+        return (self.row["transfer"]["status"] not in ("none", "rejected")
+                or self.kind == "transfer" and self.row["effective"]["source"] == "default")
 
 
 @dataclass(frozen=True, repr=False)
@@ -71,22 +100,61 @@ class _Due:
 
 
 @dataclass(frozen=True, repr=False)
+class _Loans:
+    """What the ledger tells about the mortgage schedules."""
+
+    paid: set[tuple[str, str]]  # The schedule and the month of every instalment that is paid.
+    last: Mapping[str, tuple[_Payment, str]]  # The last payment of each schedule, and how much it was.
+    series: set[tuple]  # Series that a schedule stands for. They are not listed on their own.
+    rows: set[tuple[str, str]]  # Debits that paid an instalment without being part of such a series.
+
+
+@dataclass(frozen=True, repr=False)
 class _Pace:
-    """Everyday spending of the last full days, in total and by account."""
+    """Everyday spending of the last full days, in total and by account, and what today has seen so far."""
 
     start: str
     end: str
     days: int
     spent: str
     per_account: Mapping[str, str]
+    today: str
 
-    def over(self, days: int) -> str:
-        """What the same pace costs in so many days. Refunds can outweigh the purchases, but never add money."""
-        return _cents(Fraction(month._max_money(self.spent, _ZERO)) * days / self.days)
+    @property
+    def daily(self) -> Fraction:
+        """Refunds can outweigh the purchases, but they never add money."""
+        return max(Fraction(self.spent), _NOTHING) / self.days
+
+    def expected(self, days: int) -> str:
+        """Everyday spending still to come: what today lacks to the pace, and so many days after it."""
+        today = max(Fraction(self.today), _NOTHING)
+        return _cents(max(self.daily - today, _NOTHING) + self.daily * days)
 
 
 def _cents(value: Fraction) -> str:
     return core._format(round(value * 100), 2)
+
+
+def _closest(day: int, near: date) -> date:
+    """The date closest to ``near`` that falls on this day of a month. A shorter month has it on its last day."""
+    def in_month_of(other):
+        return other.replace(day=min(day, calendar.monthrange(other.year, other.month)[1]))
+
+    same = in_month_of(near)
+    if abs((same - near).days) < _LATE_DAYS:
+        return same
+    other = in_month_of(near.replace(day=1) - timedelta(days=1) if same > near else
+                        near.replace(day=28) + timedelta(days=4))
+    return min(same, other, key=lambda item: abs((item - near).days))
+
+
+def _usual_day(days: Sequence[date]) -> int:
+    """The day of the month a series is paid on. A weekend moves some payments, so the day most of them share counts."""
+    def misses(day):
+        distances = [abs((_closest(day, item) - item).days) for item in days]
+        return sum(distance > 0 for distance in distances), sum(distances)
+
+    return min(dict.fromkeys(item.day for item in reversed(days)), key=misses)
 
 
 def _uncovered(pass_through: Mapping, more: str) -> str:
@@ -134,15 +202,12 @@ class MonthForecast:
         self._mortgage_category_id = mortgage_category_id
         self._closed_accounts = closed_accounts
         self._reference_secret = reference_secret
-        self._latest_keys = {self._latest_key(hint) for hint in self._hints}
-        self._latest: dict[tuple[str, str], _Payment] = {}
-        self._since = (self._today - timedelta(days=PACE_DAYS + _MATCH_DAYS)).isoformat()
-        self._spending: list[_Spending] = []
+        self._recent_keys = {(item.account_id, item.entry_reference)
+                             for hint in self._hints for item in hint.evidence[-_RECENT_PAYMENTS:]}
+        self._recent: dict[tuple[str, str], _Payment] = {}
+        self._since = (self._today - timedelta(days=_HISTORY_DAYS)).isoformat()
+        self._booked: list[_Booked] = []
         self._first_day: str | None = None
-
-    @staticmethod
-    def _latest_key(hint):
-        return hint.evidence[-1].account_id, hint.evidence[-1].entry_reference
 
     def observe(self, row: Mapping, *, direction: str, kind: str, category_id: str | None, amount: str,
                 report_date: str) -> None:
@@ -150,14 +215,14 @@ class MonthForecast:
         if self._first_day is None or report_date < self._first_day:
             self._first_day = report_date
         key = row["account_id"], row["entry_reference"]
-        if key in self._latest_keys:
-            self._latest[key] = _Payment(report_date, row["account_id"], category_id, kind == "expense")
+        if key in self._recent_keys:
+            self._recent[key] = _Payment(report_date, row["account_id"], category_id, kind == "expense")
         if report_date < self._since:
             return
-        if direction == "DBIT" and kind == "expense":
-            self._spending.append(_Spending(key, report_date, amount, category_id, row))
-        elif direction == "CRDT" and kind == "refund":
-            self._spending.append(_Spending(key, report_date, core.negate_money(amount), category_id, row))
+        if direction == "DBIT":
+            self._booked.append(_Booked(key, report_date, amount, category_id, kind, row))
+        elif kind == "refund":
+            self._booked.append(_Booked(key, report_date, core.negate_money(amount), category_id, kind, row))
 
     def evaluate(self, budget: Mapping) -> dict | None:
         """The ``forecast`` of a configured current month, or ``None`` while the history is too short for a pace."""
@@ -166,7 +231,7 @@ class MonthForecast:
         if pace is None:
             return None
         days_left = calendar.monthrange(self._today.year, self._today.month)[1] - self._today.day
-        everyday = pace.over(days_left)
+        everyday = pace.expected(days_left)
         due.sort(key=lambda item: (self._step(item), item.expected_date, item.label, item.amount))
         pass_through = budget["pass_through"]
         takes = list(self._budget_amounts(due, pass_through))
@@ -206,8 +271,8 @@ class MonthForecast:
                 } for item, take in zip(due, takes)],
             },
             "everyday": {
-                "start": pace.start, "end": pace.end, "days": pace.days, "spent": pace.spent, "daily": pace.over(1),
-                "days_left": days_left, "expected": everyday,
+                "start": pace.start, "end": pace.end, "days": pace.days, "spent": pace.spent,
+                "daily": _cents(pace.daily), "days_left": days_left, "expected": everyday,
             },
             "month_end": {"spent": month_spent, "remaining": month._sub_money(available, month_spent)},
             "runs_out_on": runs_out_on,
@@ -223,71 +288,106 @@ class MonthForecast:
         active, lapsed, _, _ = commitments._partition_hints(
             self._hints, self._today, stale, owner=self._owner, reference_secret=self._reference_secret,
             enforce_limit=False)
-        matches, matched_hints = commitments._select_matches(*commitments._bucket_matches(
-            commitments._candidate_matches(self._schedules, active, include_late_paid_links=False)))
-        auto_paid = commitments._linked_auto_paid(self._schedules, [*active, *lapsed])
-        rows = {(item.account_id, item.entry_reference)
-                for hint in self._hints for item in (*hint.evidence, *hint.match_evidence)}
-        due = [*self._recurring_due(active, matched_hints, rows), *self._instalments_due(matches, auto_paid, rows)]
-        return rows, due
+        series = [*active, *lapsed]
+        loans = self._loans(active, series)
+        rows = self._keys(series) | loans.rows
+        return rows, [*self._instalments_due(loans), *self._recurring_due(series, loans.series, rows)]
 
-    def _recurring_due(self, active, matched_hints, rows) -> Iterator[_Due]:
+    @staticmethod
+    def _keys(series) -> set[tuple[str, str]]:
+        return {(item.account_id, item.entry_reference)
+                for active in series for item in (*active.hint.evidence, *active.hint.match_evidence)}
+
+    def _payments(self, hint) -> list[_Payment]:
+        """The last payments of a series, the newest at the end."""
+        return [self._recent.get((item.account_id, item.entry_reference), _Payment(item.date, item.account_id, None))
+                for item in hint.evidence[-_RECENT_PAYMENTS:]]
+
+    # Recurring payments
+
+    def _recurring_due(self, series, covered, rows) -> Iterator[_Due]:
         by_label = defaultdict(list)
-        for item in self._spending:
-            if item.key not in rows and not item.amount.startswith("-"):
-                by_label[self._label(item.row)].append(item)
-        for series in active:
-            hint = series.hint
-            if hint.matching_only or series.key in matched_hints or self._closed_accounts.issuperset(hint.account_ids):
+        for item in sorted(self._booked, key=lambda item: item.day):
+            if item.kind == "expense" and item.key not in rows:
+                by_label[item.label].append(item)
+        for active in series:
+            hint = active.hint
+            if hint.matching_only or active.key in covered:
                 continue
-            last = self._last(hint)
-            if moved := self._moved(hint, last.day, by_label[hint.normalized_label]):
-                rows.update(item.key for item in moved)
-                latest = max(moved, key=lambda item: item.day)
-                last = _Payment(latest.day, latest.key[0], latest.category_id)
-            if last.day[:7] < self._month:
-                yield _Due(self._in_this_month(last.day), hint.label, series.amount, last,
+            payments = self._payments(hint)
+            moved = self._moved(hint, payments[-1].day, by_label[hint.normalized_label])
+            for item in moved:
+                rows.add(item.key)
+                by_label[hint.normalized_label].remove(item)
+                payments.append(item.payment)
+            last = payments[-1]
+            if self._ended(last) or (not moved and self._closed_accounts.issuperset(hint.account_ids)):
+                continue
+            usual = _usual_day([date.fromisoformat(item.day) for item in payments[-_RECENT_PAYMENTS:]])
+            # The payment belongs to the closest usual day. That can be one of the month before or after.
+            if _closest(usual, date.fromisoformat(last.day)).isoformat()[:7] < self._month:
+                yield _Due(self._in_this_month(usual), hint.label, moved[-1].amount if moved else active.amount, last,
                            approximate=hint.max_gap_days - hint.min_gap_days > _REGULAR_GAP_SPREAD)
 
-    def _last(self, hint) -> _Payment:
-        key = self._latest_key(hint)
-        return self._latest.get(key, _Payment(hint.last_date, key[0], None))
-
     @staticmethod
-    def _label(row):
-        label = recurring._label((row["metadata"] or {}).get("creditor_name"),
-                                 "\n".join(row["payload"]["remittance_information"]))
-        return None if label is None else label[2]
-
-    @staticmethod
-    def _moved(hint, last_day, candidates):
+    def _moved(hint, last_day, candidates) -> list[_Booked]:
         """Payments of a series that now come from another account. Until three of them are there, the old account's
         series still looks due, and the payment would count twice."""
-        amount = Fraction(hint.amount)
-        return [item for item in candidates
-                if item.key[0] not in hint.account_ids and item.day > last_day
-                and recurring._within_bridge_drift(Fraction(item.amount), amount)]
-
-    def _instalments_due(self, matches, auto_paid, rows) -> Iterator[_Due]:
-        series = defaultdict(list)
-        for match in matches:
-            if self._pays(match):
-                series[match.schedule.schedule_id].append(match)
-        unpaid = []
-        for schedule in self._schedules:
-            paid_months = schedule.paid_months | auto_paid.get(schedule.schedule_id, frozenset())
-            paid_dates = {match.due for match in series[schedule.schedule_id]}
-            unpaid.extend((due, schedule) for due in self._due_dates(schedule)
-                          if due[:7] not in paid_months and due not in paid_dates)
-        for due, schedule in sorted(unpaid, key=lambda item: (item[0], item[1].schedule_id)):
-            debit = self._instalment_debit(schedule, due, rows)
-            if debit is not None:
-                rows.add(debit)
+        amount, previous, found = Fraction(hint.amount), date.fromisoformat(last_day), []
+        for item in candidates:
+            days = (date.fromisoformat(item.day) - previous).days
+            if (item.key[0] in hint.account_ids or days <= 0
+                    or not recurring._within_bridge_drift(Fraction(item.amount), amount)):
                 continue
-            known = [self._last(match.active.hint) for match in series[schedule.schedule_id]]
-            yield _Due(due, schedule.label, schedule.amount,
-                       known[0] if known else _Payment(due, None, self._mortgage_category_id),
-                       schedule_id=schedule.schedule_id)
+            if days > commitments.LAPSED_AFTER_DAYS:
+                break
+            previous += timedelta(days=days)
+            found.append(item)
+        return found
+
+    def _ended(self, last: _Payment) -> bool:
+        """The series had already ended when its account was last read."""
+        read_at = self._account_timestamps.get(last.account_id, ())
+        read, _ = commitments._freshness({last.account_id: read_at}, self._today)
+        known = self._today if read is None else date.fromisoformat(read)
+        return (known - date.fromisoformat(last.day)).days > commitments.LAPSED_AFTER_DAYS
+
+    # Mortgages
+
+    def _loans(self, active, series) -> _Loans:
+        """Which payments belong to which mortgage schedule."""
+        matches, matched = commitments._select_matches(*commitments._bucket_matches(
+            commitments._candidate_matches(self._schedules, active, include_late_paid_links=False)))
+        # With an insurance in the same schedule, the larger amount is the instalment.
+        own = {match.schedule.schedule_id: match for match in
+               sorted(filter(self._pays, matches), key=lambda match: Fraction(match.active.amount))}
+        paid = {(schedule_id, period) for schedule_id, periods in
+                commitments._linked_auto_paid(self._schedules, series).items() for period in periods}
+        paid.update((schedule_id, period) for schedule_id, match in own.items() for period in self._periods(match))
+        debits = self._instalment_debits(own, paid, self._keys(item for item in series if item.key in matched),
+                                         self._keys(series))
+        rows = {item.key for items in debits.values() for item in items}
+        last = self._last_instalments(own, debits)
+        covered = {match.active.key for match in matches if self._pays(match) or self._is_included(match, last)}
+        covered.update(item.key for item in series
+                       if (item.hint.evidence[-1].account_id, item.hint.evidence[-1].entry_reference) in rows)
+        return _Loans(paid | debits.keys(), last, covered, rows)
+
+    def _periods(self, match) -> Iterator[str]:
+        """The months whose instalment a series has paid lately."""
+        yield match.due[:7]
+        for item in match.active.hint.evidence:
+            if item.date >= self._since and (due := self._due_for(match.schedule, item.date)[0]) is not None:
+                yield due[:7]
+
+    def _last_instalments(self, own, debits) -> dict[str, tuple[_Payment, str]]:
+        """The last payment of each schedule, and how much it was."""
+        found = {schedule_id: (self._payments(match.active.hint)[-1], match.active.amount)
+                 for schedule_id, match in own.items()}
+        for (schedule_id, _), items in debits.items():
+            if schedule_id not in found or found[schedule_id][0].day < items[0].day:
+                found[schedule_id] = items[0].payment, self._total(items)
+        return found
 
     @staticmethod
     def _pays(match) -> bool:
@@ -295,28 +395,98 @@ class MonthForecast:
         return (match.match_type != "linked" or match.active.loan_kind not in ("insurance", "other_insurance")
                 or commitments._within_inferred_amount(match.active.amount, match.schedule.amount))
 
+    @staticmethod
+    def _is_included(match, last) -> bool:
+        """The schedule's amount contains this insurance if the instalment alone is further away from it."""
+        if match.schedule.schedule_id not in last:
+            return False
+        missing = Fraction(match.schedule.amount) - Fraction(last[match.schedule.schedule_id][1])
+        return abs(missing - Fraction(match.active.amount)) < abs(missing)
+
+    def _instalment_debits(self, own, paid, matched_rows, series_rows) -> dict[tuple[str, str], tuple[_Booked, ...]]:
+        """The debits that paid an instalment without belonging to a matched series. Each debit pays one instalment,
+        and the best fit comes first."""
+        offers = []
+        for schedule, items, late_days in self._offers(own, matched_rows, series_rows):
+            due, distance = self._due_for(schedule, items[0].day, late_days)
+            if due is not None:
+                difference = abs(Fraction(self._total(items)) - Fraction(schedule.amount))
+                offers.append(((distance > _MATCH_DAYS, difference, len(items), distance, due, schedule.schedule_id,
+                                [item.key for item in items]), items))
+        found, used = {}, set()
+        for (*_, due, schedule_id, keys), items in sorted(offers, key=itemgetter(0)):
+            instalment = schedule_id, due[:7]
+            if instalment not in paid and instalment not in found and used.isdisjoint(keys):
+                found[instalment] = items
+                used.update(keys)
+        return found
+
+    def _offers(self, own, matched_rows, series_rows) -> Iterator[tuple[MortgageSchedule, tuple[_Booked, ...], int]]:
+        """The debits that could pay an instalment of a schedule, and how many days late they can be.
+
+        A loan's debit needs about the right amount, because rates change. The bank can also book capital and
+        interest apart, on the same day. Any other debit needs exactly the right amount.
+        """
+        loans = defaultdict(list)
+        says_loan = cache(lambda label: loan_debit_kind(normalized_loan_label(label)) == "instalment")
+        for item in self._booked if self._schedules else ():
+            if item.kind == "refund" or item.key in matched_rows or item.is_one_off:
+                continue
+            # The owner's category or the bank's label says that this debit pays a loan.
+            if self._is_mortgage(item.category_id) or (not item.is_own_transfer and says_loan(item.label or "")):
+                loans[item.key[0], item.day].append(item)
+            elif item.key not in series_rows and self._can_be_loan_debit(item):
+                yield from ((schedule, (item,), _MATCH_DAYS) for schedule in self._schedules
+                            if schedule.amount == item.amount)
+        for same_day in loans.values():
+            for items in (*combinations(same_day, 1), *combinations(same_day, 2)):
+                amount = self._total(items)
+                # A schedule with a series of its own isn't paid by another series.
+                other_series = not series_rows.isdisjoint(item.key for item in items)
+                yield from ((schedule, items, _LATE_DAYS) for schedule in self._schedules
+                            if not (other_series and schedule.schedule_id in own)
+                            and commitments._within_inferred_amount(amount, schedule.amount))
+
+    def _can_be_loan_debit(self, item) -> bool:
+        """Nothing says that this debit is something else."""
+        return not item.is_own_transfer and (item.category_id is None or self._mortgage_category_id is None)
+
+    @staticmethod
+    def _total(items) -> str:
+        return month._sum_money_checked(item.amount for item in items)
+
+    @staticmethod
+    def _due_for(schedule, day: str, late_days: int = _LATE_DAYS) -> tuple[str | None, int]:
+        """The due date a debit on this day can belong to, and the days between them. It can come a few days early."""
+        for offset in (-1, 0, 1):
+            due = commitments._due_date(schedule, month._shift_period(day[:7], offset))
+            if due is not None:
+                late = (date.fromisoformat(day) - date.fromisoformat(due)).days
+                if -_MATCH_DAYS <= late <= late_days:
+                    return due, abs(late)
+        return None, 0
+
+    def _instalments_due(self, loans) -> Iterator[_Due]:
+        for schedule in self._schedules:
+            like, _ = loans.last.get(schedule.schedule_id, (_Payment("", None, self._mortgage_category_id), _ZERO))
+            for due in self._due_dates(schedule):
+                if due[:7] not in schedule.paid_months and (schedule.schedule_id, due[:7]) not in loans.paid:
+                    yield _Due(due, schedule.label, schedule.amount, like, schedule_id=schedule.schedule_id)
+
     def _due_dates(self, schedule) -> Iterator[str]:
-        """This month's due date, and one from the last days of the previous month: a weekend can move its debit."""
+        """This month's due date, and last month's for a few days after it: a weekend can move its debit."""
         for period in (month._shift_period(self._month, -1), self._month):
             due = commitments._due_date(schedule, period)
             if due is not None and (period == self._month
                                     or (self._today - date.fromisoformat(due)).days <= _MATCH_DAYS):
                 yield due
 
-    def _instalment_debit(self, schedule, due, rows):
-        """The closest debit of exactly this amount around the due date. It may be too new to form a series."""
-        day = date.fromisoformat(due)
-        found = [(distance, item.day, item.key) for item in self._spending
-                 if item.amount == schedule.amount and item.key not in rows
-                 and (distance := abs((date.fromisoformat(item.day) - day).days)) <= _MATCH_DAYS]
-        return min(found)[2] if found else None
-
     def _is_mortgage(self, category_id) -> bool:
         return category_id is not None and category_id == self._mortgage_category_id
 
-    def _in_this_month(self, day: str) -> str:
+    def _in_this_month(self, day: int) -> str:
         last_day = calendar.monthrange(self._today.year, self._today.month)[1]
-        return self._today.replace(day=min(int(day[8:10]), last_day)).isoformat()
+        return self._today.replace(day=min(day, last_day)).isoformat()
 
     def _step(self, item: _Due) -> str:
         """The day a payment is added on: an overdue one can come today at the earliest."""
@@ -346,21 +516,17 @@ class MonthForecast:
         days = (end - start).days + 1
         if days < MIN_PACE_DAYS:
             return None
-        amounts = defaultdict(list)
-        for item in self._spending:
-            if start.isoformat() <= item.day <= end.isoformat() and self._is_everyday(item, fixed_rows):
-                amounts[item.key[0]].append(item.amount)
+        amounts, today = defaultdict(list), []
+        for item in self._booked:
+            if item.day >= start.isoformat() and self._is_everyday(item, fixed_rows):
+                (amounts[item.key[0]] if item.day <= end.isoformat() else today).append(item.amount)
         per_account = {account_id: month._sum_money_checked(values) for account_id, values in amounts.items()}
         return _Pace(start.isoformat(), end.isoformat(), days, month._sum_money_checked(per_account.values()),
-                     per_account)
+                     per_account, month._sum_money_checked(today))
 
     def _is_everyday(self, item, fixed_rows) -> bool:
-        if item.key in fixed_rows or self._is_mortgage(item.category_id):
-            return False
-        if core.active_one_off_label(item.row["annotation"], item.amount) is not None:
-            return False
-        return not any(schedule.amount == item.amount and commitments._schedule_debit_matches(schedule, item.day)
-                       for schedule in self._schedules)
+        return (item.kind in ("expense", "refund") and item.key not in fixed_rows
+                and not self._is_mortgage(item.category_id) and not item.is_one_off)
 
     # What the bank has not booked yet
 
@@ -390,16 +556,16 @@ class MonthForecast:
     # Results
 
     def _days(self, spent, due, takes, pace, days_left) -> list[dict]:
-        """The month's spending at the start and at the end of each day from today on."""
+        """The month's spending by the end of each day from today on, without and with that day's fixed payments."""
         fixed = defaultdict(list)
         for item, take in zip(due, takes):
             fixed[self._step(item)].append(take)
         days = []
         for offset in range(days_left + 1):
             day = (self._today + timedelta(days=offset)).isoformat()
-            before = month._add_money(spent, pace.over(offset))
+            before = month._add_money(spent, pace.expected(offset))
             spent = month._sum_money_checked((spent, *fixed[day]))
-            days.append({"date": day, "before": before, "after": month._add_money(spent, pace.over(offset))})
+            days.append({"date": day, "before": before, "after": month._add_money(spent, pace.expected(offset))})
         return days
 
     def _savings(self, pace, everyday, due, blocked, free) -> dict | None:

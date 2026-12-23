@@ -5211,7 +5211,7 @@ export interface components {
         };
         /**
          * BudgetAnalyticsMonthForecastDay
-         * @description The month's spending on one day. Fixed payments of that day are the step between before and after.
+         * @description The month's spending by the end of one day. Its fixed payments are the step between before and after.
          */
         BudgetAnalyticsMonthForecastDay: {
             /** After */
@@ -5248,7 +5248,7 @@ export interface components {
             end: string;
             /**
              * Expected
-             * @description The same pace over days_left. Rounded once, so it can differ slightly from daily times days_left.
+             * @description Everyday spending still to come: the pace for every day of days_left, and what today still lacks to it.
              */
             expected: string;
             /**

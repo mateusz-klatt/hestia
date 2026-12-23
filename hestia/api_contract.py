@@ -4000,7 +4000,8 @@ class BudgetAnalyticsMonthForecastEveryday(BaseModel):
         description="spent divided by days, rounded to 2 decimals. Never below 0.")]
     days_left: Annotated[int, Field(ge=0, le=30, description="Days of the month after today.")]
     expected: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
-        description="The same pace over days_left. Rounded once, so it can differ slightly from daily times days_left.")]
+        description="Everyday spending still to come: the pace for every day of days_left, and what today still lacks "
+                    "to it.")]
 
 
 class BudgetAnalyticsMonthForecastMonthEnd(BaseModel):
@@ -4010,7 +4011,7 @@ class BudgetAnalyticsMonthForecastMonthEnd(BaseModel):
 
 
 class BudgetAnalyticsMonthForecastDay(BaseModel):
-    """The month's spending on one day. Fixed payments of that day are the step between before and after."""
+    """The month's spending by the end of one day. Its fixed payments are the step between before and after."""
     model_config = _READ
     date: str
     before: BudgetAnalyticsMonthlyBudgetMoney

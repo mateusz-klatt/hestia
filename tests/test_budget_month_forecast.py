@@ -36,14 +36,14 @@ def noon(day):
 
 
 def tx(reference, amount, day, *, account="acc-a", category="cat-food", kind="expense", booked=None, name=None,
-       label=None, currency="PLN"):
+       label=None, currency="PLN", source="manual", transfer="none"):
     """A booked row. ``day`` is the day of purchase and ``booked`` the day the bank booked it."""
     credit = kind in ("income", "refund")
     annotation = {"version": 1, "mode": "manual", "category_id": category, "kind": kind, "stale": False, "label": label}
     return _tx(account, reference, amount=amount, currency=currency, direction="CRDT" if credit else "DBIT",
-               booking_date=booked or day, transaction_date=day, kind=kind, category_id=category, source="manual",
+               booking_date=booked or day, transaction_date=day, kind=kind, category_id=category, source=source,
                annotation=annotation, metadata=None if name is None else {"creditor_name": name},
-               observed_at=noon("2026-11-01"))
+               transfer_status=transfer, observed_at=noon("2026-11-01"))
 
 
 def series(label, amount, *days, account="acc-a", category="cat-home", booked_after=0, **changes):
@@ -82,11 +82,12 @@ EVERYDAY = (tx("october", "500", "2026-10-15"), tx("november", "2500", "2026-11-
 
 class ForecastCase(unittest.TestCase):
     def evaluate(self, *rows, today="2026-11-10", hints=(), schedules=(), accounts=(), settings=SETTINGS,
-                 currency="PLN", closed=(), secret=None, stale=(), rent_estimate=True):
+                 currency="PLN", closed=(), secret=None, stale=(), unread=(), rent_estimate=True):
         """The whole month budget with its forecast. Every case checks that the published figures add up."""
         now = noon(today)
         timestamps = {name: (now - 3600, now - 3600) for name in ("acc-a", "acc-b", "acc-c")}
         timestamps.update({name: (noon("2026-10-01"),) * 2 for name in stale})
+        timestamps.update({name: (None, None) for name in unread})
         overview = money.evaluate_money(
             evaluated_at=now, accounts=accounts, transactions=rows, categories=CATEGORIES, settings=settings)
         pass_through = settings.pass_through
@@ -149,23 +150,24 @@ class ForecastCase(unittest.TestCase):
 class EverydayTests(ForecastCase):
     def test_left_now_minus_the_pace_and_the_fixed_payments_gives_the_month_end(self):
         gym, hint = series("Gym", "300", "2026-08-20", "2026-09-20", "2026-10-20")
-        budget = self.evaluate(*BASE, *EVERYDAY, *gym, hints=[hint])
+        budget = self.evaluate(*BASE, *EVERYDAY, *gym, hints=[hint], accounts=[account(now=noon("2026-11-10"))])
         self.assertEqual(budget["summary"], {"start_budget": "8000", "spent": "2500", "remaining": "5500"})
         result = budget["forecast"]
         self.assertEqual(result["everyday"], {
             "start": "2026-10-11", "end": "2026-11-09", "days": 30, "spent": "3000", "daily": "100",
-            "days_left": 20, "expected": "2000"})
+            "days_left": 20, "expected": "2100"})
         self.assertEqual(result["fixed"], {"amount": "300", "budget_amount": "300", "items": [{
             "source": "recurring", "schedule_id": None, "label": "Gym", "amount": "300", "budget_amount": "300",
             "expected_date": "2026-11-20", "overdue": False, "approximate": False}]})
-        self.assertEqual(result["month_end"], {"spent": "4800", "remaining": "3200"})
+        self.assertEqual(result["month_end"], {"spent": "4900", "remaining": "3100"})
         self.assertEqual((result["status"], result["budget"], result["expected_income"], result["runs_out_on"]),
                          ("within_budget", "8000", "0", None))
-        self.assertIsNone(result["savings"])
+        self.assertEqual(result["savings"], {"status": "available", "left_now": "5000", "still_to_pay": "2400",
+                                             "spare": "2600", "holders": []})
         days = {day["date"]: (day["before"], day["after"]) for day in result["days"]}
-        self.assertEqual(days["2026-11-10"], ("2500", "2500"))
-        self.assertEqual(days["2026-11-19"], ("3400", "3400"))
-        self.assertEqual(days["2026-11-20"], ("3500", "3800"))
+        self.assertEqual(days["2026-11-10"], ("2600", "2600"))
+        self.assertEqual(days["2026-11-19"], ("3500", "3500"))
+        self.assertEqual(days["2026-11-20"], ("3600", "3900"))
         # Older clients still read their own pace.
         self.assertEqual(budget["pace"]["projected_month_spend"], {"numerator": "75000", "denominator": 10})
 
@@ -186,13 +188,31 @@ class EverydayTests(ForecastCase):
         # The sofa and today's purchase are spent, but they don't make the rest of the month dearer.
         self.assertEqual(result["spent"], "3430")
 
+    def test_today_counts_until_it_reaches_the_pace(self):
+        # The pace is 100 a day. Up to that amount, today's purchases were expected.
+        for spent, expected, remaining in (("40", "2060", "3400"), ("100", "2000", "3400"), ("250", "2000", "3250")):
+            with self.subTest(spent=spent):
+                result = self.forecast(*BASE, *EVERYDAY, tx("today", spent, "2026-11-10"))
+                self.assertEqual((result["everyday"]["expected"], result["month_end"]["remaining"]),
+                                 (expected, remaining))
+        # Money that comes back today is no reason to spend more.
+        result = self.forecast(*BASE, *EVERYDAY, tx("back", "30", "2026-11-10", kind="refund"))
+        self.assertEqual((result["everyday"]["expected"], result["month_end"]["remaining"]), ("2100", "3430"))
+
     def test_an_instalment_outside_the_mortgage_category_is_not_everyday(self):
-        rows = (*BASE, *EVERYDAY, tx("transfer-to-bank", "1500.00", "2026-10-22", category="cat-home"))
-        self.assertEqual(self.forecast(*rows)["everyday"]["spent"], "4500")
-        result = self.forecast(*rows, schedules=[schedule(due_day=20, paid=("2026-10", "2026-11"))])
-        self.assertEqual(result["everyday"]["spent"], "3000")
-        far = self.forecast(*rows, schedules=[schedule(due_day=5, paid=("2026-10", "2026-11"))])
-        self.assertEqual(far["everyday"]["spent"], "4500")
+        def everyday(*schedules, settings=SETTINGS, category=None, name=None):
+            row = tx("transfer-to-bank", "1500.00", "2026-10-22", category=category, name=name)
+            return self.forecast(*BASE, *EVERYDAY, row, schedules=schedules, settings=settings)["everyday"]["spent"]
+
+        paid = schedule(due_day=20, paid=("2026-10", "2026-11"))
+        self.assertEqual(everyday(), "4500")
+        self.assertEqual(everyday(paid), "3000")
+        self.assertEqual(everyday(schedule(due_day=20, start="2026-11-01")), "4500")
+        self.assertEqual(everyday(paid, category="cat-home"), "4500")
+        self.assertEqual(everyday(paid, category="cat-home", name="RATA KREDYTU 7"), "3000")
+        self.assertEqual(everyday(schedule(due_day=5, paid=("2026-10", "2026-11")), name="RATA KREDYTU 7"), "4500")
+        without_rent = month_budget.MonthBudgetSettings(income_category_ids=("cat-salary",))
+        self.assertEqual(everyday(paid, category="cat-home", settings=without_rent), "3000")
 
     def test_more_refunds_than_purchases_never_add_money(self):
         result = self.forecast(*BASE, tx("small", "500", "2026-11-02"), tx("back", "800", "2026-11-03", kind="refund"))
@@ -202,11 +222,11 @@ class EverydayTests(ForecastCase):
 
     def test_first_and_last_day_of_the_month(self):
         first = self.forecast(*BASE, tx("october", "3000", "2026-10-15"), today="2026-11-01")
-        self.assertEqual((first["everyday"]["days_left"], first["everyday"]["expected"]), (29, "2900"))
-        self.assertEqual((first["spent"], first["month_end"]["remaining"]), ("0", "5100"))
-        last = self.forecast(*BASE, *EVERYDAY, today="2026-11-30")
-        self.assertEqual((last["everyday"]["days_left"], last["everyday"]["expected"]), (0, "0"))
-        self.assertEqual(last["days"], [{"date": "2026-11-30", "before": "2500", "after": "2500"}])
+        self.assertEqual((first["everyday"]["days_left"], first["everyday"]["expected"]), (29, "3000"))
+        self.assertEqual((first["spent"], first["month_end"]["remaining"]), ("0", "5000"))
+        last = self.forecast(*BASE, *EVERYDAY, tx("today", "33.33", "2026-11-30"), today="2026-11-30")
+        self.assertEqual((last["everyday"]["days_left"], last["everyday"]["expected"]), (0, "50"))
+        self.assertEqual(last["days"], [{"date": "2026-11-30", "before": "2583.33", "after": "2583.33"}])
 
     def test_a_short_history_shortens_the_window_and_a_very_short_one_gives_no_forecast(self):
         salary = BASE[1]
@@ -220,7 +240,7 @@ class EverydayTests(ForecastCase):
     def test_the_expected_amount_is_rounded_once(self):
         result = self.forecast(*BASE, tx("one", "1000", "2026-11-05"), today="2026-11-23")
         self.assertEqual((result["everyday"]["daily"], result["everyday"]["days_left"], result["everyday"]["expected"]),
-                         ("33.33", 7, "233.33"))
+                         ("33.33", 7, "266.67"))
 
     def test_currencies_stay_apart(self):
         gym, hint = series("Gym", "300", "2026-08-20", "2026-09-20", "2026-10-20")
@@ -234,14 +254,14 @@ class EverydayTests(ForecastCase):
 
 class StatusTests(ForecastCase):
     def test_runs_out_on_the_day_the_budget_is_used_up(self):
-        # 2500 spent and 100 a day: 3000 is reached after five days.
+        # 2500 spent and 100 a day from today on: 3000 is reached on the fifth day.
         salary = tx("salary", "3000", "2026-11-01", category="cat-salary", kind="income")
         result = self.forecast(BASE[0], salary, *EVERYDAY)
-        self.assertEqual((result["status"], result["runs_out_on"]), ("runs_out", "2026-11-15"))
-        self.assertEqual(result["month_end"], {"spent": "4500", "remaining": "-1500"})
+        self.assertEqual((result["status"], result["runs_out_on"]), ("runs_out", "2026-11-14"))
+        self.assertEqual(result["month_end"], {"spent": "4600", "remaining": "-1600"})
 
     def test_a_fixed_payment_can_be_what_runs_the_budget_out(self):
-        gym, hint = series("Gym", "3400", "2026-08-20", "2026-09-20", "2026-10-20")
+        gym, hint = series("Gym", "3300", "2026-08-20", "2026-09-20", "2026-10-20")
         result = self.forecast(*BASE, *EVERYDAY, *gym, hints=[hint])
         self.assertEqual((result["status"], result["runs_out_on"]), ("within_budget", None))
         salary = tx("salary", "6800", "2026-11-01", category="cat-salary", kind="income")
@@ -274,12 +294,35 @@ class RecurringTests(ForecastCase):
         result = self.forecast(*BASE, *EVERYDAY, *gym, hints=[hint])
         self.assertEqual(self.due(result), [("Gym", "300", "2026-11-30")])
 
+    def test_a_weekend_can_move_a_payment_into_another_month(self):
+        # October's 900 came on 2 November, because 31 October was a Saturday. November's 200 left on 30 October.
+        late, late_hint = series("Kindergarten", "900", "2026-07-31", "2026-08-31", "2026-09-30", "2026-11-02")
+        early, early_hint = series("Music school", "200", "2026-08-01", "2026-09-01", "2026-10-01", "2026-10-30")
+        for today in ("2026-11-03", "2026-11-10", "2026-11-29"):
+            with self.subTest(today=today):
+                result = self.forecast(*BASE, *EVERYDAY, *late, *early, hints=[late_hint, early_hint], today=today)
+                self.assertEqual(self.due(result), [("Kindergarten", "900", "2026-11-30")])
+
+    def test_the_usual_day_is_the_one_that_most_payments_share(self):
+        for today, expected, days in (
+            # The last days of October, January and February were on a weekend.
+            ("2027-03-10", "2027-03-31",
+             ("2026-09-30", "2026-11-02", "2026-11-30", "2026-12-31", "2027-02-01", "2027-03-01")),
+            ("2027-02-10", "2027-02-28", ("2026-11-30", "2026-12-31", "2027-01-31")),
+            # The payment moved from the 5th to the 12th.
+            ("2026-11-10", "2026-11-12", ("2026-06-05", "2026-07-05", "2026-08-12", "2026-09-12", "2026-10-12")),
+        ):
+            with self.subTest(today=today):
+                gym, hint = series("Gym", "300", *days)
+                self.assertEqual(self.due(self.forecast(*BASE, *gym, hints=[hint], today=today)),
+                                 [("Gym", "300", expected)])
+
     def test_a_late_payment_is_added_today(self):
         gym, hint = series("Gym", "300", "2026-08-05", "2026-09-05", "2026-10-05")
         result = self.forecast(*BASE, *EVERYDAY, *gym, hints=[hint])
         self.assertEqual([(item["expected_date"], item["overdue"]) for item in result["fixed"]["items"]],
                          [("2026-11-05", True)])
-        self.assertEqual(result["days"][0], {"date": "2026-11-10", "before": "2500", "after": "2800"})
+        self.assertEqual(result["days"][0], {"date": "2026-11-10", "before": "2600", "after": "2900"})
         # No payment for over 45 days: the series has ended.
         gone = self.forecast(*BASE, *EVERYDAY, *gym, hints=[hint], today="2026-11-20")
         self.assertEqual(self.due(gone), [])
@@ -289,6 +332,15 @@ class RecurringTests(ForecastCase):
         self.assertEqual(self.due(self.forecast(*BASE, *EVERYDAY, *gym, hints=[hint])), [])
         result = self.forecast(*BASE, *EVERYDAY, *gym, hints=[hint], stale=["acc-a"])
         self.assertEqual(self.due(result), [("Gym", "300", "2026-11-05")])
+
+    def test_a_series_that_had_ended_before_the_account_was_last_read_stays_ended(self):
+        # The account was last read on 1 October, 46 days after the last payment.
+        gym, hint = series("Gym", "300", "2026-06-16", "2026-07-16", "2026-08-16")
+        self.assertEqual(self.due(self.forecast(*BASE, *EVERYDAY, *gym, hints=[hint], stale=["acc-a"])), [])
+        # Without a time of reading, the 45 days count until today.
+        club, club_hint = series("Club", "40", "2026-08-05", "2026-09-05", "2026-10-05")
+        result = self.forecast(*BASE, *EVERYDAY, *gym, *club, hints=[hint, club_hint], unread=["acc-a"])
+        self.assertEqual(self.due(result), [("Club", "40", "2026-11-05")])
 
     def test_varying_days_are_marked_as_approximate(self):
         gym, hint = series("Gym", "300", "2026-08-10", "2026-09-17", "2026-10-14")
@@ -328,10 +380,31 @@ class RecurringTests(ForecastCase):
         now = noon("2026-11-10")
         moved = tx("moved", "300", "2026-10-28", account="acc-b", name="Gym", category="cat-mortgage")
         accounts = [account(now=now, holder=ANNA), account("acc-b", now=now, holder=BEN)]
-        result = self.forecast(*BASE, *EVERYDAY, *gym, moved, hints=[hint], accounts=accounts, today="2026-11-10")
+        rows = (*BASE, *EVERYDAY, *gym)
+        result = self.forecast(*rows, moved, hints=[hint], accounts=accounts, today="2026-11-10")
         self.assertEqual((self.due(result), result["everyday"]["spent"]), ([("Gym", "300", "2026-11-28")], "3000"))
         self.assertEqual([(part["holder"], part["still_to_pay"]) for part in result["savings"]["holders"]],
-                         [(ANNA, "2000"), (BEN, "300")])
+                         [(ANNA, "2100"), (BEN, "300")])
+        # The old account's last payment is over 45 days ago by now, but the new one's isn't.
+        dearer = tx("moved", "310", "2026-10-28", account="acc-b", name="Gym")
+        for closed in ((), ("acc-a",)):
+            with self.subTest(closed=closed):
+                result = self.forecast(*rows, dearer, hints=[hint], closed=closed, today="2026-11-20")
+                self.assertEqual(self.due(result), [("Gym", "310", "2026-11-28")])
+                self.assertEqual(result["everyday"]["spent"], "2500")
+
+    def test_a_moved_series_ends_like_any_other(self):
+        gym, hint = series("Gym", "300", "2026-07-28", "2026-08-28", "2026-09-28")
+        first = tx("first-moved", "300", "2026-10-28", account="acc-b", name="Gym")
+        second = tx("second-moved", "300", "2026-11-28", account="acc-b", name="Gym")
+
+        def due(*rows, today):
+            return self.due(self.forecast(*BASE, *EVERYDAY, *gym, *rows, hints=[hint], today=today))
+
+        self.assertEqual(due(first, second, today="2026-12-13"), [("Gym", "300", "2026-12-28")])
+        self.assertEqual(due(first, today="2026-12-13"), [])
+        # Two months after the last payment, the same name and amount are a new purchase.
+        self.assertEqual(due(second, today="2026-12-13"), [])
 
 
 class InstalmentTests(ForecastCase):
@@ -341,7 +414,7 @@ class InstalmentTests(ForecastCase):
         self.assertEqual(result["fixed"]["items"], [{
             "source": "mortgage", "schedule_id": "loan", "label": "Synthetic loan", "amount": "1500",
             "budget_amount": "1500", "expected_date": "2026-11-20", "overdue": False, "approximate": False}])
-        self.assertEqual(result["month_end"]["remaining"], "2000")
+        self.assertEqual(result["month_end"]["remaining"], "1900")
         late = self.forecast(*rows, schedules=[schedule(due_day=3)])
         self.assertTrue(late["fixed"]["items"][0]["overdue"])
         for name, item in (("marked as paid", schedule(paid=("2026-11",))), ("disabled", schedule(enabled=False)),
@@ -390,6 +463,23 @@ class InstalmentTests(ForecastCase):
         cover = schedule(amount="25", due_day=5, references=references)
         self.assertEqual(self.due(self.forecast(*rows, hints=[hint], schedules=[cover], secret=SECRET)), [])
 
+    def test_a_linked_insurance_is_listed_unless_the_schedule_includes_it(self):
+        days = ("2026-08-07", "2026-09-07", "2026-10-07")
+        insurance, insurance_hint, references = self.linked("UBEZPIECZENIE KREDYTU NR 12345678901", "25", *days)
+        loan = ("Synthetic loan", "1500", "2026-11-05")
+        listed = (commitments._bounded_label("UBEZPIECZENIE KREDYTU NR 12345678901"), "25", "2026-11-07")
+        for name, amount, expected in (("no instalment is known", None, [loan, listed]),
+                                       ("the instalment alone is the schedule's amount", "1500", [loan, listed]),
+                                       ("both together are the schedule's amount", "1475", [loan])):
+            with self.subTest(name):
+                rows, hints = list(insurance), [insurance_hint]
+                if amount is not None:
+                    paid, hint, _ = self.linked("RATA KREDYTU NR 12345678901", amount, *days)
+                    rows, hints = [*rows, *paid], [*hints, hint]
+                result = self.forecast(*BASE, *EVERYDAY, *rows, hints=hints, secret=SECRET, today="2026-11-03",
+                                       schedules=[schedule(due_day=5, references=references)])
+                self.assertEqual(self.due(result), expected)
+
     def test_a_schedule_for_the_instalment_and_its_insurance_is_paid_by_both(self):
         plan = replace(schedule(due_day=5), label="Synthetic loan with insurance")
         for month, due in ((11, []), (10, [("Synthetic loan with insurance", "1500", "2026-11-05")])):
@@ -406,7 +496,7 @@ class InstalmentTests(ForecastCase):
         result = self.forecast(*BASE, *EVERYDAY, *left_out, hints=[replace(hint, matching_only=True)],
                                schedules=[schedule()], accounts=[account(now=noon("2026-11-10"))])
         self.assertEqual([(item["amount"], item["budget_amount"]) for item in result["fixed"]["items"]], [("1500", "0")])
-        self.assertEqual((result["month_end"]["remaining"], result["savings"]["still_to_pay"]), ("3500", "3500"))
+        self.assertEqual((result["month_end"]["remaining"], result["savings"]["still_to_pay"]), ("3400", "3600"))
 
     def test_one_debit_of_the_same_amount_pays_one_instalment(self):
         # A new loan has too few payments for a series.
@@ -421,6 +511,77 @@ class InstalmentTests(ForecastCase):
             with self.subTest(name):
                 result = self.forecast(*BASE, *EVERYDAY, other, schedules=[schedule(due_day=5)])
                 self.assertEqual(self.due(result), [("Synthetic loan", "1500", "2026-11-05")])
+
+    def test_a_loan_debit_can_differ_a_little_and_come_half_a_month_late(self):
+        def due(amount, day, **changes):
+            debit = tx("loan-debit", amount, day, **{"category": "cat-mortgage", **changes})
+            rows = (*BASE, *EVERYDAY, debit)
+            return len(self.due(self.forecast(*rows, schedules=[schedule(due_day=5)], today="2026-11-25")))
+
+        for amount, day, left in (("1500.37", "2026-11-05", 0), ("1350", "2026-11-05", 0), ("1650", "2026-11-05", 0),
+                                  ("1349.99", "2026-11-05", 1), ("1650.01", "2026-11-05", 1),
+                                  ("1500", "2026-10-31", 0), ("1500", "2026-10-30", 1),
+                                  ("1500", "2026-11-20", 0), ("1500", "2026-11-21", 1)):
+            with self.subTest(amount=amount, day=day):
+                self.assertEqual(due(amount, day), left)
+        self.assertEqual(due("1530", "2026-11-05", category="cat-home", name="RATA KREDYTU 7"), 0)
+
+    def test_what_can_pay_an_instalment_without_saying_that_it_is_a_loan(self):
+        def due(settings=SETTINGS, **changes):
+            debit = tx("debit", "1500", "2026-11-05", **{"category": None, **changes})
+            result = self.forecast(*BASE, *EVERYDAY, debit, schedules=[schedule(due_day=5)], settings=settings)
+            return len(self.due(result))
+
+        without_rent = month_budget.MonthBudgetSettings(income_category_ids=("cat-salary",))
+        for name, left, options in (
+            ("no category", 0, {}), ("another category", 1, {"category": "cat-food"}),
+            ("no mortgage category to compare with", 0, {"category": "cat-food", "settings": without_rent}),
+            ("a one-off purchase", 1, {"label": "New bike"}),
+            ("the owner calls it a transfer", 0, {"kind": "transfer"}), ("left out", 0, {"kind": "excluded"}),
+            ("to another own account", 1, {"transfer": "suggested"}),
+            ("a confirmed own transfer", 1, {"kind": "transfer", "source": "transfer", "transfer": "accepted"}),
+            ("a card repayment", 1, {"kind": "transfer", "source": "default"}),
+            ("a loan that looks like a transfer", 0, {"category": "cat-mortgage", "transfer": "suggested"}),
+            ("a transfer that mentions a loan", 1, {"name": "RATA KREDYTU 7", "transfer": "suggested"}),
+        ):
+            with self.subTest(name):
+                self.assertEqual(due(**options), left)
+
+    def test_capital_and_interest_booked_apart_pay_one_instalment(self):
+        days = ("2026-08-05", "2026-09-05", "2026-10-05", "2026-11-05")
+        for count, today, due in ((3, "2026-11-03", [("Synthetic loan", "1500", "2026-11-05")]), (4, "2026-11-10", [])):
+            with self.subTest(today=today):
+                capital, first = series("Lender, capital", "1000", *days[:count], category="cat-mortgage")
+                interest, second = series("Lender, interest", "500", *days[:count], category="cat-mortgage")
+                result = self.forecast(*BASE, *EVERYDAY, *capital, *interest, hints=[first, second],
+                                       schedules=[schedule(due_day=5)], today=today)
+                self.assertEqual(self.due(result), due)
+
+    def test_the_last_debit_tells_how_the_next_instalment_leaves(self):
+        # A new loan, still without a series. The owner calls its payments transfers, so the budget doesn't see them.
+        earlier = tx("september", "1500", "2026-09-07", category=None)
+        last = tx("october", "1500", "2026-10-05", category=None, kind="transfer", account="acc-b")
+        now = noon("2026-11-03")
+        accounts = [account(now=now, holder=ANNA), account("acc-b", now=now, holder=BEN)]
+        for rows in ((earlier, last), (last, earlier)):
+            result = self.forecast(*BASE, *rows, accounts=accounts, schedules=[schedule(due_day=5)], today="2026-11-03")
+            item, = result["fixed"]["items"]
+            self.assertEqual((item["amount"], item["budget_amount"]), ("1500", "0"))
+            self.assertEqual([part["still_to_pay"] for part in result["savings"]["holders"]], ["0", "1500"])
+
+    def test_a_loan_without_a_schedule_does_not_pay_the_instalment_of_another(self):
+        days = ("2026-08-05", "2026-09-05", "2026-10-05")
+        first, first_hint = series("RATA KREDYTU", "1500", *days, category="cat-mortgage")
+        for paid, today, due in (
+            ((), "2026-11-03", [("Synthetic loan", "1500", "2026-11-05"), ("Other lender", "1480", "2026-11-08")]),
+            (("2026-11-08",), "2026-11-10", [("Synthetic loan", "1500", "2026-11-05")]),
+        ):
+            with self.subTest(today=today):
+                other, other_hint = series("Other lender", "1480", "2026-08-08", "2026-09-08", "2026-10-08", *paid,
+                                           category="cat-mortgage")
+                result = self.forecast(*BASE, *EVERYDAY, *first, *other, hints=[first_hint, other_hint],
+                                       schedules=[schedule(due_day=5)], today=today)
+                self.assertEqual(self.due(result), due)
 
     def test_a_series_of_another_payment_does_not_pay_an_instalment(self):
         # The lender's own fee series is matched to no schedule, but its rows are known to be something else.
@@ -440,6 +601,12 @@ class InstalmentTests(ForecastCase):
         later = self.forecast(*rows, schedules=[plan], today="2026-11-06")
         self.assertEqual(self.due(later), [("Synthetic loan", "1500", "2026-11-30")])
 
+    def test_instalments_at_the_turn_of_the_year_and_in_february(self):
+        for today, dates in (("2027-01-03", ["2026-12-31", "2027-01-31"]), ("2027-02-10", ["2027-02-28"])):
+            with self.subTest(today=today):
+                result = self.forecast(*BASE, schedules=[schedule(due_day=31)], today=today)
+                self.assertEqual([item["expected_date"] for item in result["fixed"]["items"]], dates)
+
 
 class RentTests(ForecastCase):
     RENT = tx("rent", "1200", "2026-11-03", category="cat-rent", kind="income")
@@ -452,11 +619,11 @@ class RentTests(ForecastCase):
         rows = (*BASE, *EVERYDAY, *gym, self.RENT)
         before = self.forecast(*rows, hints=[hint], schedules=[schedule(due_day=12)])
         self.assertEqual(self.takes(before), [("1500", "300"), ("300", "300")])
-        self.assertEqual((before["spent"], before["month_end"]["remaining"]), ("2500", "2900"))
+        self.assertEqual((before["spent"], before["month_end"]["remaining"]), ("2500", "2800"))
         paid = tx("instalment", "1500", "2026-11-10", category="cat-mortgage")
         after = self.forecast(*rows, paid, hints=[hint], schedules=[schedule(due_day=12)])
         self.assertEqual(self.takes(after), [("300", "300")])
-        self.assertEqual((after["spent"], after["month_end"]["remaining"]), ("2800", "2900"))
+        self.assertEqual((after["spent"], after["month_end"]["remaining"]), ("2800", "2800"))
 
     def test_rent_covers_several_mortgages_in_the_order_they_are_due(self):
         plans = [schedule("first", "1000", 12), schedule("second", "700", 15), schedule("third", "50", 18)]
@@ -470,7 +637,7 @@ class RentTests(ForecastCase):
         for result in (expected, arrived):
             self.assertEqual((result["budget"], result["expected_income"], self.takes(result)),
                              ("8000", "0", [("1500", "0")]))
-            self.assertEqual(result["month_end"]["remaining"], "3500")
+            self.assertEqual(result["month_end"]["remaining"], "3400")
 
     def test_a_mortgage_refund_lowers_what_is_uncovered(self):
         refund = tx("refund", "100", "2026-11-04", category="cat-mortgage", kind="refund")
@@ -508,10 +675,10 @@ class UnsettledTests(ForecastCase):
             account(blocked="120.50", now=self.NOW), account("acc-b", "10", blocked="30", now=self.NOW),
             account("acc-c", "900", blocked="77", now=self.NOW, kind="savings")])
         self.assertEqual(result["unsettled"], {"amount": "150.5", "complete": True})
-        self.assertEqual(result["month_end"]["remaining"], "3349.5")
-        self.assertEqual(result["days"][0]["before"], "2650.5")
+        self.assertEqual(result["month_end"]["remaining"], "3249.5")
+        self.assertEqual(result["days"][0]["before"], "2750.5")
         savings = result["savings"]
-        self.assertEqual((savings["left_now"], savings["still_to_pay"], savings["spare"]), ("5010", "2000", "3010"))
+        self.assertEqual((savings["left_now"], savings["still_to_pay"], savings["spare"]), ("5010", "2100", "2910"))
 
     def test_an_account_that_cannot_tell_makes_the_amount_incomplete(self):
         good = account("acc-b", blocked="30", now=self.NOW)
@@ -538,11 +705,11 @@ class UnsettledTests(ForecastCase):
             result = self.forecast(*rows, hints=[hint], accounts=[account(blocked=blocked, now=noon(today))], today=today)
             return (result["unsettled"]["amount"], result["fixed"]["amount"], result["savings"]["still_to_pay"])
 
-        self.assertEqual(evaluate("450"), ("150", "300", "2000"))
-        self.assertEqual(evaluate("300"), ("0", "300", "2000"))
-        self.assertEqual(evaluate("200"), ("200", "300", "2300"))
+        self.assertEqual(evaluate("450"), ("150", "300", "2100"))
+        self.assertEqual(evaluate("300"), ("0", "300", "2100"))
+        self.assertEqual(evaluate("200"), ("200", "300", "2400"))
         # Tomorrow's payment can't be what is blocked today.
-        self.assertEqual(evaluate("450", "2026-11-09"), ("450", "300", "2400"))
+        self.assertEqual(evaluate("450", "2026-11-09"), ("450", "300", "2500"))
 
     def test_one_blocked_amount_explains_one_payment(self):
         gym, gym_hint = series("Gym", "300", "2026-08-09", "2026-09-09", "2026-10-09")
@@ -550,7 +717,7 @@ class UnsettledTests(ForecastCase):
         result = self.forecast(*BASE, *EVERYDAY, *gym, *club, hints=[gym_hint, club_hint],
                                accounts=[account(blocked="400", now=self.NOW)])
         self.assertEqual((result["unsettled"]["amount"], result["fixed"]["amount"], result["savings"]["still_to_pay"]),
-                         ("100", "500", "2200"))
+                         ("100", "500", "2300"))
 
 
 class SavingsTests(ForecastCase):
@@ -584,15 +751,15 @@ class SavingsTests(ForecastCase):
     def test_what_can_go_to_savings_in_total_and_from_whose_account(self):
         savings = self.household()
         self.assertEqual((savings["status"], savings["left_now"], savings["still_to_pay"], savings["spare"]),
-                         ("available", "7200", "2800", "4400"))
-        self.assertEqual(self.parts(savings), [(JOINT, "4000", "1800", "2200"), (ANNA, "1200", "500", "700"),
-                                               (BEN, "2000", "500", "1500")])
+                         ("available", "7200", "2900", "4300"))
+        self.assertEqual(self.parts(savings), [(JOINT, "4000", "1830", "2170"), (ANNA, "1200", "550", "650"),
+                                               (BEN, "2000", "520", "1480")])
 
     def test_a_missing_card_limit_leaves_only_the_others_known(self):
         savings = self.household(limit=None)
         self.assertEqual((savings["status"], savings["left_now"], savings["spare"]), ("partial", None, None))
-        self.assertEqual(self.parts(savings), [(JOINT, "4000", "1800", "2200"), (ANNA, None, "500", None),
-                                               (BEN, "2000", "500", "1500")])
+        self.assertEqual(self.parts(savings), [(JOINT, "4000", "1830", "2170"), (ANNA, None, "550", None),
+                                               (BEN, "2000", "520", "1480")])
 
     def small(self, *rows, accounts, **options):
         return self.forecast(*BASE, *rows, accounts=accounts, today="2026-11-29", **options)["savings"]
@@ -605,12 +772,12 @@ class SavingsTests(ForecastCase):
         rows = [tx(name, "10", "2026-11-05", account=f"acc-{name}") for name in "abc"]
         savings = self.small(*rows, accounts=self.people(ANNA, BEN, JOINT))
         self.assertEqual([(part["holder"], part["still_to_pay"]) for part in savings["holders"]],
-                         [(JOINT, "0.33"), (ANNA, "0.34"), (BEN, "0.33")])
+                         [(JOINT, "0.67"), (ANNA, "0.66"), (BEN, "0.67")])
 
     def test_refunds_of_one_holder_are_nobody_elses_spending(self):
         savings = self.small(tx("bought", "60", "2026-11-05"), tx("back", "30", "2026-11-06", account="acc-b", kind="refund"),
                              accounts=self.people(ANNA, BEN))
-        self.assertEqual([part["still_to_pay"] for part in savings["holders"]], ["1", "0"])
+        self.assertEqual([part["still_to_pay"] for part in savings["holders"]], ["2", "0"])
 
     def test_no_holders_and_no_everyday_spending(self):
         self.assertEqual(self.small(tx("bought", "60", "2026-11-05"), accounts=self.people(None))["holders"], [])
@@ -619,10 +786,10 @@ class SavingsTests(ForecastCase):
 
     def test_spending_on_a_closed_account_goes_to_whoever_still_spends(self):
         old, new = tx("old", "30", "2026-11-05", account="closed"), tx("new", "30", "2026-11-06")
-        savings = self.small(old, new, accounts=self.people(ANNA, BEN))
-        self.assertEqual(self.parts(savings), [(ANNA, "100", "2", "98"), (BEN, "100", "0", "100")])
-        savings = self.small(old, accounts=self.people(ANNA, BEN))
-        self.assertEqual(self.parts(savings)[-1], (None, "0", "1", "-1"))
+        savings = self.small(old, new, accounts=self.people(ANNA, BEN), closed=["closed"])
+        self.assertEqual(self.parts(savings), [(ANNA, "100", "4", "96"), (BEN, "100", "0", "100")])
+        savings = self.small(old, accounts=self.people(ANNA, BEN), closed=["closed"])
+        self.assertEqual(self.parts(savings)[-1], (None, "0", "2", "-2"))
 
     def test_a_payment_from_an_unknown_account_has_no_holder(self):
         savings = self.small(accounts=self.people(ANNA), schedules=[schedule(due_day=30, amount="40")])
@@ -704,10 +871,10 @@ class StoreTests(ProjectionCase):
               item["expected_date"]) for item in result["fixed"]["items"]],
             [("mortgage", self.mortgage["id"], "Synthetic home loan", "1500", "300", "2026-11-12"),
              ("recurring", None, "Synthetic gym", "300", "300", "2026-11-20")])
-        self.assertEqual(result["month_end"], {"spent": "5140", "remaining": "2860"})
+        self.assertEqual(result["month_end"], {"spent": "5240", "remaining": "2760"})
         self.assertEqual(result["savings"], {
-            "status": "available", "left_now": "7000", "still_to_pay": "3800", "spare": "3200", "holders": [
-                {"holder": ANNA, "left_now": "7000", "still_to_pay": "2300", "spare": "4700"},
+            "status": "available", "left_now": "7000", "still_to_pay": "3900", "spare": "3100", "holders": [
+                {"holder": ANNA, "left_now": "7000", "still_to_pay": "2400", "spare": "4600"},
                 {"holder": None, "left_now": "0", "still_to_pay": "1500", "spare": "-1500"}]})
 
     def test_the_forecast_is_only_there_when_asked_and_only_for_the_current_month(self):
@@ -736,6 +903,12 @@ class StoreTests(ProjectionCase):
                                     (commitments.ForecastDataError(), "budget_analytics_data_error", 500)):
             with self.subTest(code), mock.patch.object(self.store, "_forecast_schedules", side_effect=error):
                 self.assert_invalid(self.read, code=code, status=status)
+
+    def test_a_schedule_with_an_impossible_date_gives_the_error_of_broken_data(self):
+        with self.sessions.begin() as session:
+            session.get(db.BudgetMortgageSchedule, self.mortgage["id"]).start_date = "2026-02-30"
+        self.assert_invalid(self.read, code="budget_analytics_data_error", status=500)
+        self.assertNotIn("forecast", self.read(include_forecast=False))
 
 
 if __name__ == "__main__":

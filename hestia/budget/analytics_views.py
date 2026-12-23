@@ -50,7 +50,7 @@ from .analytics_store import BudgetAnalyticsStore, _CATEGORY_LIMIT_FIELDS, _dict
 from .bank_metadata import exchange_evidence
 from .client import _reject_constant, _unique_error_fields
 from .loan_references import bank_loan_debit_kind, loan_debit_kind, loan_reference_candidates, normalized_loan_label
-from .mortgage_reminders import MAX_PAID_MONTHS, MAX_SCHEDULES, MortgageSchedule
+from .mortgage_reminders import MAX_PAID_MONTHS, MAX_SCHEDULES, MortgageInputError, MortgageSchedule
 from .receipt_parser import redact_digit_field
 from .store import BudgetStoreError, load_credit_limits, load_ledger_coverages
 from .views import BudgetAccessDenied, BudgetHTTPStore, BudgetUsersBackendRequired
@@ -1591,8 +1591,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         return min(observed, evaluation_date)
 
     def _mortgage_reminders_in_session(self, session, owner, evaluation_date, *, use_cache=True):
-        from .mortgage_reminders import (MortgageInputError, MortgageLimitError,
-                                         evaluate_mortgage_reminders)
+        from .mortgage_reminders import MortgageLimitError, evaluate_mortgage_reminders
 
         key_context = self._rule_key_context(required=False)
         rows = list(session.scalars(
@@ -1856,7 +1855,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             raise AnalyticsError() from None
         except (month_budget_mod.MonthLimitError, forecast_mod.ForecastLimitError):
             raise AnalyticsError(_LIMIT_ERROR, 413) from None
-        except (month_budget_mod.MonthDataError, forecast_mod.ForecastDataError):
+        except (month_budget_mod.MonthDataError, forecast_mod.ForecastDataError, MortgageInputError):
             raise AnalyticsError(_DATA_ERROR, 500) from None
         except AnalyticsError as exc:
             if exc.status == 400:

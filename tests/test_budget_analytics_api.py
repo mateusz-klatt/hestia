@@ -717,7 +717,11 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
                         negotiated = {} if version is None else {header: version}
                         response = await self.get(operation, headers=self.headers() | negotiated)
                         data = await response.json()
-                        self.assertEqual("forecast" in data.get("budget", data), present)
+                        budget = data.get("budget", data)
+                        self.assertEqual("forecast" in budget, present)
+                        if present:
+                            self.assertEqual(budget["forecast"]["everyday"]["end"], "2026-11-14")
+                            self.assertEqual(budget["forecast"]["spent"], budget["summary"]["spent"])
             for operation in ("monthly-budget", "monthly-budget/charts"):
                 with self.subTest(operation=operation):
                     older = await self.get(operation, headers=self.headers() | {header: "0.88.0"})
