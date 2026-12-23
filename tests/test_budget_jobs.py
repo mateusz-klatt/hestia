@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from datetime import datetime, timezone
+import functools
 import logging
 import os
 from pathlib import Path
@@ -611,6 +612,12 @@ class BuildAndRegisterTests(unittest.IsolatedAsyncioTestCase):
             cfg = configuration(accounts=("hash-a",))
             bank = SyntheticBank(cfg)
             now = datetime(2026, 11, 20, 12, tzinfo=timezone.utc).timestamp()
+            adv = AdvancingTime()
+            adv.now = now
+            # The service looks for work as soon as it starts, so it needs the made-up clock before that. Otherwise a
+            # slow start can still take the first job and run it at the real date.
+            runner = functools.partial(BudgetJobRunner, clock=lambda: adv.now, monotonic=adv.monotonic,
+                                       sleeper=adv.sleep, client_factory=lambda *_a: bank)
             env = {
                 "HESTIA_PERSIST": "sqlite",
                 "HESTIA_DB": str(db_file),
@@ -621,7 +628,8 @@ class BuildAndRegisterTests(unittest.IsolatedAsyncioTestCase):
             }
             with mock.patch.dict(os.environ, env), \
                     mock.patch.object(runtime, "credentials", return_value=(FAKE_KEY, APP)), \
-                    mock.patch.object(BudgetJobRunner, "_config", return_value=cfg):
+                    mock.patch.object(BudgetJobRunner, "_config", return_value=cfg), \
+                    mock.patch.object(jobs, "BudgetJobRunner", runner):
                 _, sessions = db.init_db(db_file)
                 with sessions.begin() as s:
                     s.add(db.User(username="owner", password_hash="unused", role="admin", budget_owner=True))
@@ -636,13 +644,6 @@ class BuildAndRegisterTests(unittest.IsolatedAsyncioTestCase):
                 client = TestClient(TestServer(app))
                 await client.start_server()
                 try:
-                    adv = AdvancingTime()
-                    adv.now = now
-                    app[key].service.runner.clock = lambda: adv.now
-                    app[key].service.runner.monotonic = adv.monotonic
-                    app[key].service.runner.sleeper = adv.sleep
-                    app[key].service.runner.client_factory = lambda *_a: bank
-
                     def finished(job):
                         with sessions() as s:
                             row = s.get(db.BudgetJob, job["id"])
