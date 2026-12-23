@@ -836,6 +836,7 @@ class DeviceTokenStore:
         ``renew`` is set only when the request negotiated 0.115.0 (#606). A ``prior_token`` that has ended or was
         revoked is then not refused. It says which phone is asking, and the phone gets a new token. If its presence was
         withdrawn or the token revoked, the new one doesn't report presence. It never gives more than the session alone.
+        ``presence.report`` moves from the ended token to the new one, so only the first renewal can carry it over.
         """
         edit = edit and jti is not None
         self_only = frozenset() if delegated else authz.DELEGABLE_FROM_0_87
@@ -869,7 +870,7 @@ class DeviceTokenStore:
                 issued |= frozenset({alarm.PERMISSION_REPORT})
             if not issued:
                 raise DeviceTokenError(403, "budget_forbidden")
-            previous = None
+            previous = ended = None
             barred = self._signed_in_before_revoke(session, owner, actor, session_expires_at)
             if prior_token is not None:
                 previous = self._prior_device(session, prior_token, owner, actor)
@@ -878,7 +879,7 @@ class DeviceTokenStore:
                         raise DeviceTokenError(409, _PRIOR_INVALID)
                     if previous.revoked_at is not None or alarm.PERMISSION_REPORT not in _issued_mask(previous):
                         issued -= {alarm.PERMISSION_REPORT}
-                    previous = None
+                    previous, ended = None, previous
             # Migrating a token from before stored scopes can widen it, so it counts as a new one.
             if barred and (previous is None or previous.issued_permissions is None):
                 raise DeviceTokenError(401, "native_session_required")
@@ -932,6 +933,9 @@ class DeviceTokenStore:
                 )
             if alarm.PERMISSION_REPORT in issued:
                 alarm.enroll_device(session, row.actor or row.owner, row.id)
+                if ended is not None:
+                    # If this answer gets lost, the ended token must not bring a phone back that was removed since.
+                    update_issued_permissions(session, ended, _issued_mask(ended) - {alarm.PERMISSION_REPORT})
             expires_at = datetime.fromtimestamp(row.expires_at, timezone.utc).isoformat(timespec="seconds")
             return {
                 "token": token, "token_id": row.id,

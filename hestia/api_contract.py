@@ -1648,12 +1648,14 @@ class AuthDeviceTokenRequest(BaseModel):
     device_name: Annotated[str, Field(min_length=1, max_length=64)]
     prior_token: Annotated[str | None, Field(default=None, json_schema_extra=_OMIT, description=(
         "The last device token of this phone. A live one is rotated, and its permissions never grow. From "
-        f"{PHONE_RENEWAL_VERSION_LABEL} it may also have ended or been revoked, and the answer is a new token. That one "
-        "has presence.report only if presence_opt_in is true and the old one still had it when it ended. After a "
-        "revocation, also by a password change, the phone stays out of the alarm until the person turns it on, which "
-        "is an exchange without prior_token. If no permission is left, the answer is 403 budget_forbidden. An unknown "
-        "token, or one of another person or budget, gives 409 device_token_prior_invalid. So does an ended or revoked "
-        f"one before {PHONE_RENEWAL_VERSION_LABEL}."))] = None
+        f"{PHONE_RENEWAL_VERSION_LABEL} it may also have ended or been revoked, and the answer is a new token. That "
+        "one has presence.report only if presence_opt_in is true and the old one still had it when it ended. It moves "
+        "to the new token, so a second try after a lost answer doesn't get it. After a revocation for any reason, such "
+        "as a new password, a disabled account or a changed role, the phone stays out of the alarm. The person turns "
+        "it on again, which is an exchange with presence_opt_in and without prior_token. If no permission is left, the "
+        "answer is 403 budget_forbidden. An unknown token, or one of another person or budget, gives 409 "
+        f"device_token_prior_invalid. So does an ended or revoked one before {PHONE_RENEWAL_VERSION_LABEL}. After this "
+        "409, leave out prior_token and presence_opt_in, because the phone may have been removed from the alarm."))] = None
     presence_opt_in: Annotated[bool, Field(
         description="From 0.90.0, request presence.report and enroll the device when true. "
                     "Omit or send false to exchange without presence. A person may have several reporting "

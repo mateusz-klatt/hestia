@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import unittest
 
+from sqlalchemy import select
+
 from hestia import alarm, api_contract, db, store_sql, web
 from hestia.budget import device_token
 from tests import test_alarm_api
@@ -44,6 +46,11 @@ class PhoneRenewalTests(unittest.IsolatedAsyncioTestCase):
     def counted(self):
         return [device["device_id"] for device in self.rt.alarm_engine.list_devices()["devices"]]
 
+    def journal(self):
+        with self.sessions() as session:
+            return [(row.actor, row.action, row.target)
+                    for row in session.scalars(select(db.Audit).order_by(db.Audit.id))]
+
     async def pair(self, prior=None, *, user="admin", version=NEW, **request):
         body = {"device_name": "Phone", "presence_opt_in": True, **request}
         if prior is not None:
@@ -69,19 +76,47 @@ class PhoneRenewalTests(unittest.IsolatedAsyncioTestCase):
         before = self.stored(phone)
         await self.assert_refused(409, "device_token_prior_invalid", phone["token"], version=OLD)
         self.assertEqual((self.stored(phone), self.counted()), (before, [phone["token_id"]]))
+        self.rt.alarm_engine.set_mode(alarm.MODE_AUTO, "admin")
+        seen = len(self.journal())
         fresh = await self.paired(phone["token"])
         self.assertNotIn(fresh["token_id"], (None, phone["token_id"]))
         self.assertEqual(fresh["issued_permissions"], phone["issued_permissions"])
         self.assertIn(PRESENCE, fresh["issued_permissions"])
-        self.assertEqual(self.stored(phone), before)
         # The person is counted once, by the new token, and unknown until it reports.
         self.assertEqual(self.counted(), [fresh["token_id"]])
         self.assertEqual(self.rt.alarm_engine.status()["members"], [{"username": "admin", "presence": "unknown"}])
-        # A second try after a lost answer: the ended token still says the same.
-        again = await self.paired(phone["token"])
-        self.assertIn(PRESENCE, again["issued_permissions"])
-        # Without the opt-in it is a token like any other.
+        # Nobody is told: the journal only says that the ended token has left.
+        self.assertEqual(self.journal()[seen:], [("system", alarm.AUDIT_DEVICE_UNENROLLED, phone["token_id"])])
+        self.assertEqual(self.rt.alarm_engine.credential_warnings(), [])
+        # Only the reporting has moved to the new token.
+        left = json.dumps([name for name in json.loads(before[1]) if name != PRESENCE])
+        self.assertEqual(self.stored(phone), (before[0], left, *before[2:]))
+
+    async def test_a_phone_can_renew_without_reporting_presence(self):
+        phone = await self.paired()
+        self.end(phone)
+        before = self.stored(phone)
         self.assertNotIn(PRESENCE, (await self.paired(phone["token"], presence_opt_in=False))["issued_permissions"])
+        self.assertEqual(self.stored(phone), before)
+
+    async def test_after_a_lost_answer_the_phone_stays_out(self):
+        for only, removed in ((False, True), (False, False), (True, True), (True, False)):
+            with self.subTest(presence_only=only, removed=removed):
+                phone = await self.paired()
+                if only:
+                    self.presence_only(phone)
+                self.end(phone)
+                lost = await self.paired(phone["token"])
+                self.assertIn(PRESENCE, lost["issued_permissions"])
+                if removed:
+                    self.rt.alarm_engine.remove_device(lost["token_id"], "admin")
+                # The phone never got that token, so it asks with the ended one again.
+                again = await self.paired(phone["token"])
+                self.assertIn("budget.view", again["issued_permissions"])
+                self.assertNotIn(PRESENCE, again["issued_permissions"])
+                self.assertEqual(self.counted(), [] if removed else [lost["token_id"]])
+                for device in (lost, again):
+                    self.change(device, revoked_at=web._now())
 
     async def test_a_phone_that_left_the_alarm_does_not_come_back_by_itself(self):
         engine = self.rt.alarm_engine
@@ -144,9 +179,12 @@ class PhoneRenewalTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_token_that_is_not_this_phones_is_refused_in_every_state(self):
         phone, other, elsewhere = await self.paired(), await self.paired(user="other"), await self.paired()
+        guest = await self.paired(user="other")
         self.change(elsewhere, owner="other")
+        self.change(guest, owner="admin")
         for state in ({}, {"expires_at": 1.0}, {"revoked_at": 1.0}):
-            for label, device in (("another person", other), ("another budget", elsewhere)):
+            for label, device in (("another person and budget", other), ("another budget", elsewhere),
+                                  ("another person on this budget", guest)):
                 with self.subTest(label, **state):
                     self.change(device, **state)
                     await self.assert_refused(409, "device_token_prior_invalid", device["token"])
