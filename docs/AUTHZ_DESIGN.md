@@ -462,8 +462,11 @@ These details complete Parts A and B for client implementers. Each field below i
    - Any 401 (native session missing or stale) or 403 (`budget_forbidden`) leaves the prior token as it is. The client keeps it, retries later, and never revokes it on these codes.
    - **From 0.115.0 (#606)** an expired or revoked proof of the same actor and owner is no longer rejected. It only says which phone is asking, and the answer is a new token with a fresh `token_id`:
      - The new token has the permissions that the session alone would give. It never has more than that.
+     - The client replaces the old token with it. The changed `token_id` is not an error, and the client must not revoke the new token because of it.
      - It has `presence.report` only if the client asks for it and the old token still had it when it expired. A phone that was taken out of the alarm therefore can't come back by itself.
-     - `presence.report` moves from the old token to the new one. If the answer gets lost and the client sends the old token again, the phone stays out of the alarm: it may have been removed in the meantime. A lost answer to a rotation has the same effect. Of two exchanges at the same time only the first gets it, so the client sends one at a time.
+     - If the client asked for `presence.report` and the 200 answer doesn't have it, this phone is out of the alarm. The client tells the person and never asks for it again by itself, neither with a token nor with a fresh exchange.
+     - A renewal without `presence_opt_in` ends the reporting, as a rotation does.
+     - `presence.report` moves from the old token to the new one. If the answer gets lost and the client sends the old token again, the phone stays out of the alarm: it may have been removed in the meantime. A lost answer to a rotation has the same effect. Of two exchanges at the same time only the first gets it, so the client sends one at a time. This has to get better before an app sends 0.115.0 (#643).
      - After a revocation, the phone stays out of the alarm, whatever the reason was. Hestia revokes a token when:
        - the phone or the budget owner revokes it, or a manager removes a phone that only reported presence;
        - the person gets a new password or loses the last permission;
@@ -474,6 +477,7 @@ These details complete Parts A and B for client implementers. Each field below i
      - If nothing is left without `presence.report`, the answer is 403 `budget_forbidden`. The client then says that this phone no longer counts for the alarm and offers to turn it on again, instead of only trying again later.
      - After 409 `device_token_prior_invalid`, the client leaves out `presence_opt_in` as well as `prior_token`. Nobody can tell then whether the phone was removed, so it stays out until the person turns it on.
      - A session from before the owner's revoke still gets 401.
+     - Before the client sends 0.115.0 here, it checks `device_token_renewal` in `/api/auth/features`. A server that doesn't know the version treats it like a missing one and answers 400 to `presence_opt_in`.
 11. **Native budget read (PR 3):**
    - The same exchange covers it. There is no separate request or scope parameter.
    - Device-eligible permissions are `budget.view` plus the `budget.receipts.*` set.

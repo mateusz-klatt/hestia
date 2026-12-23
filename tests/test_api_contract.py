@@ -79,12 +79,19 @@ class OpenApiArtifactTests(unittest.TestCase):
         header, = paths["/api/mcp-oauth/clients"]["post"]["parameters"]
         self.assertTrue(header["description"].endswith(api_contract._MCP_AUTOMATIONS_NOTE))
         header["description"] = header["description"].removesuffix(api_contract._MCP_AUTOMATIONS_NOTE)
-        # 0.115.0 (#606): an ended or revoked prior_token, in descriptions only.
+        # 0.115.0 (#606): an ended or revoked prior_token. Only the feature flag is new, the rest are descriptions.
         self.assertIn(api_contract.PHONE_RENEWAL_VERSION_LABEL,
                       schemas["AuthDeviceTokenRequest"]["properties"]["prior_token"].pop("description"))
-        header = paths["/api/auth/device-token"]["post"]["parameters"][0]
-        self.assertTrue(header["description"].endswith(api_contract._PHONE_RENEWAL_NOTE))
-        header["description"] = header["description"].removesuffix(api_contract._PHONE_RENEWAL_NOTE)
+        self.assertIn("prior_token", schemas["AuthDeviceTokenResult"]["properties"]["token_id"].pop("description"))
+        self.assertNotIn("device_token_renewal", schemas["AuthFeatures"]["required"])
+        added = schemas["AuthFeatures"]["properties"].pop("device_token_renewal")
+        self.assertNotIn("default", added)
+        self.assertIn(api_contract.PHONE_RENEWAL_VERSION_LABEL, added["description"])
+        for path, method, note in (("/api/auth/device-token", "post", api_contract._PHONE_RENEWAL_NOTE),
+                                   ("/api/auth/features", "get", api_contract._PHONE_RENEWAL_FEATURE_NOTE)):
+            header = paths[path][method]["parameters"][0]
+            self.assertTrue(header["description"].endswith(note))
+            header["description"] = header["description"].removesuffix(note)
         # 0.116.0 (#562): the month that an income counts towards.
         month = schemas["BudgetAnalyticsMonthlyBudget"]
         for name, field in (("MonthlyBudget", "income_suggestions"), ("Transaction", "counts_towards"),

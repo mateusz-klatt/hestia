@@ -3888,7 +3888,7 @@ export interface components {
             presence_opt_in?: boolean;
             /**
              * Prior Token
-             * @description The last device token of this phone. A live one is rotated, and its permissions never grow. From 0.115.0 it may also have ended or been revoked, and the answer is a new token. That one has presence.report only if presence_opt_in is true and the old one still had it when it ended. It moves to the new token, so a second try after a lost answer doesn't get it. After a revocation for any reason, such as a new password, a disabled account or a changed role, the phone stays out of the alarm. The person turns it on again, which is an exchange with presence_opt_in and without prior_token. If no permission is left, the answer is 403 budget_forbidden. An unknown token, or one of another person or budget, gives 409 device_token_prior_invalid. So does an ended or revoked one before 0.115.0. After this 409, leave out prior_token and presence_opt_in, because the phone may have been removed from the alarm.
+             * @description The last device token of this phone. A live one is rotated: token_id stays, and its permissions never grow. From 0.115.0 it may also have ended or been revoked. The answer is then a new token with a new token_id, and the app replaces the old one with it. The new one has presence.report only if presence_opt_in is true and the old one still had it when it ended. If the app asked for it and the answer doesn't have it, this phone is out of the alarm: it was removed, its token was revoked (also by a new password, a disabled account or a changed role), or an earlier answer to the same request got lost. The app then tells the person and never asks for presence again by itself. Only the person turns it on again, with an exchange that has presence_opt_in and no prior_token. If no permission is left, the answer is 403 budget_forbidden. An unknown token, or one of another person or budget, gives 409 device_token_prior_invalid. So does an ended or revoked one before 0.115.0. After this 409, leave out prior_token and presence_opt_in, because the phone may have been removed from the alarm.
              */
             prior_token?: string | null;
         };
@@ -3911,7 +3911,10 @@ export interface components {
             scope: "receipts" | "device";
             /** Token */
             token: string;
-            /** Token Id */
+            /**
+             * Token Id
+             * @description Stays the same if a live prior_token was rotated. Otherwise it is new, also after a prior_token that had ended or was revoked.
+             */
             token_id: string;
         };
         /** AuthError */
@@ -3937,6 +3940,11 @@ export interface components {
              * @description Whether native device tokens can carry budget.edit and call the analytics write routes (except inbox-mark). Available from 0.95.0.
              */
             budget_native_edit?: boolean;
+            /**
+             * Device Token Renewal
+             * @description Whether a phone can send an ended or revoked prior_token to get a new device token. Available from 0.115.0. Check this before you send that version to the exchange: an older server doesn't know the version and answers 400 to presence_opt_in.
+             */
+            device_token_renewal?: boolean;
             /** Features */
             features: string[];
             /** Qr Origin */
@@ -12925,7 +12933,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Request the receipt_device_transaction_search capability from 0.71.0. An omitted, invalid, or unsupported version omits the field. Request receipt_device_evidence from 0.74.0 with the same negotiation. Request receipt_device_group_detail from 0.81.0 with the same negotiation. Request budget_delegated_read from 0.87.0 with the same negotiation. Request budget_native_edit from 0.95.0 with the same negotiation. */
+                /** @description Request the receipt_device_transaction_search capability from 0.71.0. An omitted, invalid, or unsupported version omits the field. Request receipt_device_evidence from 0.74.0 with the same negotiation. Request receipt_device_group_detail from 0.81.0 with the same negotiation. Request budget_delegated_read from 0.87.0 with the same negotiation. Request budget_native_edit from 0.95.0 with the same negotiation. Request device_token_renewal from 0.115.0 in the same way. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
