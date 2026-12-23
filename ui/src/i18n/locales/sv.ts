@@ -715,6 +715,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "Samma dag",
   "budget.receipts.candidateDays": "{days} d skillnad",
   "budget.receipts.candidateMerchantMatch": "Handlare matchar",
+  "budget.receipts.candidateOtherMerchant": "Kan vara en annan handlare",
   "budget.receipts.roundingNote": "avrundning {amount}",
   "budget.receipts.similarAmountNote": "Liknande belopp ({amount})",
   "budget.receipts.cashNoLinkNote": "Kontantbetalningar och blandade betalningar kan inte vara kopplade till en bankpost.",

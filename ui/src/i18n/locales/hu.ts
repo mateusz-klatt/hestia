@@ -716,6 +716,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "Aznap",
   "budget.receipts.candidateDays": "{days} nap eltérés",
   "budget.receipts.candidateMerchantMatch": "Kereskedő egyezik",
+  "budget.receipts.candidateOtherMerchant": "Lehet, hogy másik kereskedő",
   "budget.receipts.roundingNote": "kerekítés {amount}",
   "budget.receipts.similarAmountNote": "Hasonló összeg ({amount})",
   "budget.receipts.cashNoLinkNote": "A készpénzes és vegyes fizetések nem maradhatnak banki tételhez kapcsolva.",

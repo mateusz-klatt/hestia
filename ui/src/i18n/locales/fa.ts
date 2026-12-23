@@ -716,6 +716,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "همان روز",
   "budget.receipts.candidateDays": "{days} روز فاصله",
   "budget.receipts.candidateMerchantMatch": "تطابق فروشنده",
+  "budget.receipts.candidateOtherMerchant": "ممکن است فروشندهٔ دیگری باشد",
   "budget.receipts.roundingNote": "گرد کردن {amount}",
   "budget.receipts.similarAmountNote": "مبلغ مشابه ({amount})",
   "budget.receipts.cashNoLinkNote": "پرداخت‌های نقدی و ترکیبی نمی‌توانند به تراکنش بانکی متصل بمانند.",

@@ -716,6 +716,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "Ta pati diena",
   "budget.receipts.candidateDays": "{days} d. skirtumas",
   "budget.receipts.candidateMerchantMatch": "Prekybininkas sutampa",
+  "budget.receipts.candidateOtherMerchant": "Gali būti kitas prekybininkas",
   "budget.receipts.roundingNote": "apvalinimas {amount}",
   "budget.receipts.similarAmountNote": "Panaši suma ({amount})",
   "budget.receipts.cashNoLinkNote": "Mokėjimai grynaisiais ir mišrūs mokėjimai negali likti susieti su banko operacija.",

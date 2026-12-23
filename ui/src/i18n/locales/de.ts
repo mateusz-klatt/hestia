@@ -715,6 +715,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "Gleicher Tag",
   "budget.receipts.candidateDays": "{days} T. Abstand",
   "budget.receipts.candidateMerchantMatch": "Händler passt",
+  "budget.receipts.candidateOtherMerchant": "Möglicherweise ein anderer Händler",
   "budget.receipts.roundingNote": "Aufrundung {amount}",
   "budget.receipts.similarAmountNote": "Ähnlicher Betrag ({amount})",
   "budget.receipts.cashNoLinkNote": "Barzahlungen und gemischte Zahlungen können nicht mit einem Bankumsatz verknüpft bleiben.",

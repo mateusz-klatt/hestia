@@ -717,6 +717,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "Cùng ngày",
   "budget.receipts.candidateDays": "lệch {days} ngày",
   "budget.receipts.candidateMerchantMatch": "Khớp cửa hàng",
+  "budget.receipts.candidateOtherMerchant": "Có thể là cửa hàng khác",
   "budget.receipts.roundingNote": "làm tròn {amount}",
   "budget.receipts.similarAmountNote": "Số tiền tương tự ({amount})",
   "budget.receipts.cashNoLinkNote": "Thanh toán tiền mặt và thanh toán kết hợp không thể giữ liên kết với giao dịch ngân hàng.",
