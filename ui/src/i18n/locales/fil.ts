@@ -465,6 +465,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Awtomatikong pag-refresh",
   "budget.main.backgroundOff": "naka-disable ang awtomatikong pag-refresh sa server",
   "budget.main.attention": "Pansin: huminto ang awtomatikong pag-refresh — i-refresh nang manu-mano; maaaring kailangang kumonekta muli.",
+  "budget.main.receiptLinksUnchecked": "Hindi nasuri ng Hestia ang mga link sa pagitan ng mga resibo at mga bayad. Maaaring luma na ang ilan sa mga ito.",
   "budget.main.renewal": "Malapit nang mag-expire ang pahintulot sa bangko",
   "budget.main.validUntil": "May bisa ang pahintulot hanggang: {date}",
   "budget.main.lastSuccess": "Huling buong pag-refresh: {when}",

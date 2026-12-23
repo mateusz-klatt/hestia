@@ -464,6 +464,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Otomatik yenileme",
   "budget.main.backgroundOff": "sunucuda otomatik yenileme devre dışı",
   "budget.main.attention": "Dikkat: otomatik yenileme durdu — elle yenileyin; yeniden bağlantı kurmanız gerekebilir.",
+  "budget.main.receiptLinksUnchecked": "Hestia, makbuzlarla ödemeler arasındaki bağlantıları kontrol edemedi. Bazıları güncel olmayabilir.",
   "budget.main.renewal": "Banka izninin süresi yakında doluyor",
   "budget.main.validUntil": "İznin geçerlilik tarihi: {date}",
   "budget.main.lastSuccess": "Son tam yenileme: {when}",

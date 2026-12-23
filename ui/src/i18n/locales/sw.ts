@@ -464,6 +464,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Usasishaji otomatiki",
   "budget.main.backgroundOff": "usasishaji otomatiki umezimwa kwenye seva",
   "budget.main.attention": "Tahadhari: usasishaji bila usimamizi umesimama — sasisha mwenyewe; huenda ukahitaji kuunganisha upya.",
+  "budget.main.receiptLinksUnchecked": "Hestia haikuweza kukagua viungo kati ya risiti na malipo. Baadhi ya viungo huenda vimepitwa na wakati.",
   "budget.main.renewal": "Idhini ya benki itaisha karibuni",
   "budget.main.validUntil": "Idhini halali hadi: {date}",
   "budget.main.lastSuccess": "Usasishaji kamili wa mwisho: {when}",

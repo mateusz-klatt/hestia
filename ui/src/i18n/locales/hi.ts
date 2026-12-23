@@ -465,6 +465,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "अपने-आप अपडेट",
   "budget.main.backgroundOff": "सर्वर पर अपने-आप अपडेट बंद है",
   "budget.main.attention": "ध्यान दें: स्वचालित अपडेट रुक गया — मैन्युअल रूप से अपडेट करें; दोबारा कनेक्ट करना पड़ सकता है।",
+  "budget.main.receiptLinksUnchecked": "Hestia रसीदों और भुगतानों के बीच के लिंक की जाँच नहीं कर सका। उनमें से कुछ पुराने हो सकते हैं।",
   "budget.main.renewal": "बैंक की सहमति जल्द समाप्त होगी",
   "budget.main.validUntil": "सहमति की वैधता: {date}",
   "budget.main.lastSuccess": "पिछला पूरा अपडेट: {when}",

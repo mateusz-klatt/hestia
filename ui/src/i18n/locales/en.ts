@@ -486,6 +486,7 @@ const en = {
   "budget.main.background": "Automatic refresh",
   "budget.main.backgroundOff": "automatic refresh is disabled on the server",
   "budget.main.attention": "Attention: unattended refresh stopped — refresh manually; reconnecting may be needed.",
+  "budget.main.receiptLinksUnchecked": "Hestia couldn’t check the links between receipts and payments. Some of them may be out of date.",
   "budget.main.renewal": "Bank consent expires soon",
   "budget.main.validUntil": "Consent valid until: {date}",
   "budget.main.lastSuccess": "Last full refresh: {when}",

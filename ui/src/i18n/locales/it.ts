@@ -463,6 +463,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Aggiornamento automatico",
   "budget.main.backgroundOff": "l’aggiornamento automatico è disabilitato sul server",
   "budget.main.attention": "Attenzione: aggiornamento automatico interrotto — aggiorna manualmente; potrebbe essere necessario ricollegarsi.",
+  "budget.main.receiptLinksUnchecked": "Hestia non ha potuto controllare i collegamenti tra le ricevute e i pagamenti. Alcuni potrebbero non essere aggiornati.",
   "budget.main.renewal": "Il consenso bancario scade a breve",
   "budget.main.validUntil": "Consenso valido fino al: {date}",
   "budget.main.lastSuccess": "Ultimo aggiornamento completo: {when}",

@@ -464,6 +464,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Automatická aktualizace",
   "budget.main.backgroundOff": "automatická aktualizace je na serveru zakázána",
   "budget.main.attention": "Pozor: bezobslužná aktualizace se zastavila — aktualizujte ručně; může být nutné nové připojení.",
+  "budget.main.receiptLinksUnchecked": "Hestia nemohla zkontrolovat propojení mezi účtenkami a platbami. Některá z nich mohou být zastaralá.",
   "budget.main.renewal": "Bankovní souhlas brzy vyprší",
   "budget.main.validUntil": "Souhlas platí do: {date}",
   "budget.main.lastSuccess": "Poslední úplná aktualizace: {when}",

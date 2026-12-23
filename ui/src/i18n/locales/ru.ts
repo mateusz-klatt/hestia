@@ -464,6 +464,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Автоматическое обновление",
   "budget.main.backgroundOff": "автоматическое обновление на сервере отключено",
   "budget.main.attention": "Внимание: автоматическое обновление остановлено — обновите вручную; возможно, потребуется повторное подключение.",
+  "budget.main.receiptLinksUnchecked": "Hestia не смогла проверить связи между чеками и платежами. Некоторые из них могут быть устаревшими.",
   "budget.main.renewal": "Срок банковского согласия скоро истекает",
   "budget.main.validUntil": "Согласие действует до: {date}",
   "budget.main.lastSuccess": "Последнее полное обновление: {when}",

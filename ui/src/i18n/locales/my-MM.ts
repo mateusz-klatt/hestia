@@ -465,6 +465,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "အလိုအလျောက် မွမ်းမံမှု",
   "budget.main.backgroundOff": "ဆာဗာတွင် အလိုအလျောက် မွမ်းမံမှုကို ပိတ်ထားသည်",
   "budget.main.attention": "သတိပြုရန်: အလိုအလျောက် မွမ်းမံမှု ရပ်သွားသည် — ကိုယ်တိုင် မွမ်းမံပါ၊ ပြန်ချိတ်ဆက်ရန် လိုနိုင်သည်။",
+  "budget.main.receiptLinksUnchecked": "Hestia သည် ပြေစာများနှင့် ငွေပေးချေမှုများကြား ချိတ်ဆက်မှုများကို မစစ်ဆေးနိုင်ခဲ့ပါ။ အချို့မှာ ဟောင်းနေနိုင်သည်။",
   "budget.main.renewal": "ဘဏ်သဘောတူခွင့်ပြုချက် မကြာမီသက်တမ်းကုန်မည်",
   "budget.main.validUntil": "သဘောတူခွင့်ပြုချက် သက်တမ်း: {date} အထိ",
   "budget.main.lastSuccess": "နောက်ဆုံး အပြည့်အဝမွမ်းမံမှု: {when}",

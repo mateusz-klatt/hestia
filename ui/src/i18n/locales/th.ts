@@ -465,6 +465,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "อัปเดตอัตโนมัติ",
   "budget.main.backgroundOff": "ปิดการอัปเดตอัตโนมัติไว้บนเซิร์ฟเวอร์",
   "budget.main.attention": "โปรดทราบ: การอัปเดตอัตโนมัติหยุดแล้ว — อัปเดตด้วยตนเอง อาจต้องเชื่อมต่อใหม่",
+  "budget.main.receiptLinksUnchecked": "Hestia ไม่สามารถตรวจสอบการเชื่อมโยงระหว่างใบเสร็จกับการจ่ายเงินได้ บางรายการอาจไม่เป็นปัจจุบัน",
   "budget.main.renewal": "ความยินยอมของธนาคารใกล้หมดอายุ",
   "budget.main.validUntil": "ความยินยอมใช้ได้ถึง: {date}",
   "budget.main.lastSuccess": "อัปเดตครบถ้วนล่าสุด: {when}",

@@ -465,6 +465,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "자동 새로고침",
   "budget.main.backgroundOff": "서버에서 자동 새로고침이 비활성화되어 있습니다",
   "budget.main.attention": "주의: 자동 새로고침이 중단되었습니다 — 수동으로 새로고침하세요. 다시 연결해야 할 수도 있습니다.",
+  "budget.main.receiptLinksUnchecked": "Hestia가 영수증과 결제 간의 연결을 확인하지 못했습니다. 일부 연결이 오래되었을 수 있습니다.",
   "budget.main.renewal": "은행 동의가 곧 만료됩니다",
   "budget.main.validUntil": "동의 만료일: {date}",
   "budget.main.lastSuccess": "마지막 전체 새로고침: {when}",

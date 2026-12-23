@@ -465,6 +465,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Përditësimi automatik",
   "budget.main.backgroundOff": "përditësimi automatik është çaktivizuar në server",
   "budget.main.attention": "Kujdes: përditësimi pa ndërhyrje u ndal — përditësoni manualisht; mund të nevojitet rilidhja.",
+  "budget.main.receiptLinksUnchecked": "Hestia nuk arriti të kontrollojë lidhjet midis dëftesave dhe pagesave. Disa prej tyre mund të jenë të vjetruara.",
   "budget.main.renewal": "Pëlqimi bankar skadon së shpejti",
   "budget.main.validUntil": "Pëlqimi vlen deri më: {date}",
   "budget.main.lastSuccess": "Përditësimi i fundit i plotë: {when}",

@@ -463,6 +463,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Automatische Aktualisierung",
   "budget.main.backgroundOff": "automatische Aktualisierung ist auf dem Server deaktiviert",
   "budget.main.attention": "Achtung: automatische Aktualisierung gestoppt — manuell aktualisieren; möglicherweise ist eine erneute Verbindung nötig.",
+  "budget.main.receiptLinksUnchecked": "Hestia konnte die Verknüpfungen zwischen Belegen und Zahlungen nicht prüfen. Einige davon sind möglicherweise veraltet.",
   "budget.main.renewal": "Bankeinwilligung läuft bald ab",
   "budget.main.validUntil": "Einwilligung gültig bis: {date}",
   "budget.main.lastSuccess": "Letzte vollständige Aktualisierung: {when}",

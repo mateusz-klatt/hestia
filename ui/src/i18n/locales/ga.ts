@@ -465,6 +465,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Athnuachan uathoibríoch",
   "budget.main.backgroundOff": "tá athnuachan uathoibríoch díchumasaithe ar an bhfreastalaí",
   "budget.main.attention": "Aird: stop an athnuachan uathoibríoch — athnuaigh de láimh; seans go mbeidh athcheangal ag teastáil.",
+  "budget.main.receiptLinksUnchecked": "Níorbh fhéidir le Hestia na naisc idir admhálacha agus íocaíochtaí a sheiceáil. Seans go bhfuil cuid acu as dáta.",
   "budget.main.renewal": "Rachaidh toiliú bainc in éag go luath",
   "budget.main.validUntil": "Toiliú bailí go dtí: {date}",
   "budget.main.lastSuccess": "An athnuachan iomlán is déanaí: {when}",

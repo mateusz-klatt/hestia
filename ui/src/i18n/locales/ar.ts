@@ -464,6 +464,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "تحديث تلقائي",
   "budget.main.backgroundOff": "التحديث التلقائي معطّل على الخادم",
   "budget.main.attention": "تنبيه: توقف التحديث دون تدخل — حدّث يدويًا؛ قد تلزم إعادة الاتصال.",
+  "budget.main.receiptLinksUnchecked": "تعذّر على Hestia التحقق من الروابط بين الإيصالات والمدفوعات. قد يكون بعضها قديمًا.",
   "budget.main.renewal": "تنتهي صلاحية الموافقة المصرفية قريبًا",
   "budget.main.validUntil": "الموافقة سارية حتى: {date}",
   "budget.main.lastSuccess": "آخر تحديث كامل: {when}",

@@ -464,6 +464,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Automatsko osvježavanje",
   "budget.main.backgroundOff": "automatsko osvježavanje onemogućeno je na poslužitelju",
   "budget.main.attention": "Pozor: automatsko osvježavanje je zaustavljeno — osvježite ručno; možda će biti potrebno ponovno povezivanje.",
+  "budget.main.receiptLinksUnchecked": "Hestia nije mogla provjeriti veze između fiskalnih računa i plaćanja. Neke od njih možda nisu ažurne.",
   "budget.main.renewal": "Privola banci uskoro istječe",
   "budget.main.validUntil": "Privola vrijedi do: {date}",
   "budget.main.lastSuccess": "Posljednje potpuno osvježavanje: {when}",

@@ -467,6 +467,7 @@ const pl: Partial<Messages> = {
   "budget.main.background": "Automatyczne odświeżanie",
   "budget.main.backgroundOff": "automatyczne odświeżanie jest wyłączone na serwerze",
   "budget.main.attention": "Uwaga: automatyczne odświeżanie zatrzymane — odśwież ręcznie; może być potrzebne ponowne połączenie.",
+  "budget.main.receiptLinksUnchecked": "Hestia nie mogła sprawdzić powiązań między paragonami a płatnościami. Niektóre z nich mogą być nieaktualne.",
   "budget.main.renewal": "Zgoda banku wkrótce wygaśnie",
   "budget.main.validUntil": "Zgoda ważna do: {date}",
   "budget.main.lastSuccess": "Ostatnie pełne odświeżenie: {when}",

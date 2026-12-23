@@ -465,6 +465,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "自动刷新",
   "budget.main.backgroundOff": "服务器已禁用自动刷新",
   "budget.main.attention": "注意：自动刷新已停止 — 请手动刷新，可能需要重新连接。",
+  "budget.main.receiptLinksUnchecked": "Hestia 无法检查收据与付款之间的关联。部分关联可能已过时。",
   "budget.main.renewal": "银行授权即将到期",
   "budget.main.validUntil": "授权有效期至：{date}",
   "budget.main.lastSuccess": "上次完整刷新：{when}",
