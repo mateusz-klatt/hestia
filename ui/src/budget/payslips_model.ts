@@ -357,6 +357,8 @@ export function formatPeriod(period: string | null, locale: string): string | nu
 }
 
 /** "2026-11-28" → a medium locale date; anything else is shown as stored. */
+export function formatDay(day: string, locale: string): string;
+export function formatDay(day: string | null, locale: string): string | null;
 export function formatDay(day: string | null, locale: string): string | null {
   if (day === null) return null;
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);

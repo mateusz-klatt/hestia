@@ -1,12 +1,18 @@
 // Read-only recurring-charge hints (2D). Shows server-computed monthly patterns with their supporting
-// booked expenses. Never infers that a subscription is unwanted or unused; amounts stay exact strings.
+// booked expenses, and folds away those without a recent payment. Never infers that a subscription is unwanted
+// or unused; amounts stay exact strings.
 import { useEffect, useRef, useState } from "react";
 import { t, tPlural } from "../../i18n";
 import type { BudgetApi } from "../api";
 import type { BudgetAccount, BudgetConnection } from "../model";
 import { formatAmount } from "../model";
-import { RECURRING_CADENCE_KEYS, RECURRING_LABEL_SOURCE_KEYS, accountName, labelOf, recurringCurrencies } from "./model";
+import { formatDay } from "../payslips_model";
+import { RECURRING_CADENCE_KEYS, RECURRING_LABEL_SOURCE_KEYS, accountName, compareCanonical, compareCurrencies, daysBetween,
+  labelOf, recurringCurrencies } from "./model";
 import type { AnalyticsRecurring, AnalyticsRecurringHint } from "./model";
+
+/** The server's forecast stops expecting a payment after the same time. */
+const ENDED_AFTER_DAYS = 45;
 
 type Shown = { state: "loading" } | { state: "error" } | { state: "ready"; data: AnalyticsRecurring };
 
@@ -17,6 +23,7 @@ export interface RecurringViewProps {
   locale: string;
   revision: number;
   onAccessLoss: (result: { ok: boolean; status?: number; error?: string }) => boolean;
+  today?: () => Date;
 }
 
 function hintKey(hint: AnalyticsRecurringHint): string {
@@ -24,7 +31,58 @@ function hintKey(hint: AnalyticsRecurringHint): string {
   return `${hint.currency}/${hint.label_source}/${hint.label}/${hint.amount}/${hint.first_date}/${hint.last_date}/${firstRef}`;
 }
 
-export function RecurringView({ api, accounts, connections = [], locale, revision, onAccessLoss }: RecurringViewProps) {
+function HintList({ hints, name, locale }: {
+  hints: readonly AnalyticsRecurringHint[];
+  name: (accountId: string) => string;
+  locale: string;
+}) {
+  return (
+    <ul className="budget-entry-list">
+      {hints.map((hint) => (
+        <li key={hintKey(hint)} className="budget-entry">
+          <div className="budget-recurring-main">
+            <span className="budget-entry-text">{hint.label}</span>
+            <strong className="budget-recurring-amount">{formatAmount(hint.amount, hint.currency, locale, "DBIT")}</strong>
+          </div>
+          <div className="budget-entry-facts">
+            <span>{t("budget.forecast.lastObserved", { date: formatDay(hint.last_date, locale) })}</span>
+            {hint.account_ids.map((id) => <span key={id}>{name(id)}</span>)}
+          </div>
+          <details className="budget-recurring-evidence">
+            <summary>{t("budget.recurring.evidence", { count: hint.evidence.length })}</summary>
+            <div className="budget-entry-facts">
+              <span className="budget-chip">{labelOf(RECURRING_CADENCE_KEYS, hint.cadence)}</span>
+              <span className="budget-chip">{labelOf(RECURRING_LABEL_SOURCE_KEYS, hint.label_source)}</span>
+              <span>{tPlural("budget.recurring.occurrences", hint.occurrence_count)}</span>
+              <span>{tPlural("budget.recurring.months", hint.distinct_months)}</span>
+              <span>{formatDay(hint.first_date, locale)} – {formatDay(hint.last_date, locale)}</span>
+              <span>
+                {hint.min_gap_days === hint.max_gap_days
+                  ? tPlural("budget.recurring.gapSingle", hint.min_gap_days)
+                  : t("budget.recurring.gapRange", { min: hint.min_gap_days, max: hint.max_gap_days })}
+              </span>
+            </div>
+            {hint.evidence_truncated ? (
+              <p className="budget-muted">{t("budget.recurring.evidenceTruncated", { shown: hint.evidence.length })}</p>
+            ) : null}
+            <ul>
+              {hint.evidence.map((item) => (
+                <li key={`${item.account_id}/${item.entry_reference}/${item.date}`}>
+                  <span>{formatDay(item.date, locale)}</span>
+                  {" · "}
+                  <span>{name(item.account_id)}</span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function RecurringView({ api, accounts, connections = [], locale, revision, onAccessLoss,
+  today = () => new Date() }: RecurringViewProps) {
   const [currency, setCurrency] = useState("");
   const [currencies, setCurrencies] = useState<string[]>([]);
   const [shown, setShown] = useState<Shown>({ state: "loading" });
@@ -45,7 +103,7 @@ export function RecurringView({ api, accounts, connections = [], locale, revisio
       if (currency === "") {
         setCurrencies(recurringCurrencies(result.data.hints));
       } else {
-        setCurrencies((current) => (current.includes(currency) ? current : [...current, currency].sort((a, b) => a.localeCompare(b))));
+        setCurrencies((current) => (current.includes(currency) ? current : [...current, currency].sort(compareCurrencies)));
       }
     });
   }, [api, currency, revision, onAccessLoss]);
@@ -54,6 +112,12 @@ export function RecurringView({ api, accounts, connections = [], locale, revisio
   const name = (id: string) => accountName(accounts, connections, id, t("budget.recurring.account"));
   const showCurrencies = currencies.length > 1 || currency !== "";
   const title = t("budget.recurring.title");
+  const day = today().toISOString().slice(0, 10);
+  const isRunning = (hint: AnalyticsRecurringHint) => hint.last_date >= day || daysBetween(hint.last_date, day) <= ENDED_AFTER_DAYS;
+  const hints = shown.state === "ready" ? shown.data.hints : [];
+  const running = hints.filter(isRunning)
+    .sort((a, b) => compareCurrencies(a.currency, b.currency) || compareCanonical(b.amount, a.amount));
+  const ended = hints.filter((hint) => !isRunning(hint)).sort((a, b) => b.last_date.localeCompare(a.last_date));
 
   return (
     <section className="budget-entries" aria-label={title}>
@@ -85,44 +149,15 @@ export function RecurringView({ api, accounts, connections = [], locale, revisio
               {currency === "" ? t("budget.recurring.empty") : t("budget.recurring.emptyForCurrency", { currency })}
             </p>
           ) : (
-            <ul className="budget-entry-list">
-              {shown.data.hints.map((hint) => (
-                <li key={hintKey(hint)} className="budget-entry">
-                  <div className="budget-recurring-main">
-                    <span className="budget-entry-text">{hint.label}</span>
-                    <strong className="budget-recurring-amount">{formatAmount(hint.amount, hint.currency, locale, "DBIT")}</strong>
-                  </div>
-                  <div className="budget-entry-facts">
-                    <span className="budget-chip">{labelOf(RECURRING_CADENCE_KEYS, hint.cadence)}</span>
-                    <span className="budget-chip">{labelOf(RECURRING_LABEL_SOURCE_KEYS, hint.label_source)}</span>
-                    <span>{tPlural("budget.recurring.occurrences", hint.occurrence_count)}</span>
-                    <span>{tPlural("budget.recurring.months", hint.distinct_months)}</span>
-                    <span>{hint.first_date} – {hint.last_date}</span>
-                    <span>
-                      {hint.min_gap_days === hint.max_gap_days
-                        ? tPlural("budget.recurring.gapSingle", hint.min_gap_days)
-                        : t("budget.recurring.gapRange", { min: hint.min_gap_days, max: hint.max_gap_days })}
-                    </span>
-                    {hint.account_ids.map((id) => <span key={id}>{name(id)}</span>)}
-                  </div>
-                  <details className="budget-recurring-evidence">
-                    <summary>{t("budget.recurring.evidence", { count: hint.evidence.length })}</summary>
-                    {hint.evidence_truncated ? (
-                      <p className="budget-muted">{t("budget.recurring.evidenceTruncated", { shown: hint.evidence.length })}</p>
-                    ) : null}
-                    <ul>
-                      {hint.evidence.map((item) => (
-                        <li key={`${item.account_id}/${item.entry_reference}/${item.date}`}>
-                          <span>{item.date}</span>
-                          {" · "}
-                          <span>{name(item.account_id)}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </details>
-                </li>
-              ))}
-            </ul>
+            <>
+              <HintList hints={running} name={name} locale={locale} />
+              {ended.length > 0 ? (
+                <details className="budget-recurring-ended" open={running.length === 0}>
+                  <summary>{t("budget.recurring.ended", { days: ENDED_AFTER_DAYS, count: ended.length })}</summary>
+                  <HintList hints={ended} name={name} locale={locale} />
+                </details>
+              ) : null}
+            </>
           )}
         </>
       ) : null}

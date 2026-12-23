@@ -268,7 +268,7 @@ describe("analytics decisions", () => {
       recurringHint({ currency: "PLN" }),
       recurringHint({ currency: "EUR" }),
       recurringHint({ currency: "PLN" }),
-    ])).toEqual(["EUR", "PLN", "USD"]);
+    ])).toEqual(["PLN", "EUR", "USD"]);
     expect(recurringCurrencies([])).toEqual([]);
 
     const days = (n: number) => `${String(n)} ${pluralPl(n, "dzień", "dni", "dni")}`;

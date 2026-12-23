@@ -720,6 +720,8 @@
 
 .budget-recurring-main { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: .3rem .75rem; font-size: .95rem; min-width: 0; }
 .budget-recurring-amount { font-variant-numeric: tabular-nums; overflow-wrap: break-word; }
+.budget-recurring-ended { margin-top: .75rem; }
+.budget-recurring-ended > summary { cursor: pointer; padding-block: .5rem; font-weight: 500; color: var(--fg-soft); }
 .budget-recurring-evidence { font-size: .85rem; color: var(--fg-soft); min-width: 0; max-width: 100%; }
 .budget-recurring-evidence summary { cursor: pointer; padding-block: .25rem; font-weight: 500; }
 .budget-recurring-evidence ul { margin: .35rem 0 0; padding-inline-start: 1.1rem; display: grid; gap: .25rem; overflow-wrap: break-word; }
