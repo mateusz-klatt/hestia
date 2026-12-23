@@ -652,7 +652,12 @@ class PushAlarmNotifier:
             await self._try_notice(engine, alert, providers, notice)
 
     async def _send_warnings(self, engine, providers) -> None:
-        for warning in await asyncio.to_thread(engine.credential_warnings):
+        warnings = await asyncio.to_thread(engine.credential_warnings)
+        # Keep nothing of a phone that is gone, or that needs no warning any more.
+        kept = {*alarm._NOTICE_KEYS, *(warning.device_id for warning in warnings)}
+        self._notice_tries = {key: state for key, state in self._notice_tries.items() if key in kept}
+        self._notice_errors &= kept
+        for warning in warnings:
             if self._idle.is_set():  # a notice came up meanwhile: a slow warning must not hold it up
                 self._idle.clear()
                 await self._send_notices(engine, providers)

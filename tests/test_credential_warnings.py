@@ -386,6 +386,26 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         await self._pass()
         self.assertEqual(self.sent[1:], [("first", OWN)])
 
+    async def test_nothing_is_remembered_of_a_phone_that_is_gone(self):
+        self._pair()
+        self._pair(SECOND, "manager")
+        self._register("member", "first")
+        self._register("manager", "manager-phone", THIRD)
+        self.replies["first"] = 403
+        notice = alarm_push._NoticeTry("synthetic-notice")
+        self.notifier._notice_tries["auto_idle"] = notice
+        self.notifier._notice_errors.add("auto_idle")
+        with mock.patch.object(credential_warnings.CredentialWarning, "notice_progress",
+                               side_effect=[None, OSError("synthetic")]), self.assertLogs(alarm_push.log, "ERROR"):
+            await self._left(20 * DAY)
+        self.assertEqual(self.notifier._notice_tries.keys(), {"auto_idle", PHONE})
+        self.assertEqual(self.notifier._notice_errors, {"auto_idle", SECOND})
+        self.engine.unenroll(PHONE)
+        self.engine.unenroll(SECOND)
+        await self._pass()
+        self.assertEqual(self.notifier._notice_tries, {"auto_idle": notice})  # a notice of the engine stays
+        self.assertEqual(self.notifier._notice_errors, {"auto_idle"})
+
     async def test_the_worker_survives_a_failure_and_no_evaluation_depends_on_it(self):
         self._pair()
         self._register("member", "first")
