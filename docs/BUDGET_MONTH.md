@@ -97,14 +97,16 @@ The window ends yesterday, because today isn't over. Banks book almost all purch
 
 - A series is paid on its usual day of the month, the day that most of its last six payments share. A payment counts for the closest usual day: October's payment on Monday 2 November is still October's, and November's on Friday 30 October is already November's.
 - It is due when this month's payment is missing. If the usual day has passed, it is overdue, and the forecast adds it today.
+- A subscription that always comes after exactly 28 or exactly 30 days is expected that many days after its last payment, even twice in one month.
 - When a subscription moves to another account, its payments there are recognised by name and amount, so it doesn't count twice.
 - A series has ended when there was no payment for over 45 days before its account was last read. This also holds for an account whose bank consent has expired.
 
 **Which instalments are still due**
 
 - An instalment is due until its month is marked as paid, a matched series has paid it, or a debit pays it. One from the end of the previous month stays on the list for five days after its due date.
-- A debit of a loan pays an instalment if its amount is at most 10% off and it comes from five days before to 15 days after the due date. It is a debit of a loan if it is in the mortgage category or if the bank calls it one. Capital and interest booked apart on the same day count together.
-- A debit without a category pays an instalment only with exactly its amount and within five days of the due date. Without rent settings there is no mortgage category to compare with, so this holds for a debit of any category. A one-off purchase or a transfer to another own account never pays one.
+- A debit of a loan pays an instalment if its amount is at most 10% off and it comes from five days before to 15 days after the due date. It is a debit of a loan if it is in the mortgage category or if the bank calls it one. Capital and interest count together if they are booked apart on the same day and account.
+- Each schedule has one payer: the account and name whose debits fit it best. Another loan that is paid in the same months isn't taken for it, even if its amount is closer to the schedule.
+- A debit without a category pays an instalment only with exactly its amount and within five days of the due date. Without rent settings there is no mortgage category to compare with, so this holds for a debit of any category. A one-off purchase never pays one. A transfer to another own account can only pay one if it is in the mortgage category.
 - The insurance of a loan doesn't pay its instalment. It is listed on its own, unless the schedule's amount includes it.
 - An instalment is listed with the amount of its schedule, even if the last debit was different.
 
@@ -124,10 +126,12 @@ Only everyday spending is rounded, to two decimals, half-even. All other figures
 - Purchases blocked on a credit card are unknown to the budget until they are booked, but the card debt already includes them.
 - In the first days of a month a blocked amount can belong to the previous month.
 - A large purchase without a one-off label raises the pace for 30 days.
-- A cancelled subscription stays due until 45 days after its last payment. One that is paid every 28 or 30 days can come twice in a month, but it is expected once.
+- A cancelled subscription stays due until 45 days after its last payment.
+- A second membership of the same club for the same price, paid from another account, looks like the first one after a move. It counts once.
 - A weekend can move a payment on the first or last days of a month into another month. The forecast expects it in the month of its usual day.
 - An instalment stays overdue after it was paid if the debit came more than five days early or differs by more than 10%. The owner can mark the month as paid, correct the schedule or link the loan.
-- An overpayment of about the same amount, made in the last days before the instalment, is taken for it until the instalment is booked.
+- An overpayment or another cost in the mortgage category is taken for the instalment if it has about the same amount and comes around the due date. This ends when the instalment itself is booked.
+- A loan without a schedule is taken for a loan with one if their amounts and days are close and the second loan has no debit of its own yet. Give every loan a schedule.
 
 ### Card exposure release gate
 

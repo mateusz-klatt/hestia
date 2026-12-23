@@ -317,6 +317,30 @@ class RecurringTests(ForecastCase):
                 self.assertEqual(self.due(self.forecast(*BASE, *gym, hints=[hint], today=today)),
                                  [("Gym", "300", expected)])
 
+    def test_a_payment_can_come_every_28_or_30_days(self):
+        def every(cycle, first, today):
+            """What is due on this day if the payments keep coming."""
+            days, day = [], date.fromisoformat(first)
+            while day <= date.fromisoformat(today):
+                days.append(day.isoformat())
+                day += timedelta(days=cycle)
+            gym, hint = series("Gym", "300", *days[-8:])
+            return [item[2] for item in self.due(self.forecast(*BASE, *gym, hints=[hint], today=today))]
+
+        # Paid on 31 August, 30 September, 30 October and 29 November.
+        self.assertEqual(every(30, "2026-04-03", "2026-09-10"), ["2026-09-30"])
+        self.assertEqual(every(30, "2026-04-03", "2026-10-29"), ["2026-10-30"])
+        self.assertEqual(every(30, "2026-04-03", "2026-10-30"), [])
+        # Twice in one month: on 1 and 29 October.
+        self.assertEqual(every(28, "2026-04-16", "2026-09-30"), [])
+        self.assertEqual(every(28, "2026-04-16", "2026-10-01"), ["2026-10-29"])
+        gym, hint = series("Gym", "300", "2026-07-09", "2026-08-06", "2026-09-03")
+        self.assertEqual(self.due(self.forecast(*BASE, *gym, hints=[hint], today="2026-10-01", stale=["acc-a"])),
+                         [("Gym", "300", "2026-10-01"), ("Gym", "300", "2026-10-29")])
+        # Nothing came on 18 October. November's payment is still expected.
+        gym, hint = series("Gym", "300", "2026-07-26", "2026-08-23", "2026-09-20")
+        self.assertEqual(self.due(self.forecast(*BASE, *gym, hints=[hint], today="2026-11-02")), [("Gym", "300", "2026-11-15")])
+
     def test_a_late_payment_is_added_today(self):
         gym, hint = series("Gym", "300", "2026-08-05", "2026-09-05", "2026-10-05")
         result = self.forecast(*BASE, *EVERYDAY, *gym, hints=[hint])
@@ -568,6 +592,41 @@ class InstalmentTests(ForecastCase):
             item, = result["fixed"]["items"]
             self.assertEqual((item["amount"], item["budget_amount"]), ("1500", "0"))
             self.assertEqual([part["still_to_pay"] for part in result["savings"]["holders"]], ["0", "1500"])
+
+    def test_a_schedule_has_one_payer(self):
+        # The bank takes 1530 for the schedule of 1500. A second loan has no schedule, but 1480 is even closer.
+        first = [f"2026-{number:02}-05" for number in range(8, 12)]
+        second = [f"2026-{number:02}-08" for number in range(8, 12)]
+        loan, other = ("Synthetic loan", "1500", "2026-11-05"), ("Other lender", "1480", "2026-11-08")
+        for name, paid, other_paid, today, due in (
+            ("both to pay", 3, 3, "2026-11-03", [loan, other]), ("one paid", 4, 3, "2026-11-06", [other]),
+            ("both paid", 4, 4, "2026-11-10", []), ("only the other one paid", 3, 4, "2026-11-10", [loan]),
+        ):
+            with self.subTest(name):
+                lender, hint = series("Lender", "1530", *first[:paid], category="cat-mortgage")
+                another, other_hint = series("Other lender", "1480", *second[:other_paid], category="cat-mortgage")
+                rows = (*BASE, *EVERYDAY, *lender, *another)
+                result = self.forecast(*rows, hints=[hint, other_hint], schedules=[schedule(due_day=5)], today=today)
+                self.assertEqual(self.due(result), due)
+
+    def test_a_payer_can_change_and_an_extra_payment_is_not_the_payer(self):
+        def due(*rows, today="2026-11-10"):
+            return len(self.due(self.forecast(*BASE, *EVERYDAY, *rows, schedules=[schedule(due_day=5)], today=today)))
+
+        old = [tx(f"old-{day}", "1530", day, category="cat-mortgage", name="Old name") for day in ("2026-09-07", "2026-10-05")]
+        new = tx("new", "1530", "2026-11-05", category="cat-mortgage", name="New name", account="acc-b")
+        extra = tx("extra", "1500", "2026-10-06", category="cat-mortgage", name="Extra payment")
+        self.assertEqual(due(*old), 1)
+        self.assertEqual(due(*old, new), 0)
+        self.assertEqual(due(*old, extra), 1)
+        self.assertEqual(due(*old, extra, new), 0)
+
+    def test_one_name_can_pay_two_schedules(self):
+        plans = [schedule("one", due_day=5), schedule("two", "1480", due_day=8)]
+        rows = [tx(f"{amount}-{day}", amount, day, category="cat-mortgage", name="Lender")
+                for amount, day in (("1530", "2026-10-05"), ("1510", "2026-10-08"), ("1510", "2026-11-09"))]
+        result = self.forecast(*BASE, *EVERYDAY, *rows, schedules=plans, today="2026-11-10")
+        self.assertEqual(self.due(result), [("Synthetic one", "1500", "2026-11-05")])
 
     def test_a_loan_without_a_schedule_does_not_pay_the_instalment_of_another(self):
         days = ("2026-08-05", "2026-09-05", "2026-10-05")

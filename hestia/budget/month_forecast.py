@@ -21,8 +21,7 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from fractions import Fraction
 from functools import cache, cached_property
-from itertools import combinations
-from operator import itemgetter
+from itertools import combinations, pairwise
 
 from . import analytics_core as core
 from . import forecast as commitments
@@ -42,6 +41,7 @@ _LATE_DAYS = 15  # Half a month: later than that, a debit is closer to the next 
 _HISTORY_DAYS = 2 * commitments.LAPSED_AFTER_DAYS
 _RECENT_PAYMENTS = 6  # Enough to tell a series' usual day from the days that weekends moved.
 _REGULAR_GAP_SPREAD = 7
+_DAY_CYCLES = 28, 30  # Some subscriptions count days instead of months.
 _NOBODY = money_mod.holder_key(None)
 
 
@@ -148,13 +148,26 @@ def _closest(day: int, near: date) -> date:
     return min(same, other, key=lambda item: abs((item - near).days))
 
 
+def _misses(day: int, days: Sequence[date]) -> list[int]:
+    """How far each payment is from this day of the month."""
+    return [abs((_closest(day, item) - item).days) for item in days]
+
+
 def _usual_day(days: Sequence[date]) -> int:
     """The day of the month a series is paid on. A weekend moves some payments, so the day most of them share counts."""
-    def misses(day):
-        distances = [abs((_closest(day, item) - item).days) for item in days]
-        return sum(distance > 0 for distance in distances), sum(distances)
+    def fit(day):
+        misses = _misses(day, days)
+        return sum(miss > 0 for miss in misses), sum(misses)
 
-    return min(dict.fromkeys(item.day for item in reversed(days)), key=misses)
+    return min(dict.fromkeys(item.day for item in reversed(days)), key=fit)
+
+
+def _day_cycle(days: Sequence[date], usual_day: int) -> int | None:
+    """28 or 30 if a series comes exactly every so many days. One day off the usual day can still be a weekend."""
+    gaps = {(later - earlier).days for earlier, later in pairwise(days)}
+    if sum(_misses(usual_day, days)) <= 1:
+        return None
+    return next((cycle for cycle in _DAY_CYCLES if gaps == {cycle}), None)
 
 
 def _uncovered(pass_through: Mapping, more: str) -> str:
@@ -323,11 +336,25 @@ class MonthForecast:
             last = payments[-1]
             if self._ended(last) or (not moved and self._closed_accounts.issuperset(hint.account_ids)):
                 continue
-            usual = _usual_day([date.fromisoformat(item.day) for item in payments[-_RECENT_PAYMENTS:]])
-            # The payment belongs to the closest usual day. That can be one of the month before or after.
-            if _closest(usual, date.fromisoformat(last.day)).isoformat()[:7] < self._month:
-                yield _Due(self._in_this_month(usual), hint.label, moved[-1].amount if moved else active.amount, last,
+            days = [date.fromisoformat(item.day) for item in payments[-_RECENT_PAYMENTS:]]
+            for expected in self._expected_days(days):
+                yield _Due(expected, hint.label, moved[-1].amount if moved else active.amount, last,
                            approximate=hint.max_gap_days - hint.min_gap_days > _REGULAR_GAP_SPREAD)
+
+    def _expected_days(self, days) -> Iterator[str]:
+        """The days of this month on which a series with these last payments still has to be paid."""
+        usual = _usual_day(days)
+        cycle = _day_cycle(days, usual)
+        if cycle is None:
+            # The last payment belongs to the closest usual day. That can be one of the month before or after.
+            if _closest(usual, days[-1]).isoformat()[:7] < self._month:
+                yield self._in_this_month(usual)
+            return
+        expected = days[-1] + timedelta(days=cycle)
+        while (day := expected.isoformat())[:7] <= self._month:
+            if day[:7] == self._month:
+                yield day
+            expected += timedelta(days=cycle)
 
     @staticmethod
     def _moved(hint, last_day, candidates) -> list[_Booked]:
@@ -404,22 +431,45 @@ class MonthForecast:
         return abs(missing - Fraction(match.active.amount)) < abs(missing)
 
     def _instalment_debits(self, own, paid, matched_rows, series_rows) -> dict[tuple[str, str], tuple[_Booked, ...]]:
-        """The debits that paid an instalment without belonging to a matched series. Each debit pays one instalment,
-        and the best fit comes first."""
-        offers = []
+        """The debits that paid an instalment without belonging to a matched series. The best payer comes first.
+
+        A payer with a debit in a month that another one has paid is another loan. It pays none of the instalments.
+        """
+        found, used = {}, set()
+        for schedule_id, months in self._payers(own, matched_rows, series_rows):
+            if not {(schedule_id, period) for period in months}.isdisjoint(found.keys() | paid):
+                continue
+            for period, offers in months.items():
+                items = next((items for *_, keys, items in sorted(offers) if used.isdisjoint(keys)), ())
+                if items:
+                    found[schedule_id, period] = items
+                    used.update(item.key for item in items)
+        return found
+
+    def _payers(self, own, matched_rows, series_rows) -> list[tuple[str, Mapping[str, list[tuple]]]]:
+        """Who could pay each schedule, with the debits by month: the same accounts and labels are one payer.
+
+        The best one has a debit in nearly every month, once with exactly the right amount, and close to the due date.
+        """
+        payers = defaultdict(lambda: defaultdict(list))
         for schedule, items, late_days in self._offers(own, matched_rows, series_rows):
             due, distance = self._due_for(schedule, items[0].day, late_days)
             if due is not None:
                 difference = abs(Fraction(self._total(items)) - Fraction(schedule.amount))
-                offers.append(((distance > _MATCH_DAYS, difference, len(items), distance, due, schedule.schedule_id,
-                                [item.key for item in items]), items))
-        found, used = {}, set()
-        for (*_, due, schedule_id, keys), items in sorted(offers, key=itemgetter(0)):
-            instalment = schedule_id, due[:7]
-            if instalment not in paid and instalment not in found and used.isdisjoint(keys):
-                found[instalment] = items
-                used.update(keys)
-        return found
+                payer = tuple(sorted({(item.key[0], item.label or "") for item in items}))
+                payers[schedule.schedule_id, payer][due[:7]].append(
+                    (difference > 0, distance, difference, [item.key for item in items], items))
+        most = defaultdict(int)
+        for (schedule_id, _), months in payers.items():
+            most[schedule_id] = max(most[schedule_id], len(months))
+
+        def fit(entry):
+            (schedule_id, payer), months = entry
+            inexact, distances, differences, *_ = zip(*map(min, months.values()))
+            return (len(months) + 1 < most[schedule_id], all(inexact), Fraction(sum(distances), len(months)),
+                    sum(differences) / len(months), len(payer), payer, schedule_id)
+
+        return [(schedule_id, months) for (schedule_id, _), months in sorted(payers.items(), key=fit)]
 
     def _offers(self, own, matched_rows, series_rows) -> Iterator[tuple[MortgageSchedule, tuple[_Booked, ...], int]]:
         """The debits that could pay an instalment of a schedule, and how many days late they can be.
