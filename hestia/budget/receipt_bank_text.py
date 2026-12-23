@@ -10,7 +10,8 @@ _ACCOUNT_DIGITS = re.compile(r"\d{8,}")
 
 def private_text(value):
     """At most 240 characters without card and account numbers, or None if nothing can be shown."""
-    if not value or not value.strip():
+    # Spaces and invisible characters alone are no name.
+    if not value or not any(char.isprintable() and not char.isspace() for char in value):
         return None
     try:
         masked = _ACCOUNT_DIGITS.sub("••••", redact_pan(value))
