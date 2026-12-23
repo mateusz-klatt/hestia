@@ -300,7 +300,7 @@ describe("budget api", () => {
     const { url, init } = sent(fetchMock);
     expect(url.pathname).toMatch(/\/api\/budget\/analytics\/monthly-budget$/);
     expect(url.search).toBe("");
-    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.111.0");
+    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.113.0");
     expect(init).toMatchObject({ credentials: "same-origin", cache: "no-store" });
     expect(init.signal).toBeInstanceOf(AbortSignal);
 
@@ -319,7 +319,7 @@ describe("budget api", () => {
     const { url, init } = sent(fetchMock);
     expect(url.pathname).toMatch(/\/api\/budget\/analytics\/monthly-budget\/charts$/);
     expect(url.search).toBe("");
-    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.111.0");
+    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.113.0");
     expect(init).toMatchObject({ credentials: "same-origin", cache: "no-store" });
     expect(init.signal).toBeInstanceOf(AbortSignal);
 
@@ -331,7 +331,19 @@ describe("budget api", () => {
     expect(Object.fromEntries(sent(fetchMock, 2).url.searchParams)).toEqual({ currency: "PLN", history: "6" });
   });
 
-  it("retries monthly budget reads from 0.111.0 through 0.89.0 and 0.80.0 on older servers", async () => {
+  it("marks a month as settled and takes the mark back", async () => {
+    const settlement = { period: "2026-10", currency: "PLN", settled: { on: "2026-11-03", amount: "-350" }, changed: true };
+    const fetchMock = respond(200, { ok: true, settlement });
+    expect(await budgetApi.settleMonth({ period: "2026-10", currency: "PLN", amount: "-350" }))
+      .toEqual({ ok: true, data: { ok: true, settlement } });
+    const { url, init } = sent(fetchMock);
+    expect(url.pathname).toMatch(/\/api\/budget\/analytics\/month-settled$/);
+    expect(init).toMatchObject({ method: "POST", body: '{"period":"2026-10","currency":"PLN","amount":"-350"}' });
+    await budgetApi.settleMonth({ period: "2026-10", currency: "PLN", amount: null });
+    expect(sent(fetchMock, 1).init.body).toBe('{"period":"2026-10","currency":"PLN","amount":null}');
+  });
+
+  it("retries monthly budget reads from 0.113.0 down to 0.80.0 on older servers", async () => {
     const contractHeader = "X-Hestia-Contract-Version";
     const rejectVersion = () => Promise.resolve(
       new Response(JSON.stringify({ error: "budget_analytics_contract_version_invalid" }), { status: 400 }),
@@ -340,23 +352,24 @@ describe("budget api", () => {
     fetchMock.mockImplementationOnce(rejectVersion);
     expect(await budgetApi.monthlyBudget()).toEqual({ ok: true, data: {} });
     expect([0, 1].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
-      .toEqual(["0.111.0", "0.89.0"]);
+      .toEqual(["0.113.0", "0.111.0"]);
 
-    fetchMock.mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion);
+    fetchMock.mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion)
+      .mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion);
     expect(await budgetApi.monthlyBudgetCharts()).toEqual({ ok: true, data: {} });
-    expect([2, 3, 4, 5].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
-      .toEqual(["0.111.0", "0.89.0", "0.80.0", null]);
+    expect([2, 3, 4, 5, 6].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
+      .toEqual(["0.113.0", "0.111.0", "0.89.0", "0.80.0", null]);
 
     fetchMock.mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion);
     expect(await budgetApi.money()).toEqual({ ok: true, data: {} });
-    expect([6, 7, 8].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
+    expect([7, 8, 9].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
       .toEqual(["0.110.0", "0.109.0", null]);
 
     fetchMock.mockImplementationOnce(() => Promise.resolve(
       new Response(JSON.stringify({ error: "budget_contract_version_invalid" }), { status: 400 }),
     ));
     expect(await budgetApi.accounts()).toEqual({ ok: true, data: {} });
-    expect([9, 10].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
+    expect([10, 11].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
       .toEqual(["0.110.0", null]);
   });
 

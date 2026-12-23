@@ -12,8 +12,8 @@ import { DELEGATED_BUDGET_CONTRACT_VERSION, createBudgetApi } from "./api";
 import type { AuthorizationCapabilities } from "./api";
 import { Budget } from "./budget";
 import { account, connection } from "./fixtures";
-import { categoryList, entriesOf, entry, forecastOf, inboxOf, monthlyBudgetChartsOf, monthlyBudgetOf, mortgageReminder,
-  mortgageSchedule, mortgagesOf, overviewOf, pair, quarantineOf, recurringOf, spendingLimit, spendingLimitStatus,
+import { categoryList, entriesOf, entry, forecastOf, inboxOf, monthResultOf, monthlyBudgetChartsOf, monthlyBudgetOf,
+  mortgageReminder, mortgageSchedule, mortgagesOf, overviewOf, pair, quarantineOf, recurringOf, spendingLimit, spendingLimitStatus,
   spendingLimitsOf, transfersOf } from "./analytics/fixtures";
 
 const MEMBER = "member-synthetic";
@@ -106,7 +106,7 @@ function install(capabilities: AuthorizationCapabilities): Harness {
       "/api/budget/analytics/mortgage-reference-candidates": () => ({ candidates: [] }),
       "/api/budget/analytics/forecast": () => forecastOf(),
       "/api/budget/analytics/monthly-budget": () => monthlyBudgetOf(),
-      "/api/budget/analytics/monthly-budget/charts": () => monthlyBudgetChartsOf(),
+      "/api/budget/analytics/monthly-budget/charts": () => monthlyBudgetChartsOf({ month_result: monthResultOf() }),
       "/api/budget/analytics/money": () => ({ evaluated_at: 1, evaluation_date: `${period}-01`, period, income_window: null,
         accounts: [], totals: [] }),
       "/api/budget/analytics/inbox": () => inboxOf(),
@@ -180,7 +180,7 @@ const EVERY_VIEW = ["Month", "Accounts", "Year", "Spending limits", "Recurring",
 
 /** Text of every edit affordance the owner sees across the views (each one is a budget.edit or owner-only write). */
 const BOOKKEEPING_CONTROLS = ["New limit", "New schedule", "New rule", "Add category", "Spread colours evenly",
-  "Confirm transfer", "Mark paid", "Unmark"];
+  "Confirm transfer", "Mark paid", "Unmark", "Mark as settled"];
 const OWNER_CONTROLS = ["Pause", "Refresh from bank", "Download limits", "Devices (Vesta)"];
 const EDIT_CONTROLS = [...BOOKKEEPING_CONTROLS, ...OWNER_CONTROLS];
 

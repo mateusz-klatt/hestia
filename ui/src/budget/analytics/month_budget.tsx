@@ -1,4 +1,5 @@
-// Read-only owner-private monthly budget dashboard and charts (P1 & P2, OpenAPI 0.29.0).
+// Owner-private monthly budget dashboard and charts (P1 & P2, OpenAPI 0.29.0). The only thing to change here is whether
+// the ended month is settled with savings (#560).
 // Evaluates in Europe/Warsaw from one snapshot on the server; all amounts stay decimal strings end to end,
 // ratios divide via BigInt half-even rounding, and no raw IDs or remittance text ever enter the DOM.
 import { useEffect, useRef, useState } from "react";
@@ -11,9 +12,9 @@ import { CategorySwatch } from "./category_badge";
 import { buildCategoryColors, oneOffCategoryColor } from "./category_colors";
 import type { CategoryColorResolver } from "./category_colors";
 import { groupCategoryTotals, hasCategoryParents, visibleCategoryRows } from "./category_tree";
-import { MONTH_BUDGET_CARD_STATUS_KEYS, MONTH_BUDGET_LIMIT_STATUS_KEYS, clampPercentString, isPositiveDecimal, isZero, labelOf,
-  monthLabel, monthlyBudgetCurrencies, oneOffRowKey, shiftMonth, validCurrency } from "./model";
-import type { AnalyticsCategory, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetCardDebt,
+import { ANALYTICS_ERROR, MONTH_BUDGET_CARD_STATUS_KEYS, MONTH_BUDGET_LIMIT_STATUS_KEYS, clampPercentString, isPositiveDecimal,
+  isZero, labelOf, monthLabel, monthlyBudgetCurrencies, oneOffRowKey, shiftMonth, validCurrency } from "./model";
+import type { AnalyticsCategory, AnalyticsMonthResult, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetCardDebt,
   AnalyticsMonthlyBudgetCharts, AnalyticsMonthlyBudgetExpectedIncome, AnalyticsMonthlyBudgetPassThrough,
   AnalyticsMonthlyBudgetSeries } from "./model";
 import { MonthBudgetCharts } from "./month_budget_charts";
@@ -23,6 +24,8 @@ type Shown =
   | { state: "loading" | "badRequest" | "limit" | "error" }
   | { state: "ready"; data: AnalyticsMonthlyBudgetCharts };
 
+const NOT_SAVING = { busy: false, notice: null } as const;
+
 export interface OpenMonthOptions {
   currency?: string;
   provisionalKeys?: readonly string[];
@@ -31,12 +34,14 @@ export interface OpenMonthOptions {
 }
 
 export interface MonthBudgetViewProps {
-  api: Pick<BudgetApi, "monthlyBudgetCharts" | "categories">;
+  api: Pick<BudgetApi, "monthlyBudgetCharts" | "categories" | "settleMonth">;
   accounts: readonly BudgetAccount[];
   locale: string;
   revision: number;
   onAccessLoss: (result: { ok: boolean; status?: number; error?: string }) => boolean;
   onOpenMonth: (month: string, serverCurrentMonth: string, options?: OpenMonthOptions) => void;
+  /** Hides the buttons that mark a month as settled (no budget.edit). */
+  readOnly?: boolean | undefined;
   /** The month to open first, or the server's current month when absent. */
   initialMonth?: string | undefined;
   /** Where the money is. It follows the summary and stays while a month loads. */
@@ -218,7 +223,8 @@ function shownCategorySpend(
   return [...treeRows, ...oneOffs];
 }
 
-export function MonthBudgetView({ api, accounts, locale, revision, onAccessLoss, onOpenMonth, initialMonth, children }: MonthBudgetViewProps) {
+export function MonthBudgetView({ api, accounts, locale, revision, onAccessLoss, onOpenMonth, readOnly = false, initialMonth,
+  children }: MonthBudgetViewProps) {
   const [period, setPeriod] = useState(initialMonth);
   const [currency, setCurrency] = useState("PLN");
   const [history, setHistory] = useState<6 | 12>(6);
@@ -227,8 +233,11 @@ export function MonthBudgetView({ api, accounts, locale, revision, onAccessLoss,
   const [manualCode, setManualCode] = useState("");
   const [shown, setShown] = useState<Shown>({ state: "loading" });
   const [categories, setCategories] = useState<LoadedCategories>("pending");
+  const [saving, setSaving] = useState<{ busy: boolean; notice: string | null }>(NOT_SAVING);
+  const [changes, setChanges] = useState(0);
   const mounted = useRef(true);
   const generation = useRef(0);
+  const changesRef = useRef(changes);
   const revisionRef = useRef(revision);
   const categoriesLoadedRev = useRef(-1);
   const categoriesRequest = useRef(0);
@@ -246,10 +255,17 @@ export function MonthBudgetView({ api, accounts, locale, revision, onAccessLoss,
       categoriesLoadedRev.current = -1;
       setCategories("pending");
     }
-    setShown({ state: "loading" });
+    // After a change made here the month is read again, and what is on the screen stays until then.
+    const readAgain = changesRef.current !== changes;
+    changesRef.current = changes;
+    if (!readAgain) {
+      setShown({ state: "loading" });
+      setSaving(NOT_SAVING);
+    }
     void api.monthlyBudgetCharts(period, currency, history).then((result) => {
       // Run the access barrier before dropping superseded answers so a 401/403/disabled always clears the view.
       if (onAccessLoss(result) || token !== generation.current) return;
+      setSaving((current) => ({ ...current, busy: false }));
       if (!result.ok) {
         const state = result.status === 400 ? "badRequest" : result.status === 413 ? "limit" : "error";
         setShown({ state });
@@ -281,7 +297,23 @@ export function MonthBudgetView({ api, accounts, locale, revision, onAccessLoss,
       }
     });
     return () => { generation.current += 1; };
-  }, [api, period, currency, history, revision, onAccessLoss]);
+  }, [api, period, currency, history, revision, changes, onAccessLoss]);
+
+  const saveSettled = (result: AnalyticsMonthResult, amount: string | null) => {
+    const token = generation.current;
+    setSaving({ busy: true, notice: null });
+    void api.settleMonth({ period: result.period, currency, amount }).then((saved) => {
+      if (onAccessLoss(saved) || !mounted.current) return;
+      const conflict = !saved.ok && saved.error === ANALYTICS_ERROR.conflict;
+      if (token === generation.current) {
+        setSaving({
+          busy: saved.ok || conflict,
+          notice: saved.ok ? null : t(conflict ? "budget.monthBudget.resultConflict" : "budget.main.saveError"),
+        });
+      }
+      if (saved.ok || conflict) setChanges((count) => count + 1);
+    });
+  };
 
   const readyPayload = shown.state === "ready" ? shown.data : null;
   const data = readyPayload?.budget ?? null;
@@ -300,7 +332,7 @@ export function MonthBudgetView({ api, accounts, locale, revision, onAccessLoss,
     <section className="budget-month budget-month-dashboard" aria-label={title}>
       <div className="budget-limit-main">
         <h4>{title}</h4>
-        <span className="budget-chip">{t("budget.monthBudget.readOnly")}</span>
+        {readOnly ? <span className="budget-chip">{t("budget.monthBudget.readOnly")}</span> : null}
       </div>
       <div className="budget-month-dashboard-controls">
         {nav === null ? null : (
@@ -350,7 +382,10 @@ export function MonthBudgetView({ api, accounts, locale, revision, onAccessLoss,
 
       {data === null ? null : (
         <>
-          {data.summary === null ? null : <MonthSummary data={data} summary={data.summary} locale={locale} />}
+          {data.summary === null ? null : (
+            <MonthSummary data={data} summary={data.summary} locale={locale}
+              settling={readOnly ? undefined : { ...saving, save: saveSettled }} />
+          )}
           <MonthNotices data={data} onOpenMonth={onOpenMonth} />
         </>
       )}

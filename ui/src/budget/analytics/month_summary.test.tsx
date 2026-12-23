@@ -4,10 +4,11 @@ import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadLocale } from "../../i18n";
-import { monthForecastOf, monthForecastPayment, monthlyBudgetExpectedIncome, monthlyBudgetOf,
-  monthlyBudgetPassThrough } from "./fixtures";
-import type { AnalyticsMonthForecast, AnalyticsMonthlyBudget } from "./model";
+import { monthForecastOf, monthForecastPayment, monthResultOf, monthlyBudgetExpectedIncome, monthlyBudgetOf,
+  monthlyBudgetPassThrough, savingsTransfersOf } from "./fixtures";
+import type { AnalyticsMonthForecast, AnalyticsMonthResult, AnalyticsMonthlyBudget } from "./model";
 import { MonthSummary } from "./month_summary";
+import type { MonthSettling } from "./month_summary";
 
 let host: HTMLElement;
 let root: Root;
@@ -26,17 +27,25 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function show(data: AnalyticsMonthlyBudget, language: "en" | "pl" = "en"): Promise<void> {
+async function show(data: AnalyticsMonthlyBudget, language: "en" | "pl" = "en", settling?: MonthSettling): Promise<void> {
   const { summary } = data;
   if (summary === null) throw new Error("Missing month summary");
   await loadLocale(language);
   await act(async () => {
-    root.render(<MonthSummary data={data} summary={summary} locale={language === "pl" ? "pl-PL" : "en-US"} />);
+    root.render(<MonthSummary data={data} summary={summary} locale={language === "pl" ? "pl-PL" : "en-US"} settling={settling} />);
     await Promise.resolve();
   });
 }
 
 const showForecast = (changes: Partial<AnalyticsMonthForecast>) => show(monthlyBudgetOf({ forecast: monthForecastOf(changes) }));
+/** A result next to accounts that fit it: money that has to come from savings is missing on them. */
+const showResult = (changes: Partial<AnalyticsMonthResult>, settling?: MonthSettling) => {
+  const result = monthResultOf(changes);
+  const missing = result.move?.direction === "from_savings" ? result.move.amount_now ?? "0" : "0";
+  const savings = { status: "available", left_now: "500", still_to_pay: "800", spare: `-${missing}`, holders: [] } as const;
+  const forecast = missing === "0" ? undefined : monthForecastOf({ savings: { ...savings, holders: [] } });
+  return show(monthlyBudgetOf({ month_result: result, ...(forecast === undefined ? {} : { forecast }) }), "en", settling);
+};
 
 const textOf = (element: Element | null | undefined) => (element?.textContent ?? "").replace(/\s+/g, " ").trim();
 const titles = () => [...host.querySelectorAll("article")].map((item) => item.getAttribute("aria-label"));
@@ -53,6 +62,9 @@ function headline(title: string): { text: string; alarm: boolean } {
 }
 
 const chips = (title: string) => [...tile(title).querySelectorAll(".budget-chip")].map(textOf);
+/** The sentences of a tile, without its large figure. */
+const sentences = (title: string) => [...tile(title).querySelectorAll("p:not(.budget-headline)")].map(textOf);
+const buttons = (title: string) => [...tile(title).querySelectorAll("button")];
 
 /** Each term of a tile with its value. */
 const lines = (title: string) => [...tile(title).querySelectorAll("dt")]
@@ -223,5 +235,172 @@ describe("MonthSummary", () => {
     expect(headline("Remaining")).toEqual({ text: "⚠ −20.00 PLN", alarm: true });
     expect(lines("Remaining")).toEqual([["Budget received", "0.00 PLN"], ["Spent", "20.00 PLN"]]);
     expect(host.querySelector("progress")).toBeNull();
+  });
+
+  it("says how the last month ended and only suggests what to move", async () => {
+    await showResult({});
+    expect(titles()).toEqual(["Remaining now", "Forecast for the month end", "You can move to savings", "Result: October 2026"]);
+    expect(headline("Result: October 2026")).toEqual({ text: "⚠ −350.00 PLN", alarm: true });
+    expect(textOf(tile("Result: October 2026").querySelector(".budget-chip"))).toBe("Provisional totals");
+    expect(sentences("Result: October 2026")).toEqual([
+      "Suggestion: move 350.00 PLN from savings. Check first how much is free on the accounts.",
+      "Hestia never moves money itself.",
+      "The amount can still change until Nov 8, because banks book some purchases late.",
+    ]);
+    expect(buttons("Result: October 2026")).toEqual([]);
+
+    await show(monthlyBudgetOf({ month_result: monthResultOf({ move: { direction: "from_savings", amount: "350", amount_now: "350" } }) }), "pl");
+    expect(sentences("Wynik: październik 2026")).toEqual([
+      "Propozycja: przelej 350,00 PLN z oszczędności.",
+      "Hestia nigdy sama nie przelewa pieniędzy. Ta kwota jest już uwzględniona w „Możesz przelać na oszczędności”.",
+      "Kwota może się jeszcze zmienić do 8 lis, bo banki księgują część zakupów z opóźnieniem.",
+    ]);
+  });
+
+  it.each<[string, Partial<AnalyticsMonthResult>, string, boolean, string[]]>([
+    ["something is left", { amount: "120", move: { direction: "to_savings", amount: "120", amount_now: "120.00" } }, "120.00 PLN", false,
+      ["Suggestion: move 120.00 PLN to savings.", "Hestia never moves money itself. Already counted in “You can move to savings”."]],
+    ["nothing is left", { amount: "0", move: null }, "0.00 PLN", false, ["Nothing to move."]],
+    ["it is settled", { move: null, settled: { on: "2026-11-03", amount: "-350" } }, "−350.00 PLN", false, ["Settled on Nov 3."]],
+    ["the result changed after that", {
+      amount: "-370", move: { direction: "from_savings", amount: "20", amount_now: "20" }, settled: { on: "2026-11-03", amount: "-350" },
+    }, "⚠ −370.00 PLN", true, [
+      "Settled on Nov 3 with −350.00 PLN. The result has changed since then.",
+      "Suggestion: move 20.00 PLN from savings.",
+      "Hestia never moves money itself. Already counted in “Missing on the accounts”.",
+    ]],
+    ["the accounts can pay for a bad month themselves", { move: { direction: "from_savings", amount: "350", amount_now: "0" } },
+      "⚠ −350.00 PLN", true,
+      ["Nothing has to come from savings: there is enough on the accounts.", "Already counted in “You can move to savings”."]],
+    ["the accounts can pay for a part of it", { move: { direction: "from_savings", amount: "350", amount_now: "269.5" } },
+      "⚠ −350.00 PLN", true,
+      ["Suggestion: move 269.50 PLN from savings. The rest is on the accounts already.",
+        "Hestia never moves money itself. Already counted in “Missing on the accounts”."]],
+    ["the accounts have nothing left", { move: { direction: "from_savings", amount: "350", amount_now: "350" } }, "⚠ −350.00 PLN", true,
+      ["Suggestion: move 350.00 PLN from savings.",
+        "Hestia never moves money itself. Already counted in “Missing on the accounts”."]],
+    ["nobody has to settle it any more", { period: "2026-09", amount: "-80", move: null }, "−80.00 PLN", false, []],
+  ])("shows the result when %s", async (_case, changes, amount, alarm, expected) => {
+    await showResult({ status: "final", waiting_for: [], ...changes });
+    const title = changes.period === undefined ? "Result: October 2026" : "Result: September 2026";
+    expect(headline(title)).toEqual({ text: amount, alarm });
+    expect(sentences(title)).toEqual(expected);
+    expect(tile(title).querySelector(".budget-chip")).toBeNull();
+  });
+
+  it.each([
+    ["a part of it is", "80.5", "Only 80.50 PLN of it is free on the accounts now.", " If you have already moved the money, mark the month as settled."],
+    ["nothing is", "0", "None of it is free on the accounts now.", " If you have already moved the money, mark the month as settled."],
+    ["nobody knows how much is", null, "Check first how much is free on the accounts.", ""],
+  ])("says how much of the suggested amount is free when %s", async (_case, free, text, moved) => {
+    const changes = { amount: "120", move: { direction: "to_savings", amount: "120", amount_now: free } } as const;
+    const suggestion = `Suggestion: move 120.00 PLN to savings. ${text}`;
+    await showResult(changes, { busy: false, notice: null, save: vi.fn() });
+    expect(sentences("Result: October 2026").slice(0, 2)).toEqual([`${suggestion}${moved}`, "Hestia never moves money itself."]);
+    await showResult(changes);
+    expect(sentences("Result: October 2026")[0]).toBe(suggestion);
+  });
+
+  it("shows the result of an ended month in one tile with what remains of it", async () => {
+    const save = vi.fn<MonthSettling["save"]>();
+    const month = { period: "2026-10", forecast: null, summary: { start_budget: "1000", spent: "1350", remaining: "-350" } };
+    await show(monthlyBudgetOf({ ...month, month_result: monthResultOf() }), "en", { busy: false, notice: null, save });
+    expect(titles()).toEqual(["Remaining"]);
+    expect(headline("Remaining")).toEqual({ text: "⚠ −350.00 PLN", alarm: true });
+    expect(lines("Remaining")).toEqual([["Budget received", "1,000.00 PLN"], ["Spent", "1,350.00 PLN"]]);
+    expect(sentences("Remaining")).toEqual([
+      "Suggestion: move 350.00 PLN from savings. Check first how much is free on the accounts.", "Hestia never moves money itself.",
+      "The amount can still change until Nov 8, because banks book some purchases late.",
+    ]);
+    expect(textOf(tile("Remaining").querySelector(".budget-chip"))).toBe("Provisional totals");
+    act(() => { buttons("Remaining")[0]?.click(); });
+    expect(save).toHaveBeenLastCalledWith(monthResultOf(), "-350");
+
+    await show(monthlyBudgetOf({ ...month, month_result: monthResultOf({ status: "final", waiting_for: [], move: null }) }));
+    expect(sentences("Remaining")).toEqual([]);
+    expect(tile("Remaining").querySelector(".budget-chip")).toBeNull();
+  });
+
+  it("keeps the keyboard at the result when the pressed button goes away", async () => {
+    const save = vi.fn<MonthSettling["save"]>();
+    const title = "Result: October 2026";
+    const settled = { move: null, settled: { on: "2026-11-03", amount: "-350" } };
+    await showResult({}, { busy: false, notice: null, save });
+    buttons(title)[0]?.focus();
+    await showResult({}, { busy: true, notice: null, save });
+    await showResult(settled, { busy: false, notice: null, save });
+    expect(textOf(document.activeElement)).toBe("Undo");
+
+    const elsewhere = document.body.appendChild(document.createElement("input"));
+    await showResult(settled, { busy: true, notice: null, save });
+    elsewhere.focus();
+    await showResult({}, { busy: false, notice: null, save });
+    expect(document.activeElement).toBe(elsewhere);
+    elsewhere.remove();
+
+    await showResult({}, { busy: true, notice: null, save });
+    await showResult({ amount: "0", move: null }, { busy: false, notice: null, save });
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("names every reason why the result can still change", async () => {
+    await showResult({ amount: "0", move: null, waiting_for: ["unread_accounts", "transfers_to_review"] });
+    expect(sentences("Result: October 2026").slice(1)).toEqual([
+      "The amount can still change, because not every account has been read since Nov 8.",
+      "The amount can still change, because some payments of that month may be own transfers.",
+    ]);
+  });
+
+  it("doesn't point to an amount for savings that isn't there", async () => {
+    const only = "Hestia never moves money itself.";
+    const result = monthResultOf({ move: { direction: "from_savings", amount: "350", amount_now: "350" } });
+    await show(monthlyBudgetOf({ month_result: result, forecast: null }));
+    expect(sentences("Result: October 2026")[1]).toBe(only);
+    const unknown = { status: "partial", left_now: null, still_to_pay: "800", spare: null, holders: [] } as const;
+    await show(monthlyBudgetOf({ month_result: result, forecast: monthForecastOf({ savings: { ...unknown, holders: [] } }) }));
+    expect(sentences("Result: October 2026")[1]).toBe(only);
+    const missing = { status: "available", left_now: "500", still_to_pay: "800", spare: "-300" } as const;
+    await show(monthlyBudgetOf({ month_result: result, forecast: monthForecastOf({ savings: { ...missing, holders: [] } }) }));
+    expect(sentences("Result: October 2026")[1]).toBe(`${only} Already counted in “Missing on the accounts”.`);
+  });
+
+  it("lets a person with edit rights settle the month and take that back", async () => {
+    const save = vi.fn<MonthSettling["save"]>();
+    const settling = { busy: false, notice: null, save };
+    const title = "Result: October 2026";
+    await showResult({}, settling);
+    expect(buttons(title).map(textOf)).toEqual(["Mark as settled"]);
+    act(() => { buttons(title)[0]?.click(); });
+    expect(save).toHaveBeenLastCalledWith(monthResultOf(), "-350");
+
+    const settled = { move: null, settled: { on: "2026-11-03", amount: "-350" } };
+    await showResult(settled, settling);
+    expect(buttons(title).map(textOf)).toEqual(["Undo"]);
+    act(() => { buttons(title)[0]?.click(); });
+    expect(save).toHaveBeenLastCalledWith(monthResultOf(settled), null);
+
+    await showResult({ ...settled, amount: "-370", move: { direction: "from_savings", amount: "20", amount_now: null } },
+      { busy: true, notice: "Synthetic notice", save });
+    expect(buttons(title).map((button) => [textOf(button), button.disabled])).toEqual([["Mark as settled", true], ["Undo", true]]);
+    expect(textOf(tile(title).querySelector('[role="alert"]'))).toBe("Synthetic notice");
+
+    await showResult({ amount: "0", move: null }, settling);
+    expect(buttons(title)).toEqual([]);
+  });
+
+  it.each<[string, Parameters<typeof savingsTransfersOf>[0], string[][] | null, string]>([
+    ["everything is known", {}, [["To savings", "2,000.00 PLN"], ["From savings", "500.00 PLN"], ["Difference", "1,500.00 PLN"]], ""],
+    ["nothing came back and one account isn't known", {
+      status: "partial", from_savings: "0", net: "2000", unknown: { outgoing: "300", incoming: "0" },
+    }, [["To savings", "2,000.00 PLN"], ["From savings", "0.00 PLN"], ["To an unknown account", "300.00 PLN"]], "Incomplete"],
+    ["no savings account is known", {
+      status: "unavailable", to_savings: null, from_savings: null, net: null, unknown: { outgoing: "0", incoming: "40" },
+    }, [["From an unknown account", "40.00 PLN"]], "Unknown: Hestia can't tell which payments went to savings."],
+    ["there is nothing to say", { status: "unavailable", to_savings: null, from_savings: null, net: null }, null, ""],
+  ])("shows the transfers to and from savings when %s", async (_case, changes, rows, text) => {
+    await show(monthlyBudgetOf({ savings_transfers: savingsTransfersOf(changes) }));
+    const title = "Transfers to and from savings";
+    expect(titles().includes(title) ? lines(title) : null).toEqual(rows);
+    expect(textOf(host.querySelector(`article[aria-label="${title}"]`))).toContain(text);
   });
 });

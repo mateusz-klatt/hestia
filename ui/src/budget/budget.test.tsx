@@ -117,6 +117,7 @@ function fakeApi(accounts: BudgetAccount[] = [account({ display })]) {
     money: vi.fn(() => ok({ evaluated_at: 1, evaluation_date: "2026-11-21", period: "2026-11", income_window: null,
       accounts: [], totals: [] })),
     monthlyBudgetCharts: vi.fn<BudgetApi["monthlyBudgetCharts"]>(() => ok(monthlyBudgetChartsOf())),
+    settleMonth: vi.fn<BudgetApi["settleMonth"]>(),
     saveMortgage: vi.fn<BudgetApi["saveMortgage"]>(),
     setMortgagePayment: vi.fn<BudgetApi["setMortgagePayment"]>(),
     inbox: vi.fn<BudgetApi["inbox"]>(() => ok(inboxOf())),
