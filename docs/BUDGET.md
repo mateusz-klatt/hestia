@@ -299,7 +299,7 @@ every day in `budget_balance_days`: account, day, balance type, currency, amount
 bank's reference date and the time of the read. The day is the date of the read in
 Europe/Warsaw. A failed read writes nothing. If one answer has two balances of the same
 type and currency, neither is kept, because nothing says which one is right. Migration
-0060 takes the first rows from the balances stored at that moment. Balances of offline
+0061 takes the first rows from the balances stored at that moment. Balances of offline
 imports stay with their batch. The rows are deleted with their account. No route returns
 them yet, and nothing is calculated from them.
 

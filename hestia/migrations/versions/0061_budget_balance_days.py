@@ -4,8 +4,8 @@ A bank tells only the balance of now, and each read replaces the one before. The
 are stored now, under the day in Warsaw on which they were read. The projection of the budget doesn't depend on this
 table, so it gets none of the triggers of migration 0059.
 
-Revision ID: 0060
-Revises: 0059
+Revision ID: 0061
+Revises: 0060
 """
 from collections import Counter
 from datetime import datetime
@@ -15,8 +15,8 @@ from zoneinfo import ZoneInfo
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0060"
-down_revision = "0059"
+revision = "0061"
+down_revision = "0060"
 branch_labels = None
 depends_on = None
 

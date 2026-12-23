@@ -139,14 +139,14 @@ class DailyBalanceTests(unittest.TestCase):
             self.assertEqual(session.scalars(select(db.BudgetBalanceDay.account_id)).all(), [self.account_id])
 
 
-class BalanceDays0060MigrationTests(unittest.TestCase):
+class BalanceDays0061MigrationTests(unittest.TestCase):
     def test_the_history_begins_with_the_balances_that_are_stored(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.addCleanup(db.reset_engine_cache)
         path = Path(directory.name) / "upgrade.db"
         prior = db.make_engine(path)
-        db._run_sqlite_migration(prior, lambda conn: command.upgrade(db._alembic_config(conn), "0059"))
+        db._run_sqlite_migration(prior, lambda conn: command.upgrade(db._alembic_config(conn), "0060"))
         night = at("2026-11-30T23:30:00+00:00")
         stored = {
             "good": (json.dumps([balance("100", reference_date="2026-11-30"), balance("-2.5", "ITBD", "EUR")]), night),
@@ -183,7 +183,7 @@ class BalanceDays0060MigrationTests(unittest.TestCase):
         db.reset_engine_cache()
         engine = db.make_engine(path)
         self.addCleanup(engine.dispose)
-        db._run_sqlite_migration(engine, lambda conn: command.downgrade(db._alembic_config(conn), "0059"))
+        db._run_sqlite_migration(engine, lambda conn: command.downgrade(db._alembic_config(conn), "0060"))
         with engine.connect() as conn:
             self.assertEqual(conn.exec_driver_sql(
                 "SELECT count(*) FROM sqlite_master WHERE name = 'budget_balance_days'").scalar_one(), 0)
