@@ -2819,15 +2819,17 @@ class BudgetReceiptStore(BudgetHTTPStore):
 
     @staticmethod
     def _matches(session, row, needle):
-        """Whether ``needle`` is in a text as it is shown, so a search never confirms a number that stays hidden."""
-        shop = redact_digit_field(row.raw_shop_name) or ""
-        if needle in fold_for_match(shop) or needle in fold_for_match(row.raw_nip or ""):
+        """Whether ``needle`` is in a text of the receipt. A text is hidden only for its numbers: its words can still be
+        found, but a search never confirms a number that isn't shown."""
+        words = not any(char.isnumeric() for char in needle)
+        shop = row.raw_shop_name if words else redact_digit_field(row.raw_shop_name)
+        if needle in fold_for_match(shop or "") or needle in fold_for_match(row.raw_nip or ""):
             return True
         found = session.scalars(select(Line.raw_name_key).where(
             Line.receipt_id == row.id, Line.owner == row.owner,
             Line.raw_name_key.like("%" + _like_escape(needle) + "%", escape="\\"),
         )).all()
-        return any(redact_digit_field(name) == name for name in found)
+        return any(words or redact_digit_field(name) == name for name in found)
 
     def _can_attach_evidence(self):
         # A delegate holding match and edit may attach evidence too (#413).
