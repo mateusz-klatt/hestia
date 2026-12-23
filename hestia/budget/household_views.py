@@ -28,7 +28,7 @@ from . import month_budget as month_budget_mod
 from . import owner_inbox as inbox_mod
 from .analytics_core import AnalyticsError
 from .analytics_views import (
-    MAX_RECURRING_HINTS, BudgetAnalyticsViews, _KINDS, _category_totals, _currency, _period_rows,
+    BudgetAnalyticsViews, _KINDS, _category_totals, _currency, _listed_recurring, _period_rows,
     _read_lock, _snapshot_recurring, _spending_limit_statuses, _sync_receipt_merchants, _totals,
 )
 from .config import BudgetConfigError
@@ -709,7 +709,7 @@ def _recurring(snapshot, values, grant_id):
         hint.currency, hint.cadence, hint.amount, hint.first_date, hint.last_date, hint.occurrence_count,
         tuple(item.date for item in hint.evidence),
     ))
-    page = ordered[:MAX_RECURRING_HINTS]
+    page = _listed_recurring(ordered)
     return {"grant_id": grant_id, "hints": [
         {"ordinal": index, "amount": hint.amount, "currency": hint.currency, "cadence": hint.cadence,
          "first_date": hint.first_date, "last_date": hint.last_date, "occurrence_count": hint.occurrence_count}

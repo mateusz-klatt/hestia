@@ -19,7 +19,7 @@ from unittest import mock
 from sqlalchemy.exc import OperationalError
 
 from hestia import db, store_sql
-from hestia.budget import household, household_api, household_views, month_budget
+from hestia.budget import analytics_views, household, household_api, household_views, month_budget
 from hestia.budget.analytics_core import AnalyticsError
 from hestia.budget.household import HouseholdAuthError, HouseholdCommandError, entity_alias
 from hestia.budget.household_views import AliasBook, HouseholdReader
@@ -302,6 +302,11 @@ class HouseholdEdgeTests(unittest.TestCase):
         with mock.patch.object(household_views, "_snapshot_recurring", return_value=hints):
             recurring = household_views._recurring({}, {"currency": "PLN"}, GRANT)
         self.assertEqual([hint["currency"] for hint in recurring["hints"]], ["PLN"])
+        ended = SimpleNamespace(**(vars(hints[0]) | {"amount": "0.50", "last_date": "2026-06-01"}))
+        with mock.patch.object(household_views, "_snapshot_recurring", return_value=(ended, *hints)), \
+                mock.patch.object(analytics_views, "MAX_RECURRING_HINTS", 2):
+            recurring = household_views._recurring({}, {}, GRANT)
+        self.assertEqual([(hint["ordinal"], hint["amount"]) for hint in recurring["hints"]], [(1, "2.00"), (2, "1.00")])
 
         self.assertEqual(household_views._month_span("1900-01"), ["1900-01"])
         self.assertEqual(household_views._month_span("1899-12"), [])
