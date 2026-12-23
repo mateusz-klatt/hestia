@@ -40,6 +40,7 @@ from . import ingress_credential
 from . import forecast as forecast_mod
 from . import loans as loans_mod
 from . import money as money_mod
+from . import money_flow as money_flow_mod
 from . import month_budget as month_budget_mod
 from . import month_forecast as month_forecast_mod
 from . import month_result as month_result_mod
@@ -2026,7 +2027,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             return {"period": period, "currency": currency, "settled": _settled_mark(row), "changed": changed}
 
     @staticmethod
-    def _money_accounts(session, owner):
+    def _money_accounts(session, owner, *, with_closed=False):
         """Every selected account with its stored balances, label and fetch time."""
         account, display, identity = db.BudgetAccount, db.BudgetAccountDisplay, db.BudgetAccountIdentity
         fetched_at = select(db.BudgetComponent.last_success).where(
@@ -2037,12 +2038,12 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         rows = session.execute(
             select(account.id, account.kind, account.kind_confirmed_at, account.balances_json,
                    db.BudgetConnection.bank_name, display.product, display.currency, display.masked_suffix,
-                   identity.identities_json, fetched_at, transactions_fetched_at)
+                   identity.identities_json, fetched_at, transactions_fetched_at, account.closed)
             .join(db.BudgetConnection)
             .outerjoin(display, display.account_id == account.id)
             .outerjoin(identity, and_(identity.account_id == account.id, identity.owner == account.owner))
             .where(account.owner == owner, db.BudgetConnection.owner == owner, account.enabled,
-                   account.closed.is_(False))
+                   *(() if with_closed else (account.closed.is_(False),)))
             .order_by(account.id)).all()
         try:
             account_ids = [row[0] for row in rows]
@@ -2066,7 +2067,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     "bank_name": row[4], "product": row[5], "currency": row[6], "masked_suffix": suffix,
                     "fetched_at": row[9], "transactions_fetched_at": row[10], "credit_limit": limits.get(row[0]),
                     "holder": holders.get(row[0]), "ledger_coverage": coverages.get(row[0]),
-                    "unresolved": unresolved_by_account[row[0]],
+                    "unresolved": unresolved_by_account[row[0]], "closed": row[11],
                 })
             return result
         except (BudgetStoreError, ValueError, TypeError):
@@ -2087,6 +2088,39 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             raise AnalyticsError(_LIMIT_ERROR, 413) from None
         except month_budget_mod.MonthDataError:
             raise AnalyticsError(_DATA_ERROR, 500) from None
+        except AnalyticsError as exc:
+            if exc.status == 400:
+                raise AnalyticsError(_DATA_ERROR, 500) from None
+            raise
+
+    @staticmethod
+    def _booked_balances(session, owner, since):
+        """The booked balance (ITBD) of the selected accounts on each day from ``since`` on."""
+        account, balance = db.BudgetAccount, db.BudgetBalanceDay
+        return session.execute(
+            select(balance.account_id, balance.day, balance.currency, balance.amount, balance.reference_date)
+            .join(account, account.id == balance.account_id)
+            .where(account.owner == owner, account.enabled, balance.balance_type == "ITBD", balance.day >= since)
+            .order_by(balance.day)).mappings().all()
+
+    def money_flow(self, owner, *, period=None):
+        """Where the money of each selected account came from and went in a month, from one read-only snapshot."""
+        _monthly_budget_query(period)
+        try:
+            with _read_lock, self._read(owner) as session:
+                configs = month_budget_mod.load_month_config()
+                snapshot = self._projection(session, owner)
+                flow = money_flow_mod.MoneyFlow(
+                    owner=owner, period=period, evaluated_at=float(self._now()),
+                    settings=None if configs is None else configs.get(owner), accounts=snapshot["accounts"],
+                    selected=self._money_accounts(session, owner, with_closed=True), identities=snapshot["identities"],
+                    transfers=snapshot["_transfers"], categories=snapshot["categories"])
+                return flow.evaluate(snapshot["transactions"],
+                                     self._booked_balances(session, owner, flow.balances_since))
+        except month_budget_mod.MonthInputError:
+            raise AnalyticsError() from None
+        except month_budget_mod.MonthLimitError:
+            raise AnalyticsError(_LIMIT_ERROR, 413) from None
         except AnalyticsError as exc:
             if exc.status == 400:
                 raise AnalyticsError(_DATA_ERROR, 500) from None

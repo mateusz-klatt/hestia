@@ -781,6 +781,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/budget/analytics/money-flow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read where the money of each account came from and went in a month
+         * @description Available from 0.119.0. Lists the booked payments of each selected account by budget category, or as a transfer with another account of the owner, and compares them with the bank's booked balances at the start and at the end of the month. Then the current accounts of each holder together, and by how much their money and card debt changed in the month and since 1 January. A payment belongs to the day on which the bank booked it. The budget uses the day of the purchase, so its spending can differ a little. A month in the future gives 400. Makes no bank requests and leaves ledger data untouched (delegated reads record an access audit entry).
+         */
+        get: operations["getBudgetAnalyticsMoneyFlow"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/budget/analytics/month-settled": {
         parameters: {
             query?: never;
@@ -5175,6 +5195,199 @@ export interface components {
              * @enum {string}
              */
             status: "available" | "stale" | "unavailable";
+        };
+        /**
+         * BudgetAnalyticsMoneyFlow
+         * @description Where the money of each selected account came from and went in a month. Makes no bank request.
+         */
+        BudgetAnalyticsMoneyFlow: {
+            /**
+             * Accounts
+             * @description A closed account is listed only if it has payments in the month, or if a line names it.
+             */
+            accounts: components["schemas"]["BudgetAnalyticsMoneyFlowAccount"][];
+            /**
+             * Cutoff
+             * @description The last day that is included: the end of the month, or today.
+             */
+            cutoff: string;
+            /** End */
+            end: string;
+            /** Evaluated At */
+            evaluated_at: number;
+            /**
+             * Holders
+             * @description Joint accounts first, then people, then accounts without a holder.
+             */
+            holders: components["schemas"]["BudgetAnalyticsMoneyFlowHolder"][];
+            /** Period */
+            period: string;
+            /** Start */
+            start: string;
+            /**
+             * Transfer Scan Limited
+             * @description True if there were too many equal payments to pair them. Then only the owner's decisions and the accounts named in the payments say what is a transfer between own accounts.
+             */
+            transfer_scan_limited: boolean;
+        };
+        /**
+         * BudgetAnalyticsMoneyFlowAccount
+         * @description One account in one currency. opening + money_in - money_out + unexplained = closing, if all of them are known.
+         */
+        BudgetAnalyticsMoneyFlowAccount: {
+            /** Account Id */
+            account_id: string;
+            /** Bank Name */
+            bank_name: string;
+            /**
+             * Check
+             * @description Whether the payments explain the difference between the bank's own balances at the start and at the end. not_possible: the bank told no balance close to one of them, or it is a credit card.
+             * @enum {string}
+             */
+            check: "matches" | "differs" | "not_possible";
+            /**
+             * Closing
+             * @description The booked balance after the last payment up to cutoff.
+             */
+            closing: string | null;
+            /** Currency */
+            currency: string | null;
+            holder: components["schemas"]["BudgetAccountHolder"] | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "unknown" | "current" | "savings" | "credit_card" | "other";
+            /**
+             * Known From
+             * @description The first day with a known payment, if earlier ones of this month can be missing. Else null.
+             */
+            known_from: string | null;
+            /**
+             * Lines
+             * @description Money in first, the largest amount first.
+             */
+            lines: components["schemas"]["BudgetAnalyticsMoneyFlowLine"][];
+            /** Masked Suffix */
+            masked_suffix: string | null;
+            /** Money In */
+            money_in: string;
+            /** Money Out */
+            money_out: string;
+            /**
+             * Opening
+             * @description The booked balance before the first payment of the month. Null if neither the bank nor the known payments tell it, and always null for a credit card.
+             */
+            opening: string | null;
+            /** Product */
+            product: string | null;
+            /**
+             * Unexplained
+             * @description What the payments don't explain: 0 if check is matches, null if it is not_possible. A payment can be missing, or the bank booked it later.
+             */
+            unexplained: string | null;
+        };
+        /**
+         * BudgetAnalyticsMoneyFlowChange
+         * @description By how much the accounts of one holder changed from the start of ``since`` to cutoff.
+         */
+        BudgetAnalyticsMoneyFlowChange: {
+            /**
+             * Card Debt
+             * @description From the payments on the credit cards. More debt is a positive amount.
+             */
+            card_debt: string | null;
+            /**
+             * Complete
+             * @description False if payments since then can be missing.
+             */
+            complete: boolean;
+            /**
+             * Current
+             * @description Null if there is no such account, or if nothing is known about it.
+             */
+            current: string | null;
+            /**
+             * Other
+             * @description Accounts of the kind other, or without a confirmed kind.
+             */
+            other: string | null;
+            /** Savings */
+            savings: string | null;
+            /** Since */
+            since: string;
+        };
+        /**
+         * BudgetAnalyticsMoneyFlowHolder
+         * @description A joint account is its own group and is never split.
+         */
+        BudgetAnalyticsMoneyFlowHolder: {
+            /** @description Null: the accounts without a holder. */
+            holder: components["schemas"]["BudgetAccountHolder"] | null;
+            /** Totals */
+            totals: components["schemas"]["BudgetAnalyticsMoneyFlowTotal"][];
+        };
+        /**
+         * BudgetAnalyticsMoneyFlowLine
+         * @description Payments of one kind, added up.
+         */
+        BudgetAnalyticsMoneyFlowLine: {
+            /**
+             * Account Id
+             * @description own_transfer only: the account on the other side. Null if it isn't selected, or if nobody can tell which one it is.
+             */
+            account_id: string | null;
+            /**
+             * Account Kind
+             * @description own_transfer only: the kind of the account on the other side. unknown: the owner hasn't confirmed it, or the payment names accounts of different kinds.
+             */
+            account_kind: ("unknown" | "current" | "savings" | "credit_card" | "other") | null;
+            /** Amount */
+            amount: string;
+            /** Category Id */
+            category_id: string | null;
+            /**
+             * Count
+             * @description How many payments.
+             */
+            count: number;
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "in" | "out";
+            /** Display Name */
+            display_name?: string | null;
+            /**
+             * Kind
+             * @description own_transfer: to or from another account of the owner. A payment that the budget counts keeps its own kind, also if the other side is an account of the owner. set_aside: the budget leaves it out, and the other side isn't known. unclassified: money that came in and that nobody has sorted yet.
+             * @enum {string}
+             */
+            kind: "income" | "refund" | "spending" | "own_transfer" | "set_aside" | "unclassified";
+            /** Name */
+            name: string | null;
+        };
+        /**
+         * BudgetAnalyticsMoneyFlowTotal
+         * @description The current accounts of one holder taken together. A transfer between two of them isn't listed.
+         */
+        BudgetAnalyticsMoneyFlowTotal: {
+            /** Currency */
+            currency: string;
+            /** Lines */
+            lines: components["schemas"]["BudgetAnalyticsMoneyFlowLine"][];
+            /** Money In */
+            money_in: string;
+            /** Money Out */
+            money_out: string;
+            month: components["schemas"]["BudgetAnalyticsMoneyFlowChange"];
+            /**
+             * Unexplained
+             * @description The change of the current accounts in the month that the lines don't explain.
+             */
+            unexplained: string;
+            /** @description Since 1 January of the month's year. */
+            year: components["schemas"]["BudgetAnalyticsMoneyFlowChange"];
         };
         /**
          * BudgetAnalyticsMoneyHolder
@@ -14877,6 +15090,101 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BudgetAnalyticsMoney"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description unknown, disabled or foreign resource */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Version, financial source, reserved transfer leg, preview or cursor changed; reload and review. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Explicit analytics processing or owner configuration limit; no partial totals. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
+    getBudgetAnalyticsMoneyFlow: {
+        parameters: {
+            query?: {
+                /** @description Optional calendar month YYYY-MM, 1900 through the current Europe/Warsaw month; defaults to current month. */
+                period?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetAnalyticsMoneyFlow"];
                 };
             };
             /** @description invalid request */

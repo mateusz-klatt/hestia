@@ -293,7 +293,7 @@ class BudgetOpenApiTests(unittest.TestCase):
             self.assertIn("413", consent[read_path]["get"]["responses"])
         analytics_reads = {"overview", "transactions", "uncategorised", "categories", "rules", "transfers", "recurring",
                            "spending-limits", "mortgages", "mortgage-reference-candidates", "inbox", "quarantine", "forecast",
-                           "monthly-budget", "monthly-budget/charts", "money"}
+                           "monthly-budget", "monthly-budget/charts", "money", "money-flow"}
         analytics_writes = {"transactions-by-keys", "category-create", "category-update", "category-colors-spread", "category-translation-set",
                             "category-translation-delete", "label-translation-set", "label-translation-delete",
                             "translation-import", "annotation", "rule-preview",

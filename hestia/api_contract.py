@@ -321,7 +321,10 @@ RECEIPT_CANDIDATE_TEXT_VERSION = tuple(int(part) for part in RECEIPT_CANDIDATE_T
 #          (migration 0062).
 INCOME_MONTH_VERSION_LABEL = "0.116.0"
 INCOME_MONTH_VERSION = tuple(int(part) for part in INCOME_MONTH_VERSION_LABEL.split("."))
-CONTRACT_VERSION = INCOME_MONTH_VERSION_LABEL
+# 0.119.0: GET /api/budget/analytics/money-flow (#563): where the money of each account came from and went in a month.
+#          No migration.
+MONEY_FLOW_VERSION_LABEL = "0.119.0"
+CONTRACT_VERSION = MONEY_FLOW_VERSION_LABEL
 _MONTH_FORECAST_NOTE = (
     f" From {MONTH_FORECAST_VERSION_LABEL}, X-Hestia-Contract-Version adds forecast to the current month: what will be "
     "left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.")
@@ -4349,6 +4352,106 @@ class BudgetAnalyticsMoney(BaseModel):
             f"Omitted before {ACCOUNT_HOLDER_VERSION_LABEL}."))] = None
 
 
+class BudgetAnalyticsMoneyFlowLine(BaseModel):
+    """Payments of one kind, added up."""
+    model_config = _READ
+    direction: Literal["in", "out"]
+    kind: Annotated[Literal["income", "refund", "spending", "own_transfer", "set_aside", "unclassified"], Field(
+        description="own_transfer: to or from another account of the owner. A payment that the budget counts keeps its "
+                    "own kind, also if the other side is an account of the owner. set_aside: the budget leaves it out, "
+                    "and the other side isn't known. unclassified: money that came in and that nobody has sorted yet.")]
+    category_id: str | None
+    name: str | None
+    display_name: Annotated[str | None, Field(default=None, json_schema_extra=_OMIT)] = None
+    account_id: Annotated[str | None, Field(
+        description="own_transfer only: the account on the other side. Null if it isn't selected, or if nobody can tell "
+                    "which one it is.")]
+    account_kind: Annotated[Literal["unknown", "current", "savings", "credit_card", "other"] | None, Field(
+        description="own_transfer only: the kind of the account on the other side. unknown: the owner hasn't confirmed "
+                    "it, or the payment names accounts of different kinds.")]
+    amount: BudgetAnalyticsMonthlyBudgetMoney
+    count: Annotated[int, Field(ge=1, description="How many payments.")]
+
+
+class BudgetAnalyticsMoneyFlowAccount(BaseModel):
+    """One account in one currency. opening + money_in - money_out + unexplained = closing, if all of them are known."""
+    model_config = _READ
+    account_id: str
+    kind: Literal["unknown", "current", "savings", "credit_card", "other"]
+    bank_name: str
+    product: str | None
+    masked_suffix: str | None
+    holder: BudgetAccountHolder | None
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")] | None
+    opening: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="The booked balance before the first payment of the month. Null if neither the bank nor the known "
+                    "payments tell it, and always null for a credit card.")]
+    money_in: BudgetAnalyticsMonthlyBudgetMoney
+    money_out: BudgetAnalyticsMonthlyBudgetMoney
+    closing: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="The booked balance after the last payment up to cutoff.")]
+    check: Annotated[Literal["matches", "differs", "not_possible"], Field(
+        description="Whether the payments explain the difference between the bank's own balances at the start and at the "
+                    "end. not_possible: the bank told no balance close to one of them, or it is a credit card.")]
+    unexplained: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="What the payments don't explain: 0 if check is matches, null if it is not_possible. A payment can "
+                    "be missing, or the bank booked it later.")]
+    known_from: Annotated[str | None, Field(
+        description="The first day with a known payment, if earlier ones of this month can be missing. Else null.")]
+    lines: Annotated[list[BudgetAnalyticsMoneyFlowLine], Field(description="Money in first, the largest amount first.")]
+
+
+class BudgetAnalyticsMoneyFlowChange(BaseModel):
+    """By how much the accounts of one holder changed from the start of ``since`` to cutoff."""
+    model_config = _READ
+    since: str
+    current: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="Null if there is no such account, or if nothing is known about it.")]
+    savings: BudgetAnalyticsMonthlyBudgetMoney | None
+    other: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="Accounts of the kind other, or without a confirmed kind.")]
+    card_debt: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="From the payments on the credit cards. More debt is a positive amount.")]
+    complete: Annotated[bool, Field(description="False if payments since then can be missing.")]
+
+
+class BudgetAnalyticsMoneyFlowTotal(BaseModel):
+    """The current accounts of one holder taken together. A transfer between two of them isn't listed."""
+    model_config = _READ
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+    money_in: BudgetAnalyticsMonthlyBudgetMoney
+    money_out: BudgetAnalyticsMonthlyBudgetMoney
+    lines: list[BudgetAnalyticsMoneyFlowLine]
+    unexplained: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        description="The change of the current accounts in the month that the lines don't explain.")]
+    month: BudgetAnalyticsMoneyFlowChange
+    year: Annotated[BudgetAnalyticsMoneyFlowChange, Field(description="Since 1 January of the month's year.")]
+
+
+class BudgetAnalyticsMoneyFlowHolder(BaseModel):
+    """A joint account is its own group and is never split."""
+    model_config = _READ
+    holder: Annotated[BudgetAccountHolder | None, Field(description="Null: the accounts without a holder.")]
+    totals: list[BudgetAnalyticsMoneyFlowTotal]
+
+
+class BudgetAnalyticsMoneyFlow(BaseModel):
+    """Where the money of each selected account came from and went in a month. Makes no bank request."""
+    model_config = _READ
+    period: str
+    start: str
+    end: str
+    cutoff: Annotated[str, Field(description="The last day that is included: the end of the month, or today.")]
+    evaluated_at: float
+    transfer_scan_limited: Annotated[bool, Field(
+        description="True if there were too many equal payments to pair them. Then only the owner's decisions and the "
+                    "accounts named in the payments say what is a transfer between own accounts.")]
+    accounts: Annotated[list[BudgetAnalyticsMoneyFlowAccount], Field(
+        description="A closed account is listed only if it has payments in the month, or if a line names it.")]
+    holders: Annotated[list[BudgetAnalyticsMoneyFlowHolder], Field(
+        description="Joint accounts first, then people, then accounts without a holder.")]
+
+
 BudgetReceiptMoney = Annotated[str, Field(min_length=1, max_length=80, pattern=r"^-?[0-9]+(?:\.[0-9]+)?$")]
 BudgetReceiptCursor = Annotated[str, Field(min_length=1, max_length=8192)]
 BudgetReceiptDocumentKind = Literal["receipt", "invoice", "payment_confirmation"]
@@ -5768,7 +5871,7 @@ _ANALYTICS_MODELS = (BudgetAnalyticsCategoryCreateRequest, BudgetAnalyticsCatego
                      BudgetAnalyticsMonthlyBudget, BudgetAnalyticsMonthlyBudgetDailyPoint,
                      BudgetAnalyticsMonthlyBudgetSeriesCategory, BudgetAnalyticsMonthlyBudgetSeriesMonth,
                      BudgetAnalyticsMonthlyBudgetCategoryLabel, BudgetAnalyticsMonthlyBudgetSeries,
-                     BudgetAnalyticsMonthlyBudgetCharts, BudgetAnalyticsMoney)
+                     BudgetAnalyticsMonthlyBudgetCharts, BudgetAnalyticsMoney, BudgetAnalyticsMoneyFlow)
 
 
 _BUDGET_MODELS = (BudgetSelectionRequest, BudgetKindRequest, BudgetCreditLimitRequest, BudgetAccountHolderRequest,
@@ -5816,6 +5919,7 @@ _PATH_ROLES = {
     ("GET", "/api/budget/analytics/monthly-budget"): "admin",
     ("GET", "/api/budget/analytics/monthly-budget/charts"): "admin",
     ("GET", "/api/budget/analytics/money"): "admin",
+    ("GET", "/api/budget/analytics/money-flow"): "admin",
     ("GET", "/api/budget/household/access"): "viewer",
     ("GET", "/api/budget/household/report-accounts"): "viewer",
     ("GET", "/api/budget/household/monthly-budget"): "viewer",
@@ -7992,6 +8096,7 @@ def _analytics_paths():
         ("monthly-budget/charts", "getBudgetAnalyticsMonthlyBudgetCharts", "BudgetAnalyticsMonthlyBudgetCharts",
          [month_optional, month_currency, month_history, month_pace_contract_version]),
         ("money", "getBudgetAnalyticsMoney", "BudgetAnalyticsMoney", []),
+        ("money-flow", "getBudgetAnalyticsMoneyFlow", "BudgetAnalyticsMoneyFlow", [month_optional]),
     )
     paths = {prefix + path: {"get": {"operationId": operation, "summary": "Read owner-private local budget analytics",
               "parameters": parameters, "responses": _analytics_responses(model)}}
@@ -8052,6 +8157,15 @@ def _analytics_paths():
             "the current budget month or a later one. Totals are by currency. Amounts come from the last stored "
             "fetches. Makes no bank requests and leaves ledger data untouched (delegated reads record an access audit "
             "entry)."
+        )),
+        "money-flow": ("Read where the money of each account came from and went in a month", (
+            f"Available from {MONEY_FLOW_VERSION_LABEL}. Lists the booked payments of each selected account by budget "
+            "category, or as a transfer with another account of the owner, and compares them with the bank's booked "
+            "balances at the start and at the end of the month. Then the current accounts of each holder together, and "
+            "by how much their money and card debt changed in the month and since 1 January. A payment belongs to the "
+            "day on which the bank booked it. The budget uses the day of the purchase, so its spending can differ a "
+            "little. A month in the future gives 400. Makes no bank requests and leaves ledger data untouched (delegated "
+            "reads record an access audit entry)."
         )),
         "monthly-budget/charts": ("Read the owner-private monthly budget dashboard and chart series", (
             "Pure read-only single-snapshot monthly budget dashboard and chart series evaluated in Europe/Warsaw "
