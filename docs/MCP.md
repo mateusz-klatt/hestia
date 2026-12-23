@@ -226,7 +226,7 @@ configured public `Origin`.
 
 | Scope | Permission ceiling | Tools |
 |---|---|---|
-| `hestia.budget.read` | `budget.view` | `budget_*` |
+| `hestia.budget.read` | `budget.view` | `budget_*`, `bank_sync_status` |
 | `hestia.home.read` | `alarm.view` | `alarm_status` |
 | `hestia.receipts.write` | `budget.receipts.add` | `receipt_add` |
 | `offline_access` | none | (enables refresh tokens) |
@@ -257,6 +257,9 @@ All tools are annotated `destructiveHint: false`. All except `receipt_add` are a
 | `budget_recurring` | `currency` | Recurring payments and income with cadence |
 | `budget_forecast` | `months` (1–12, default 3), `currency` | Expected commitments: recurring, instalments, mortgages |
 | `budget_accounts` | none | Available balance or card debt of each account, totals, and the incomes that came in |
+| `budget_cashflow_projection` | `currency` (required), `horizon_days` (1–90, default 30), `include_credit_card_debt`, `include_category_baselines`, `scenarios` | Expected available balance for each day, the lowest balance, and the days below zero |
+| `budget_loans` | `months` (1–12, default 3), `currency` | Loan and mortgage schedules with their next instalments, the matching bank debits, linked loan insurance, and regular loan debits without a schedule. Not the remaining debt: banks don't send it |
+| `bank_sync_status` | none | When each bank connection and account was last read, what is stale, which days the stored transactions cover, and which consents must be renewed. `deferred` is no problem: the next read isn't due yet. Errors only for the owner of the ledger |
 | `receipt_add` | See [Adding receipts](#adding-receipts) | Whether a draft was created, the sum of its lines, the difference from the total, and warnings |
 | `alarm_status` | none | Mode, effective armed state, household and per-member presence, last event, why Auto mode cannot arm, which members it does not count |
 
