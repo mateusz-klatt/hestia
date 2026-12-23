@@ -748,6 +748,12 @@ export function mayBeOtherMerchant(
   return !hit && (strength === "none" || strength === "weak" || strength === "medium" || strength === "ambiguous");
 }
 
+/** The other party and the title of a suggested transaction, or null if the bank sent nothing that can be shown. */
+export function candidateBankText({ counterparty, title }: Pick<ReceiptCandidate, "counterparty" | "title">): string | null {
+  const texts = [counterparty, title].filter((text) => text != null && !isRedactedValue(text));
+  return [...new Set(texts)].join(" · ") || null;
+}
+
 /**
  * Preselects the single candidate only when the receipt is unlinked (`imported` / `draft` / `needs_review`
  * with no stored link), payment allows linking, and there is exactly one strong same-currency candidate.

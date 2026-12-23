@@ -38,6 +38,7 @@ import {
   buildCandidateSetKey,
   buildConfirmRequest,
   buildReceiptListRequest,
+  candidateBankText,
   candidateDisplayDate,
   candidateSelectionBinding,
   canPickManualTransaction,
@@ -311,6 +312,11 @@ function candidateAmountNote(candidate: ReceiptCandidate, locale: string): strin
     return t("budget.receipts.similarAmountNote", { amount: `${sign}${amount}` });
   }
   return roundingNote(candidate.rounding_delta, candidate.currency, locale);
+}
+
+function CandidateBankText({ candidate }: { candidate: ReceiptCandidate }) {
+  const text = candidateBankText(candidate);
+  return text === null ? null : <><bdi>{text}</bdi><br /></>;
 }
 
 function OtherMerchantNote({ candidate }: { candidate: ReceiptCandidate }) {
@@ -3835,6 +3841,7 @@ function ReceiptDetailDrawer({
                     <div className="budget-entry-main">
                       <span className="budget-muted">{dateText}</span>
                       <span className="budget-entry-text">
+                        <CandidateBankText candidate={candidate} />
                         {accountText}
                         {` (${daysText})`}
                         {amountNote === null ? "" : ` · ${amountNote}`}
@@ -4515,6 +4522,7 @@ function ReceiptDetailDrawer({
                             }}
                           />
                           <span>
+                            <CandidateBankText candidate={candidate} />
                             {accountText} · {dateText}{candidate.fx == null ? ` · ${amountText}` : ""}
                             {` (${daysText})`}
                             {candidate.merchant_token_hit ? ` · ${t("budget.receipts.candidateMerchantMatch")}` : ""}

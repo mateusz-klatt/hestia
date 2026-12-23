@@ -308,7 +308,11 @@ MONTH_FORECAST_VERSION = tuple(int(part) for part in MONTH_FORECAST_VERSION_LABE
 #          negotiated via X-Hestia-Contract-Version, and POST /api/budget/analytics/month-settled (migration 0061).
 MONTH_RESULT_VERSION_LABEL = "0.113.0"
 MONTH_RESULT_VERSION = tuple(int(part) for part in MONTH_RESULT_VERSION_LABEL.split("."))
-CONTRACT_VERSION = MONTH_RESULT_VERSION_LABEL
+# 0.114.0: optional ``counterparty`` and ``title`` on the suggested transactions of a receipt (#568), negotiated via
+#          X-Hestia-Contract-Version. No migration.
+RECEIPT_CANDIDATE_TEXT_VERSION_LABEL = "0.114.0"
+RECEIPT_CANDIDATE_TEXT_VERSION = tuple(int(part) for part in RECEIPT_CANDIDATE_TEXT_VERSION_LABEL.split("."))
+CONTRACT_VERSION = RECEIPT_CANDIDATE_TEXT_VERSION_LABEL
 _MONTH_FORECAST_NOTE = (
     f" From {MONTH_FORECAST_VERSION_LABEL}, X-Hestia-Contract-Version adds forecast to the current month: what will be "
     "left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.")
@@ -4718,6 +4722,16 @@ class BudgetReceiptCandidate(BaseModel):
         default=None, json_schema_extra=_OMIT,
         description="Masked last four characters of the account identifier, from 0.82.0. "
                     "Never a full identifier or an account holder name.",
+    )] = None
+    counterparty: Annotated[str | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="Whom the money went to, or who paid a refund, as the bank names them. Without card and account "
+                    f"numbers. Omitted if the bank sent no name. From {RECEIPT_CANDIDATE_TEXT_VERSION_LABEL}.",
+    )] = None
+    title: Annotated[str | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="The bank's text for the payment, without card and account numbers. Omitted if the bank sent none. "
+                    f"From {RECEIPT_CANDIDATE_TEXT_VERSION_LABEL}.",
     )] = None
 
 

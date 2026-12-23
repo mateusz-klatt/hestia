@@ -305,4 +305,5 @@ def rounded_up_candidates(store, session, owner, row, total, scope_accounts, *, 
         "value_date": evidence["value_date"], "date_distance": distance, "merchant_token_hit": merchant_hit,
         "match_strength": strength,
         "match_rule": "rounded_up", "rounding_delta": delta, "candidate_token": token,
+        **store._bank_texts(payload, creditor),
     }]

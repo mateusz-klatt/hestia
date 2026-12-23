@@ -7,12 +7,12 @@ from sqlalchemy import Boolean, Float, Integer, Numeric, String, and_, case, cas
 from ..db import AppMeta, BudgetReceipt as Receipt, BudgetTransaction as Transaction, BudgetTransactionMetadata
 from .analytics_core import canonical_money, negate_money, sum_money
 from .device_token import DeviceTokenError
+from .receipt_bank_text import private_text
 from .receipt_fx import _PLN_DEBIT_TOLERANCE_WITH_TOKEN, _TOLERANCE as _FX_TOLERANCE, receipt_conversion_key
 from .receipt_fx_rates import NBP_CURRENCIES, NBP_QUOTE_UNITS, _PREFIX as _QUOTE_PREFIX
 from .receipt_parser import RECEIPT_DRAFT_TTL_SECONDS, normalize_shop_name
 from .receipt_reconcile import entry_reference_digest
 from .receipt_store import BudgetReceiptStore, _receipt_grouped, _ROW_ID, _shift_clamped
-from .receipt_transaction_search import _private_text
 
 MAX_PREVIEW_ROWS = 100
 MAX_PREVIEW_RECEIPTS = 250
@@ -229,7 +229,7 @@ class ReceiptBulkPreview(BudgetReceiptStore):
                 preview.append({
                     "receipt": self._summary(session, receipt),
                     "candidate": candidate,
-                    "counterparty": _private_text(creditor),
+                    "counterparty": private_text(creditor),
                     "amount_delta": sum_money((candidate["amount"], negate_money(receipt.total_amount))),
                 })
             return {"rows": preview, "truncated": truncated}

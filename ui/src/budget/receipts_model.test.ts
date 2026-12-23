@@ -13,6 +13,7 @@ import {
   buildGroupPreConfirmRequest,
   buildPlainBulkConfirmRequest,
   buildReceiptListRequest,
+  candidateBankText,
   candidateDisplayDate,
   candidateSelectionBinding,
   clearStaleCandidateSelection,
@@ -1303,6 +1304,18 @@ describe("receipts_model", () => {
   ] as const)("warns about the merchant for the strength %s: %s", (strength, warns) => {
     expect(mayBeOtherMerchant({ merchant_token_hit: false, match_strength: strength })).toBe(warns);
     expect(mayBeOtherMerchant({ merchant_token_hit: true, match_strength: strength })).toBe(false);
+  });
+
+  it.each([
+    [{ counterparty: "Synthetic Shop", title: "Purchase 4711" }, "Synthetic Shop · Purchase 4711"],
+    [{ counterparty: "Synthetic Shop", title: "Synthetic Shop" }, "Synthetic Shop"],
+    [{ counterparty: REDACTED_VALUE, title: "Purchase 4711" }, "Purchase 4711"],
+    [{ counterparty: "Synthetic Shop", title: null }, "Synthetic Shop"],
+    [{ title: REDACTED_VALUE }, null],
+    [{ counterparty: "", title: "" }, null],
+    [{}, null],
+  ])("joins the bank's texts of a suggestion %o", (candidate, expected) => {
+    expect(candidateBankText(candidate)).toBe(expected);
   });
 
   it("treats ID as strong for gateway receipt preselection only when the candidate is alone", () => {

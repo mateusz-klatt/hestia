@@ -2559,6 +2559,31 @@ describe("ReceiptsView", () => {
     expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
   });
 
+  it("shows what the bank calls each suggested transaction", async () => {
+    const named = receiptCandidate({
+      candidate_token: "tok-named", counterparty: "Synthetic Shop Centre", title: "Purchase 4711",
+      match_rule: "rounded_up", match_strength: "medium", rounding_delta: "0.5",
+    });
+    const unnamed = receiptCandidate({
+      entry_reference: "b".repeat(64), candidate_token: "tok-unnamed", counterparty: REDACTED_VALUE,
+    });
+    const detail = receiptDetail({ status: "imported" });
+    const clients = fakeClients([detail], detail, [named, unnamed]);
+
+    await renderReceipts(clients);
+    await click(openDetailButton(0));
+
+    const drawer = dialog();
+    const rows = [
+      drawer.querySelector(".budget-receipt-suggested .budget-entry-main"),
+      ...["candidate:0", "candidate:1"].map((value) => linkRadio(value, drawer).closest("label")),
+    ];
+    expect(rows.map((row) => row?.querySelector("bdi")?.textContent ?? null)).toEqual([
+      "Synthetic Shop Centre · Purchase 4711", "Synthetic Shop Centre · Purchase 4711", null,
+    ]);
+    expect(rows[2]?.textContent).not.toContain(REDACTED_VALUE);
+  });
+
   it("warns about the same amount in another shop next to a round-up in the right one", async () => {
     const rounded = receiptCandidate({
       entry_reference: "a".repeat(64), amount: "43", candidate_token: "tok-rounded",

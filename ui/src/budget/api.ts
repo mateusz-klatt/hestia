@@ -71,6 +71,7 @@ const RECEIPT_FX_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.70.0" } as c
 const RECEIPT_BULK_PREVIEW_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.73.0" } as const;
 const RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.75.0" } as const;
 const RECEIPT_REVIEW_REASON_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.79.0" } as const;
+const RECEIPT_CANDIDATE_TEXT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.114.0" } as const;
 const PAYSLIP_LIST_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.98.0" } as const;
 const RECEIPT_DEVICE_REVOKE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.96.0" } as const;
 /** Asks /api/me/capabilities for `delegated_budget` with `can_edit` (#432). A server older than this version
@@ -274,8 +275,9 @@ export function createBudgetApi(expectedActor: string | null = null) {
     return runGated<T>(target, init, false, async (finalTarget, finalInit) => {
       let result = await request<T>(finalTarget, finalInit);
       for (const fallback of [
-        ...(version === RECEIPT_REVIEW_REASON_CONTRACT_HEADERS
+        ...(version === RECEIPT_CANDIDATE_TEXT_CONTRACT_HEADERS
           ? [
+            RECEIPT_REVIEW_REASON_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
             RECEIPT_SIMILAR_AMOUNT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
             RECEIPT_FX_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
             RECEIPT_EVIDENCE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
@@ -511,7 +513,7 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Reads one owned receipt, its line items, and needs_review link candidates when available. */
   receiptDetail: (receiptId: string) =>
     readReceipts<ReceiptDetailResult>(url("receipts/detail", { receipt_id: receiptId }),
-      undefined, RECEIPT_REVIEW_REASON_CONTRACT_HEADERS),
+      undefined, RECEIPT_CANDIDATE_TEXT_CONTRACT_HEADERS),
   /** Reads owner-scoped Gmail receipt import status (owner admin only). */
   receiptsGmailStatus: () => call<ReceiptGmailStatus>(url("receipts/gmail-status")),
   /** Schedules a Gmail receipt import sync / parse-failed retry (owner admin only). */

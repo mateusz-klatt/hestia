@@ -62,6 +62,13 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.114.0 (#568): what the bank calls a suggested transaction.
+        candidate = schemas["BudgetReceiptCandidate"]
+        for field in ("counterparty", "title"):
+            self.assertNotIn(field, candidate["required"])
+            added = candidate["properties"].pop(field)
+            self.assertIn(api_contract.RECEIPT_CANDIDATE_TEXT_VERSION_LABEL, added["description"])
+            self.assertNotIn("default", added)
         # 0.113.0 (#560): the result of an ended month, the savings transfers and the mark that a month is settled.
         month = schemas["BudgetAnalyticsMonthlyBudget"]
         for name in ("month_result", "savings_transfers"):

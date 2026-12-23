@@ -21,9 +21,10 @@ from .analytics_core import AnalyticsError, canonical_money, compare_money, fina
 from .delegated_audit import MATCH_READ, record_delegated_read
 from .ingress_credential import verify_request_binding
 from .device_token import write_device_audit
+from .receipt_bank_text import payment_titles, private_text
 from .receipt_fx_rates import NBP_QUOTE_UNITS, cached_quote, quote_currency, reference_day
 from .receipt_parser import (ReceiptError, fold_text, merchant_tokens, merchant_word_tokens, normalize_shop_name,
-                             redact_digit_field, redact_pan)
+                             redact_digit_field)
 from .receipt_reconcile import _payload_party_name, evidence_json, link_evidence, resolved_party_names
 from .receipt_store import (BudgetReceiptStore, _ACTIVE_LINK, _ROW_ID, _enabled_account_filters, _json,
                             _shift_clamped, _short_account_label)
@@ -39,7 +40,6 @@ _BOOKING_DATE = literal_column("""CASE WHEN json_valid(budget_transactions.paylo
     '0001-01-01'
 ) END""")
 _MASKED_SUFFIX = re.compile(r"[A-Za-z0-9]{1,4}\Z")
-_ACCOUNT_DIGITS = re.compile(r"\d{8,}")
 _STALE = "budget_receipt_stale_source"
 _OCCUPIED = "budget_receipt_tx_already_linked"
 _SORT_KEYS = {"amount": ("amount_rank", "date_distance"), "date": ("date_distance", "amount_rank")}
@@ -141,12 +141,7 @@ def _bank_text(payload, metadata_json, metadata_fingerprint, fingerprint):
             creditor = _payload_party_name(_json(metadata_json), "creditor")
         except (TypeError, ValueError, RecursionError):
             pass
-    title = payload.get("title") or payload.get("description")
-    lines = payload.get("remittance_information")
-    titles = [title] if isinstance(title, str) and title else []
-    if isinstance(lines, list):
-        titles.extend(line for line in lines if isinstance(line, str) and line)
-    return creditor or _payload_party_name(payload, "creditor"), titles
+    return creditor or _payload_party_name(payload, "creditor"), payment_titles(payload)
 
 
 def _amount_delta(amount, total):
@@ -173,7 +168,7 @@ def _rank(payload_json, metadata_json, metadata_fingerprint, *, filters, fx=None
         return None
     if filters.query or filters.merchants:
         creditor, titles = _bank_text(payload, metadata_json, metadata_fingerprint, fingerprint)
-        texts = [_private_text(value) or "" for value in [creditor, *titles]]
+        texts = [private_text(value) or "" for value in [creditor, *titles]]
         if filters.query and not any(filters.query in fold_text(value) for value in texts):
             return None
         if filters.merchants and not set(filters.merchants).intersection(merchant_word_tokens("\n".join(texts))):
@@ -187,16 +182,6 @@ def _rank(payload_json, metadata_json, metadata_fingerprint, *, filters, fx=None
     # A length prefix orders integral parts numerically. Canonical fractional parts
     # already sort lexically, including when one is a prefix of the other.
     return f"{len(distance.partition('.')[0]):03d}{distance}"
-
-
-def _private_text(value):
-    if not value or not value.strip():
-        return None
-    try:
-        masked = _ACCOUNT_DIGITS.sub("••••", redact_pan(value))
-        return redact_digit_field(masked)[:240]
-    except ReceiptError:
-        return None
 
 
 def _other_receipt_filters(owner, receipt_id, account_id, reference):
@@ -381,7 +366,7 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
         creditor, titles = _bank_text(payload, entry.metadata_json, entry.ledger_fingerprint, fingerprint)
         suffix = entry.masked_suffix
         label = _short_account_label(
-            _private_text(entry.bank_name) or "", _private_text(entry.product),
+            private_text(entry.bank_name) or "", private_text(entry.product),
             suffix if suffix and _MASKED_SUFFIX.fullmatch(suffix) else None,
         )
         basis = fx.basis if fx is not None and payload["currency"] == "PLN" else None
@@ -394,8 +379,8 @@ class ReceiptTransactionSearch(BudgetReceiptStore):
             "amount": canonical_money(payload["amount"]), "currency": payload["currency"],
             "amount_delta": delta,
             "includes_fee": fee_delta is not None and compare_money(fee_delta.lstrip("-"), delta.lstrip("-")) < 0,
-            "account_label": label, "counterparty": _private_text(creditor),
-            "title": _private_text("\n".join(titles)),
+            "account_label": label, "counterparty": private_text(creditor),
+            "title": private_text("\n".join(titles)),
         }
         if basis is not None:
             with localcontext(prec=512):

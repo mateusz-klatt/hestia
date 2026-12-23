@@ -96,4 +96,5 @@ def similar_amount_candidates(store, session, owner, row, total, scope_accounts,
         "value_date": evidence["value_date"], "date_distance": match["distance"], "merchant_token_hit": True,
         "match_strength": "weak", "match_rule": SIMILAR_AMOUNT_RULE,
         "amount_delta": match["delta"], "candidate_token": token,
+        **store._bank_texts(payload, match["creditor"]),
     }]
