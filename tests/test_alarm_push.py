@@ -994,6 +994,18 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
             await self._tell(push.PushAlarmNotifier(providers, mock.Mock(), clock=lambda: now[0]), engine)
         self.assertEqual((sent.count("first"), sent.count("second")), (1, 5))
 
+    async def test_a_restart_goes_on_with_the_same_first_day(self):
+        _replies, sent, providers = self._two_phones()
+        self._leave_an_idle_notice()
+        engine, day, at = alarm.AlarmEngine(), 86400, SimpleNamespace(elapsed=0)
+        with mock.patch.object(push, "_monotonic", lambda: at.elapsed):
+            for steps in (((0, 1),), ((day - 600, 2), (day - 300, 3), (day, 3), (2 * day - 301, 3), (2 * day - 300, 4))):
+                notifier = push.PushAlarmNotifier(providers, mock.Mock(), clock=lambda: NOW + at.elapsed)
+                for at.elapsed, count in steps:
+                    with self.subTest(elapsed=at.elapsed):
+                        await self._tell(notifier, engine)
+                        self.assertEqual(sent.count("second"), count)
+
     async def test_a_jump_of_the_clock_costs_a_notice_no_try(self):
         _replies, sent, providers = self._two_phones()
         self._leave_an_idle_notice()

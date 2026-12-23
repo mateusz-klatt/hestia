@@ -392,19 +392,19 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self._register("member", "first")
         self._register("manager", "manager-phone", THIRD)
         self.replies["first"] = 403
-        notice = alarm_push._NoticeTry("synthetic-notice")
-        self.notifier._notice_tries["auto_idle"] = notice
-        self.notifier._notice_errors.add("auto_idle")
+        notices = {kind: alarm_push._NoticeTry("synthetic-notice") for kind in alarm._NOTICE_KEYS}
+        self.notifier._notice_tries.update(notices)
+        self.notifier._notice_errors.update(notices)
         with mock.patch.object(credential_warnings.CredentialWarning, "notice_progress",
                                side_effect=[None, OSError("synthetic")]), self.assertLogs(alarm_push.log, "ERROR"):
             await self._left(20 * DAY)
-        self.assertEqual(self.notifier._notice_tries.keys(), {"auto_idle", PHONE})
-        self.assertEqual(self.notifier._notice_errors, {"auto_idle", SECOND})
+        self.assertEqual(self.notifier._notice_tries.keys(), {*notices, PHONE})
+        self.assertEqual(self.notifier._notice_errors, {*notices, SECOND})
         self.engine.unenroll(PHONE)
         self.engine.unenroll(SECOND)
         await self._pass()
-        self.assertEqual(self.notifier._notice_tries, {"auto_idle": notice})  # a notice of the engine stays
-        self.assertEqual(self.notifier._notice_errors, {"auto_idle"})
+        self.assertEqual(self.notifier._notice_tries, notices)  # those of the engine stay
+        self.assertEqual(self.notifier._notice_errors, set(notices))
 
     async def test_the_worker_survives_a_failure_and_no_evaluation_depends_on_it(self):
         self._pair()
