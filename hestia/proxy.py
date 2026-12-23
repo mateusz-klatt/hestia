@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import functools
 import json
 import logging
 import math
@@ -1285,18 +1286,19 @@ def _audit(rt, actor, action, *, target=None, detail=None, result=None, executor
     fut = loop.run_in_executor(
         executor, lambda: store_sql.append_audit(rt.audit_engine, actor=actor, action=action,
                                                  target=target, detail=detail, result=result, ts=time.time()))
-    fut.add_done_callback(_audit_done)
+    fut.add_done_callback(functools.partial(_audit_done, action, target))
     return fut
 
 
-def _audit_done(fut) -> None:
-    """Done-callback for a fire-and-forget audit write — retrieve + log any failure (best-effort)."""
+def _audit_done(action, target, fut) -> None:
+    """Done-callback for a fire-and-forget audit write. A failure leaves a gap in the household's history, so the log
+    says which row is missing (#646)."""
     try:
         exc = fut.exception()
     except asyncio.CancelledError:          # pragma: no cover - a pending audit write cancelled at shutdown
         return
     if exc is not None:
-        log.debug("audit write failed", exc_info=exc)
+        log.warning("audit write failed: action=%s target=%r", action, target, exc_info=exc)
 
 
 # Meaningful device state TRANSITIONS to audit as a physical/external change (actor="device"). Telemetry

@@ -178,6 +178,18 @@ function showSecret(container: HTMLElement, created: McpClientCreated, dismissed
   copy.focus();
 }
 
+/** What an assistant may do: for a client what it can ask for, for a connection what the person allowed. */
+function appendScopes(details: HTMLElement, scopes: readonly string[]): void {
+  if (scopes.length === 0) return;
+  const list = document.createElement("ul");
+  for (const scope of scopes) {
+    const item = document.createElement("li");
+    item.textContent = mcpScopeDescription(scope);
+    list.append(item);
+  }
+  details.append(list);
+}
+
 function clientRow(client: McpClient, admin: boolean, refresh: () => Promise<boolean>): HTMLElement {
   const details = document.createElement("div");
   details.append(paragraph(client.name), code(client.client_id));
@@ -188,6 +200,7 @@ function clientRow(client: McpClient, admin: boolean, refresh: () => Promise<boo
   }
   const owner = client.owner ?? null;
   if (owner !== null && admin) details.append(paragraph(t("mcp.privateClient", { user: owner })));
+  if (client.revoked_at === null) appendScopes(details, client.scopes);
   return listRow(
     details,
     t(owner === null ? "mcp.confirmClient" : "mcp.confirmGrant", { client: client.name }),
@@ -200,15 +213,7 @@ function grantRow(grant: McpGrant, admin: boolean, refresh: () => Promise<boolea
   const label = admin ? `${grant.client_name} · ${grant.username}` : grant.client_name;
   const details = document.createElement("div");
   details.append(paragraph(label));
-  if (grant.scopes.length > 0) {
-    const list = document.createElement("ul");
-    for (const scope of grant.scopes) {
-      const item = document.createElement("li");
-      item.textContent = mcpScopeDescription(scope);
-      list.append(item);
-    }
-    details.append(list);
-  }
+  appendScopes(details, grant.scopes);
   return listRow(details, t("mcp.confirmGrant", { client: label }), () => mcpApi.revokeGrant(grant.id), refresh);
 }
 

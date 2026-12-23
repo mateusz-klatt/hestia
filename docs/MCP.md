@@ -97,8 +97,8 @@ curl -sS -i https://hestia.example/api/mcp                                      
 ## Registering clients
 
 A user who may manage users (`system.manage_users`; in the legacy policy phase, the `admin` role)
-sees **AI connectors** below the Users panel. It shows the MCP server URL, the registered clients,
-a form to create one, and the active connections.
+sees **AI connectors** below the Users panel. It shows the MCP server URL, the registered clients with
+what each one may do, a form to create one, and the active connections.
 
 | Preset | Redirect URI | Token endpoint authentication |
 |---|---|---|
