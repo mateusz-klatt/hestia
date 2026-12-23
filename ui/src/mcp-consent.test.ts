@@ -184,6 +184,17 @@ describe("MCP consent", () => {
     expect(navigate).not.toHaveBeenCalled();
   });
 
+  it("sends anybody but the owner of a private client to the sign-in", async () => {
+    vi.stubGlobal("fetch", vi.fn()
+      .mockResolvedValueOnce(Response.json({ ok: false, error: "mcp_client_owner_only" }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ ok: true })));
+
+    mountMcpConsent(page, login, takeMcpRequest());
+    await vi.waitFor(() => { expect(page.textContent).toContain("Only the person who created this client can approve it."); });
+    action("Sign in again")?.click();
+    await vi.waitFor(() => { expect(login.hidden).toBe(false); });
+  });
+
   it("re-enables sign-in again when logout fails", async () => {
     const fetch = vi.fn()
       .mockResolvedValueOnce(signInAgainResponse())

@@ -338,13 +338,90 @@ describe("MCP administration", () => {
     await vi.waitFor(() => { expect(dialog.textContent).toContain("No active connections"); });
   });
 
+  describe("for a member who may connect their own assistant", () => {
+    const own: McpClient = { ...fixtureClient, owner: fixtureGrant.username };
+    const dialog = (): HTMLDialogElement => {
+      const element = document.createElement("dialog");
+      element.close = () => { element.open = false; element.dispatchEvent(new Event("close")); };
+      root.append(element);
+      return element;
+    };
+    const mount = async (receipts: boolean, create: () => Response): Promise<{ apps: HTMLDialogElement; bodies: unknown[] }> => {
+      const bodies: unknown[] = [];
+      vi.stubGlobal("fetch", vi.fn((url: URL, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          bodies.push(JSON.parse(init.body as string));
+          return Promise.resolve(create());
+        }
+        if (url.pathname === endpoint + "grants") return Promise.resolve(Response.json({ grants: [fixtureGrant] }));
+        expect(new Headers(init?.headers).get("X-Hestia-Contract-Version")).toBe("0.117.0");
+        return Promise.resolve(Response.json({ clients: [own] }));
+      }));
+      const apps = dialog();
+      expect(await mountConnectedAiApps(apps, fixtureGrant.username, { receipts }).available).toBe(true);
+      return { apps, bodies };
+    };
+    const submit = (apps: HTMLDialogElement): void => {
+      q<HTMLInputElement>(apps, 'input:not([type="checkbox"])').value = "Synthetic assistant";
+      q<HTMLFormElement>(apps, "form").requestSubmit();
+    };
+
+    it.each([
+      { receipts: true, boxes: ["Allow this app to add receipts as drafts"] },
+      { receipts: false, boxes: [] },
+    ])("offers Claude and ChatGPT only, and receipts if allowed ($receipts)", async ({ receipts, boxes }) => {
+      const { apps, bodies } = await mount(receipts, () => Response.json({ client: own, client_secret: "fixture-secret" }));
+      expect([...apps.querySelectorAll("h2, h3")].map((item) => item.textContent)).toEqual(["Connected AI apps", "Connect an AI app"]);
+      expect(apps.textContent).toContain("MCP server URL");
+      expect([...apps.querySelectorAll("option")].map((item) => item.value)).toEqual(["claude", "chatgpt"]);
+      expect([...apps.querySelectorAll('input[type="url"]')]).toEqual([]);
+      const labels = [...apps.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+      expect(labels.map((box) => box.parentElement?.textContent.trim())).toEqual(boxes);
+      labels.forEach((box) => { box.checked = true; });
+      submit(apps);
+      await vi.waitFor(() => { expect(apps.textContent).toContain("fixture-secret"); });
+      expect(bodies).toEqual([{ name: "Synthetic assistant", preset: "claude", auth_method: "client_secret_post",
+        ...(receipts ? { allow_receipts: true } : {}) }]);
+      // The secret doesn't stay behind the closed dialog, and the form can be used again.
+      apps.close();
+      expect(apps.textContent).not.toContain("fixture-secret");
+      expect(q<HTMLFieldSetElement>(apps, "fieldset").disabled).toBe(false);
+    });
+
+    it.each([
+      [409, "mcp_client_limit", "You can’t have more active clients. Revoke one first."],
+      [429, "mcp_client_rate", "You’ve created too many clients today. Try again tomorrow."],
+      [429, "slow_down", "Something went wrong"],
+    ])("explains the refusal %s %s", async (status, error, text) => {
+      const { apps } = await mount(false, () => Response.json({ error }, { status }));
+      submit(apps);
+      await vi.waitFor(() => { expect(q(apps, ".status").textContent).toContain(text); });
+      expect(q<HTMLFieldSetElement>(apps, "fieldset").disabled).toBe(false);
+    });
+
+    it("lets the member end their own client", async () => {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+      const { apps, bodies } = await mount(false, () => Response.json({ ok: true }));
+      expect(apps.textContent).not.toContain("Only for");
+      actions("Revoke", apps)[1]?.click();
+      await vi.waitFor(() => { expect(bodies).toEqual([{ client_id: own.client_id }]); });
+      expect(confirm).toHaveBeenCalledWith("Revoke the connection for Synthetic AI app?");
+    });
+  });
+
+  it("tells an administrator whose private client it is", async () => {
+    stubClients([fixtureClient, { ...fixtureClient, client_id: "fixture-own", owner: fixtureGrant.username }]);
+    await mountMcpPanel(root, { admin: true }).refresh();
+    expect([...root.querySelectorAll(".mcp-row")].map((row) => row.textContent.includes("Only for fixture-member"))).toEqual([false, true]);
+  });
+
   it("shows a revoke failure and re-enables the button for a retry", async () => {
     const fetch = vi.fn()
       .mockResolvedValueOnce(Response.json({ grants: [fixtureGrant] }))
       .mockResolvedValueOnce(new Response(null, { status: 503 }));
     vi.stubGlobal("fetch", fetch);
     vi.spyOn(window, "confirm").mockReturnValue(true);
-    const { refresh } = mountMcpPanel(root, { admin: false, username: fixtureGrant.username });
+    const { refresh } = mountMcpPanel(root, { admin: false, username: fixtureGrant.username, connect: null });
 
     expect(await refresh()).toBe(true);
     const revoke = actions("Revoke")[0];
