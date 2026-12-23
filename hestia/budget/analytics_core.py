@@ -159,6 +159,13 @@ def active_one_off_label(annotation, amount, *, minimum=ONE_OFF_MIN_ABS):
     return label
 
 
+def active_budget_period(annotation):
+    """The month that the owner chose for an income, or ``None``. A stale annotation does not apply."""
+    if type(annotation) is not dict or annotation.get("stale") is True:
+        return None
+    return annotation.get("budget_period")
+
+
 # Same construction as consent reconcile aliases: domain-separated SHA-256 of the
 # session secret, then HMAC-SHA256. A distinct domain keeps the digests from
 # matching a consent id. The digest is not stable across secret rotations.

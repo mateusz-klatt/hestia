@@ -647,7 +647,7 @@ class BudgetOpenApiTests(unittest.TestCase):
 
     def test_monthly_budget_schemas_pin_wire_fields_and_bounds(self):
         schemas = contract.build_openapi()["components"]["schemas"]
-        optional_keys = {"": {"card_debt", "forecast", "month_result", "savings_transfers"},
+        optional_keys = {"": {"card_debt", "forecast", "month_result", "savings_transfers", "income_suggestions"},
                          "Configuration": {"income_window"},
                          "Coverage": {"pending_row_keys", "pending_row_keys_truncated"},
                          "CategorySpend": {"one_off", "one_off_key", "display_name", "display_label", "color_hue"},
@@ -657,7 +657,7 @@ class BudgetOpenApiTests(unittest.TestCase):
             "": {"period", "start", "end", "cutoff", "current_month", "evaluated_at", "evaluation_date",
                  "evaluation_timezone", "currency", "available_currencies", "configuration", "coverage",
                  "summary", "expected_income", "pace", "category_spend", "pass_through", "card_exposure", "card_debt",
-                 "forecast", "month_result", "savings_transfers"},
+                 "forecast", "month_result", "savings_transfers", "income_suggestions"},
             "Configuration": {"status", "source", "income_window"},
             "IncomeWindow": {"start", "end", "start_day"},
             "Coverage": {"ledger_as_of", "stale_selected_accounts", "purchase_date_fallback_count",
@@ -717,6 +717,17 @@ class BudgetOpenApiTests(unittest.TestCase):
             with self.subTest(month_result=name):
                 schema = schemas["BudgetAnalytics" + name]
                 self.assertEqual((set(schema["properties"]), set(schema["required"])), (keys, keys))
+        # The month that an income counts towards (#562).
+        for name, keys in {
+            "IncomeSuggestion": {"account_id", "entry_reference", "fingerprint", "annotation", "category_id", "amount",
+                                 "posted_on", "period", "suggested_period"},
+            "CountsTowards": {"period", "automatic", "choices"},
+        }.items():
+            with self.subTest(income_month=name):
+                schema = schemas["BudgetAnalytics" + name]
+                self.assertEqual((set(schema["properties"]), set(schema["required"])), (keys, keys))
+        chosen = schemas["BudgetAnalyticsAnnotationRequest"]["properties"]["budget_period"]["anyOf"]
+        self.assertEqual(chosen, [{"type": "string", "pattern": r"^[0-9]{4}-(0[1-9]|1[0-2])$"}, {"type": "null"}])
         result = schemas["BudgetAnalyticsMonthResult"]["properties"]
         self.assertEqual(result["waiting_for"]["items"]["enum"],
                          ["late_purchases", "unread_accounts", "transfers_to_review"])

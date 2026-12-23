@@ -492,12 +492,6 @@ def _starting_and_freshness(
     return starting_position, starting_balance, reasons, fetched_stamps, account_summaries
 
 
-def _window_expected_date(day: int, period: str, start_day: int, w_start: str, w_end: str) -> str:
-    cal_month = month._shift_period(period, -1) if start_day > 1 and day >= start_day else period
-    expected = month._calendar_expected_date(day, cal_month)
-    return min(max(expected, w_start), w_end)
-
-
 def _project_expected_inflows(
     *,
     transactions: Sequence[Mapping],
@@ -523,7 +517,7 @@ def _project_expected_inflows(
     completed_inc_period = month._shift_period(active_inc_period, -1)
     older_inc_period = month._shift_period(completed_inc_period, -1)
 
-    income_by_period_cat: dict[tuple[str, str], list[month._IncomeCredit]] = defaultdict(list)
+    income = month.IncomeMonths(start_day)
     rent_by_cal_month: dict[str, list[month._IncomeCredit]] = defaultdict(list)
 
     for row in transactions:
@@ -543,16 +537,13 @@ def _project_expected_inflows(
         if core.compare_money(amount, _ZERO) <= 0:
             continue
         cat_id = effective["category_id"]
-        posting_day = date.fromisoformat(posting_date).day
-        credit = month._IncomeCredit(
-            row["account_id"], row["entry_reference"], amount,
-            posting_day, month._normalize_debtor_name(row["metadata"]),
-        )
         if cat_id in income_set:
-            inc_period = month._income_period_for_posting_date(posting_date, start_day)
-            income_by_period_cat[(inc_period, cat_id)].append(credit)
+            income.add(row, cat_id, posting_date, amount)
         if rent_cat_id is not None and cat_id == rent_cat_id:
-            rent_by_cal_month[posting_date[:7]].append(credit)
+            rent_by_cal_month[posting_date[:7]].append(month._IncomeCredit(
+                row["account_id"], row["entry_reference"], amount,
+                date.fromisoformat(posting_date).day, month._normalize_debtor_name(row["metadata"]),
+            ))
 
     dated_inflows: list[tuple[str, dict]] = []
     unscheduled: list[dict] = []
@@ -607,10 +598,7 @@ def _project_expected_inflows(
             }))
 
     for cat_id in sorted(settings.income_category_ids):
-        has_completed = bool(
-            income_by_period_cat.get((completed_inc_period, cat_id))
-            or income_by_period_cat.get((older_inc_period, cat_id))
-        )
+        has_completed = income.credits(cat_id, completed_inc_period) or income.credits(cat_id, older_inc_period)
         if not has_completed and open_current_account_ids:
             reasons.add("missing_prior_income_history")
 
@@ -621,33 +609,25 @@ def _project_expected_inflows(
         w_start, w_end = month._income_window(period_cursor, start_day)
         if w_end >= evaluation_date and w_start <= end_date:
             for cat_id in sorted(settings.income_category_ids):
-                booked_rows = income_by_period_cat.get((period_cursor, cat_id), [])
+                booked_rows = income.credits(cat_id, period_cursor)
                 completed_rows = (
-                    income_by_period_cat.get((completed_inc_period, cat_id))
-                    or income_by_period_cat.get((older_inc_period, cat_id), [])
+                    income.credits(cat_id, completed_inc_period) or income.credits(cat_id, older_inc_period)
                 )
                 # Prefer the latest completed window so a partial in-progress active window never drops unpaid payers.
                 ref_rows = (
                     completed_rows
                     if (period_cursor == active_inc_period or completed_rows)
-                    else income_by_period_cat.get((active_inc_period, cat_id), [])
+                    else income.credits(cat_id, active_inc_period)
                 )
                 if not ref_rows:
                     continue
-                # Pass a 31-day anchor month so _expected_income_for_category preserves row.day (1..31) losslessly,
-                # then place each expected day into the actual calendar month of [w_start, w_end].
-                items, partial = month._expected_income_for_category(
-                    cat_id, "2024-01", "2024-01-01", "2024-01-31", ref_rows, booked_rows,
-                )
+                items, partial = month._expected_income_for_category(cat_id, w_start, w_end, ref_rows, booked_rows)
                 if partial:
                     reasons.add("partial_expected_income")
                 for item in items:
-                    raw_exp = item["expected_date"]
-                    exp_date = (
-                        None if raw_exp is None
-                        else _window_expected_date(int(raw_exp[8:10]), period_cursor, start_day, w_start, w_end)
+                    _emit_inflow_item(
+                        cat_id, period_cursor, item["amount"], item["expected_date"], "expected_income",
                     )
-                    _emit_inflow_item(cat_id, period_cursor, item["amount"], exp_date, "expected_income")
         period_cursor = month._shift_period(period_cursor, 1)
 
     if rent_cat_id is not None:
@@ -671,7 +651,7 @@ def _project_expected_inflows(
                 else:
                     cal_end = month._calendar_expected_date(31, cal_cursor)
                     rent_items, rent_partial = month._expected_income_for_category(
-                        rent_cat_id, cal_cursor, f"{cal_cursor}-01", cal_end, ref_rent, booked_rent,
+                        rent_cat_id, f"{cal_cursor}-01", cal_end, ref_rent, booked_rent,
                     )
                 if rent_partial:
                     reasons.add("partial_expected_income")

@@ -36,6 +36,29 @@ By default the income window is exactly the calendar month. With per-owner `inco
 
 `summary.remaining = summary.start_budget − summary.spent` is signed and uses booked income and adjusted spending. Show expected income alongside it. `hestia/budget/analytics_core.py:63–86`, `hestia/budget/analytics_views.py:510–525`
 
+### The month that an income counts towards
+
+The window decides by the date alone, so a salary that comes a few days early or late counts towards the wrong month. One month then seems to have twice the money and the next one none, and both the result and the suggested transfer to savings are wrong by a whole salary. From contract `0.116.0` (#562) a person can choose the month. `hestia/budget/month_budget.py` (`IncomeMonths`)
+
+**The choice.** `budget_period` belongs to the entry's annotation, next to its category and label. An income can count towards the month of its date or one of the two next to it. Null returns to the month of its date. An omitted field changes nothing, as with the label. As with every annotation, the choice doesn't apply any more once the bank has changed the amount, the currency, the direction, the status or the date of the entry. Migration `0062` adds the column `budget_annotations.budget_period`. A downgrade drops it, and every income counts by its date again.
+
+**What follows it.** One function decides the month, so everything that asks "which month is this income for" gives the same answer:
+
+- `start_budget`, the monthly history and the result of an ended month. If that month is already marked as settled, `month_result.move` becomes the difference.
+- Expected income: the moved payment is the one that the next month was waiting for. It keeps the usual day of its payer, taken from the last payment that came inside its own window, so one early salary doesn't move the expected day of the next one.
+- The money overview: income that was moved to a later month isn't left for this one. If it was moved before the window of the next month opened, `left_now` needs a balance that is at least as new as the payment.
+- The cash-flow projection, with the same rule for the usual day.
+- The household view shows the resulting amounts.
+
+Rent isn't part of this: it is set against the mortgage of its calendar month. Totals by calendar month, such as the overview and the list of transactions, stay as they are.
+
+**The suggestion.** `income_suggestions` lists payments that look misplaced. Hestia never moves them by itself. A payment is listed if its payer (the same category, account and normalised name) paid exactly twice for one month and:
+
+- not at all for the next one and once for the one before. Then the later of the two payments may have come early.
+- or not at all for the month before and once for the one before that. Then the earlier of the two may have come late.
+
+It has to be at least half of the payer's usual payment, because a smaller one is more likely a bonus. The suggestion appears in both months that it concerns. Any choice ends it, also the choice of the month in which the payment already is. A payment with a stale annotation has to be reviewed first and is never listed. A late payment can only be listed once the next one has come, but its month can be changed by hand at any time. The household view has no suggestions.
+
 ### Transfer exclusions and provisional totals
 
 A debit with no applicable classification defaults to expense. An accepted pair can exclude both legs when both are visible at evaluation and still accepted in the current selection. The matcher needs equal amounts, the same currency and posting dates within three days. This misses one-sided repayments, deselected counterparties, late or split postings and cross-currency transfers. Keep each card purchase on its report date. Treat a pair with a future-posting leg as unresolved at this evaluation and use the observed leg's base classification. `hestia/budget/analytics_views.py:148–193,269–297,306–323,458–497`, `hestia/budget/transfer_match.py:25,196–217`
@@ -71,7 +94,7 @@ Use qualifying booked credits from the previous income window. For start day `d 
 2. Among unmatched rows, consume a prior credit with a current credit from a different selected account only when there is exactly one unmatched prior and one unmatched current credit for the same nonempty name in the category and currency, and there is no unresolved local ambiguity for the name. Local ambiguity means that after step 1 an account has both prior and current credits for that name in that category and currency, with more than one credit on at least one side. An account with only prior or only current credits can proceed to cross-account matching. A salary paid into account B then appears as actual income in B and consumes the old estimate from A even if the amount changed.
 3. If several credits could complete a match, suppress the pending estimates for that name and any unnamed prior credits in the partition. If a current credit has no name or no same-name prior candidate after local matching, suppress all remaining estimates in that category and currency because the payer cannot be attributed. Mark the month and its expected-income result `partial` for these ambiguities. Retain independently supported estimates. For indistinguishable or unnamed prior credits, a combined prior subtotal with no expected day is allowed only when there are zero current qualifying credits in that category and currency. Mark this fallback partial. With no prior evidence for a configured category, indicate missing evidence. `unavailable` means there is no prior estimate to evaluate. `none` means evidence shows no pending amount or the configured set is empty. `hestia/budget/analytics_views.py:107–117,175–193,499–501,546–553`, `hestia/budget/analytics_core.py:101–112`
 
-For a supported unmatched stream use its prior exact amount. Form the expected date from the prior day in month `M`, clamped first to `M`'s calendar length and then to the inclusive current income window. If the expected day passed while that window remains open, leave the credit expected and label it delayed. Once the Warsaw date is past the end of the current month's income window, regular expected income is `none` and contributes zero to pace. Calendar-month rent pass-through is evaluated separately. Expose only category, amount, optional date and source. For `estimated` or `partial`, `expected_income.total` is the exact sum of the returned `items[].amount` when at least one item remains. An empty `partial` result has `total = null`. Closed months have booked income only. `hestia/budget/analytics_core.py:63–73,101–112`, `hestia/budget/analytics_views.py:510–525,546–553`
+For a supported unmatched stream use its prior exact amount. The expected date is the date in the current income window that falls on the prior day of the month, or the last day of that month if it is shorter. With start day 26, a salary of the 28th is expected on 28 December for January. If the expected day passed while that window remains open, leave the credit expected and label it delayed. Once the Warsaw date is past the end of the current month's income window, regular expected income is `none` and contributes zero to pace. Calendar-month rent pass-through is evaluated separately. Expose only category, amount, optional date and source. For `estimated` or `partial`, `expected_income.total` is the exact sum of the returned `items[].amount` when at least one item remains. An empty `partial` result has `total = null`. Closed months have booked income only. `hestia/budget/analytics_core.py:63–73,101–112`, `hestia/budget/analytics_views.py:510–525,546–553`
 
 ### Pace
 
@@ -196,6 +219,7 @@ Owner endpoints below use `/api/budget/analytics`, existing admin-owner checks, 
 | P1 `GET /monthly-budget` | Optional `period`, `currency`. Response `MonthlyBudget` has `{period, start, end, cutoff, current_month, evaluated_at, evaluation_date, evaluation_timezone, currency, available_currencies, configuration, coverage, summary, expected_income, pace, category_spend, pass_through, card_exposure}`. Omitted period uses Warsaw current month. |
 | P2 `GET /monthly-budget/charts` | Optional `period`, `currency`, `history` limited to 6 or 12 with default 6. Response `{budget: MonthlyBudget, series}`. Build both from one data snapshot and UTC clock sample. Send `series: null` when unconfigured. P1 keeps its original query and response. |
 | `POST /month-settled` | From `0.113.0`: `{period, currency, amount}`, described under **Month result and savings transfers**. Returns `{ok, settlement: {period, currency, settled, changed}}`. |
+| `POST /annotation` | From `0.116.0` also `budget_period`, described under **The month that an income counts towards**. `GET /transactions` and `POST /transactions-by-keys` then show `annotation.budget_period` and `counts_towards: {period, automatic, choices}`, which is null for an entry that isn't income of the budget. |
 | P4 `GET /monthly-budget-settings` | No query. `{source, version, income_category_ids, pass_through: {rent_category_id, mortgage_category_id} or null}`. |
 | P4 `POST /monthly-budget-settings-save` | `{expected_version, income_category_ids, pass_through}`. Owner browser session only. Returns `{ok, settings}` with the GET shape. |
 
@@ -209,6 +233,7 @@ Owner endpoints below use `/api/budget/analytics`, existing admin-owner checks, 
 | `forecast` | From `0.111.0`: null or `{status, budget, expected_income, spent, unsettled, fixed, everyday, month_end, runs_out_on, days, savings}`, described under **Month-end forecast**. The fields and their meaning are in `docs/api/openapi.json`. |
 | `month_result` | From `0.113.0`: null or `{period, amount, move, status, waiting_for, final_on, settled}`, described under **Month result and savings transfers**. |
 | `savings_transfers` | From `0.113.0`: `{status, to_savings, from_savings, net, unknown: {outgoing, incoming}}`, described in the same section. |
+| `income_suggestions[]` | From `0.116.0`: `{account_id, entry_reference, fingerprint, annotation, category_id, amount, posted_on, period, suggested_period}`, described under **The month that an income counts towards**. |
 | `category_spend[]` | `{category_id, name, archived, expenses, refunds, net_spending, limit}`. `limit` is null or `{monthly_limit, remaining, over_by, percent_used_floor, warning_percent, status}`. Percent is an integer string. |
 | `pass_through` | Null or `{rent_category_id, mortgage_category_id, rent_received, mortgage_debits, mortgage_refunds, unapplied_mortgage_refunds, matched, unapplied_rent, uncovered_mortgage}`. |
 | `card_exposure` | `{status, amount, as_of_date}`. P1 defines `unavailable` with both nullable fields set to null. |

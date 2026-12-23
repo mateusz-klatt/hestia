@@ -34,6 +34,7 @@ from .client import _reject_constant, _unique_error_fields
 from .config import BudgetConfigError, _read_secret
 from .i18n import LANGUAGES
 from .loan_references import convert_legacy_references
+from .month_budget import income_period_choices, owner_month_settings
 from .receipt_reconcile import reconcile_receipt_links
 from .mortgage_reminders import (MAX_PAID_MONTHS as MAX_MORTGAGE_PAID_MONTHS, MAX_SCHEDULES as MAX_MORTGAGE_SCHEDULES,
                                  PRIVATE_DESTINATIONS as MORTGAGE_DESTINATIONS, MortgageInputError,
@@ -142,15 +143,23 @@ def _effective_match_references(row, key_context):
 
 def _annotation_wire(row):
     """API shape. Includes the owner-private label and never a log line."""
-    return {**_dict(row, _ANNOTATION_FIELDS), "label": row.label}
+    return {**_dict(row, _ANNOTATION_FIELDS), "label": row.label, "budget_period": row.budget_period}
 
 
 def _annotation_audit(row):
     """Audit allowlist. Records whether a label is set and never the text."""
-    return {**_dict(row, _ANNOTATION_FIELDS), "has_label": row.label is not None}
+    return {**_dict(row, _ANNOTATION_FIELDS), "has_label": row.label is not None, "budget_period": row.budget_period}
 
 
-_KEEP_LABEL = object()
+def _check_budget_period(owner, payload, value):
+    """An income can count towards the month of its date or one of the two next to it."""
+    settings, posted = owner_month_settings(owner), effective_date(payload)
+    if (settings is None or payload["credit_debit_indicator"] != "CRDT" or posted is None
+            or value not in income_period_choices(posted, settings.income_window_start_day)):
+        raise AnalyticsError()
+
+
+_KEEP = object()
 _TRANSLATION_JOINERS = frozenset("\u200c\u200d")
 
 
@@ -880,12 +889,13 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
                 row, clean_month, paid, self._mortgage_paid_months(session, owner, row.id), True)
 
     def annotate(self, owner, account_id, entry_reference, *, mode, category_id, kind, expected_version,
-                 expected_fingerprint, label=_KEEP_LABEL):
+                 expected_fingerprint, label=_KEEP, budget_period=_KEEP):
         if (mode not in ("auto", "manual") or not isinstance(kind, str) or kind not in KINDS
                 or (mode == "auto" and (category_id is not None or kind != "auto"))):
             raise AnalyticsError()
-        # An omitted label is left alone. Null and blank clear. Failures use a fixed code and never echo the text.
-        clean_label = _KEEP_LABEL if label is _KEEP_LABEL else clean_one_off_label(label)
+        # An omitted label or month is left alone. Null and a blank label clear. Failures use a fixed code and never
+        # echo the text.
+        clean_label = _KEEP if label is _KEEP else clean_one_off_label(label)
         with self.transaction(owner, "budget.edit") as session:
             self._owner(session, owner)
             _, payload, fingerprint = self._transaction(session, owner, account_id, entry_reference)
@@ -898,14 +908,19 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
                 raise AnalyticsError("budget_analytics_not_found", 404)
             _version(0 if row is None else row.version, expected_version)
             before = None if row is None else _annotation_audit(row)
-            next_label = (None if row is None else row.label) if clean_label is _KEEP_LABEL else clean_label
-            desired = mode, category_id, kind, fingerprint, next_label
-            if row is None and mode == "auto" and next_label is None:
+            stored_label, stored_period = (None, None) if row is None else (row.label, row.budget_period)
+            next_label = stored_label if clean_label is _KEEP else clean_label
+            next_period = stored_period if budget_period is _KEEP else budget_period
+            if next_period not in (None, stored_period):
+                _check_budget_period(owner, payload, next_period)
+            desired = mode, category_id, kind, fingerprint, next_label, next_period
+            if row is None and desired == ("auto", None, "auto", fingerprint, None, None):
                 return self._presented(session, owner, {
                     "account_id": account_id, "entry_reference": entry_reference, "mode": "auto",
                     "category_id": None, "kind": "auto", "ledger_fingerprint": fingerprint, "version": 0,
-                    "updated_at": None, "label": None, "changed": False})
-            if row is not None and (row.mode, row.category_id, row.kind, row.ledger_fingerprint, row.label) == desired:
+                    "updated_at": None, "label": None, "budget_period": None, "changed": False})
+            if row is not None and (row.mode, row.category_id, row.kind, row.ledger_fingerprint, row.label,
+                                    row.budget_period) == desired:
                 return self._presented(session, owner, {**_annotation_wire(row), "changed": False})
             if row is None:
                 row = Annotation(account_id=account_id, entry_reference=entry_reference, owner=owner, version=0,
@@ -917,7 +932,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
                     LabelTranslation.account_id == account_id,
                     LabelTranslation.entry_reference == entry_reference,
                 ))
-            row.label = next_label
+            row.label, row.budget_period = next_label, next_period
             row.version += 1
             row.updated_at = self._now()
             session.flush()

@@ -263,6 +263,55 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await result(reader), before | {"move": None, "settled": mark})
         self.assertEqual([row[:3] for row in self.audit_rows(WRITE)], [("owner", "member", "month-settled")])
 
+    async def test_a_delegate_with_edit_chooses_the_month_of_an_income_for_both(self):
+        self.grant(*FULL)
+        member, owner = self.cookie("member", origin=True), self.cookie("owner", origin=True)
+        salary = (await self.write("category-create", {"name": "Synthetic salary"}, owner))["category"]["id"]
+        days = ("2026-09-28", "2026-10-28", "2026-11-23")
+        BudgetStore(self.sessions).commit_snapshot("bank", base.snapshot(*(
+            transaction(f"salary-{day}", amount="500", credit_debit_indicator="CRDT", booking_date=day)
+            for day in days), account_hash=base.OWNER_HASH, valid_until=web._now() + 31536000))
+        for day in days:
+            fingerprint = self.fingerprint(f"salary-{day}")
+            with self.sessions.begin() as session:
+                session.add(db.BudgetTransactionMetadata(
+                    account_id=self.owner_account, entry_reference=f"salary-{day}", owner="owner", version=1,
+                    ledger_fingerprint=fingerprint, payload_json=json.dumps({"debtor_name": "Synthetic Employer"}),
+                    source="api", observed_at=1.0))
+            await self.write("annotation", {
+                "account_id": self.owner_account, "entry_reference": f"salary-{day}", "mode": "manual",
+                "category_id": salary, "kind": "income", "expected_version": 0,
+                "expected_fingerprint": fingerprint}, owner)
+
+        async def month(headers):
+            response = await self.get(analytics_api.PREFIX + "/monthly-budget", headers | NEGOTIATED)
+            self.assertEqual(response.status, 200, await response.text())
+            budget = await response.json()
+            return budget["summary"]["start_budget"], budget["income_suggestions"]
+
+        config = json.dumps({"owner": {"income_category_ids": [salary], "income_window_start_day": 26}})
+        now = datetime(2026, 11, 24, 12, tzinfo=timezone.utc).timestamp()
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: config}), \
+                mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=now):
+            before = await month(owner)
+            suggestion, = before[1]
+            self.assertEqual((before[0], suggestion["posted_on"], suggestion["suggested_period"]),
+                             ("1000", "2026-11-23", "2026-12"))
+            annotation = suggestion["annotation"]
+            request = {**{key: suggestion[key] for key in ("account_id", "entry_reference")},
+                       **{key: annotation[key] for key in ("mode", "category_id", "kind")},
+                       "expected_version": annotation["version"], "expected_fingerprint": suggestion["fingerprint"],
+                       "budget_period": suggestion["suggested_period"]}
+            self.assertEqual(await month(member), before)
+            await self.write("annotation", request, member, status=403)
+            self.assertEqual(await month(owner), before)
+            self.grant("budget.edit")
+            saved = await self.write("annotation", request, member)
+            self.assertEqual((saved["annotation"]["budget_period"], saved["annotation"]["changed"]), ("2026-12", True))
+            for reader in (member, owner):
+                self.assertEqual(await month(reader), ("500", []))
+        self.assertEqual([row[:3] for row in self.audit_rows(WRITE)], [("owner", "member", "annotation")])
+
     async def test_delegate_without_edit_gets_403_on_every_write_and_nothing_changes(self):
         self.grant(*FULL, "household.view")
         before = self.counts()

@@ -840,6 +840,12 @@ class BudgetAnnotation(Base):
         ForeignKeyConstraint(["account_id", "entry_reference"],
                              ["budget_transactions.account_id", "budget_transactions.entry_reference"]),
         CheckConstraint(annotation_label_check_sql(), name="ck_budget_annotations_label"),
+        CheckConstraint(
+            "budget_period IS NULL OR (length(budget_period) = 7 "
+            "AND budget_period GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]' "
+            "AND substr(budget_period, 6, 2) BETWEEN '01' AND '12')",
+            name="ck_budget_annotations_budget_period",
+        ),
     )
     account_id: Mapped[str] = mapped_column(primary_key=True)
     entry_reference: Mapped[str] = mapped_column(primary_key=True)
@@ -851,6 +857,7 @@ class BudgetAnnotation(Base):
     version: Mapped[int]
     updated_at: Mapped[float]
     label: Mapped[str | None] = mapped_column(Text())
+    budget_period: Mapped[str | None]
 
 
 class BudgetAnnotationLabelTranslation(Base):
