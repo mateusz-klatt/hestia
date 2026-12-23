@@ -1603,6 +1603,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Ikke tilgængelig (ingen indtægtsdata fra den foregående måned).",
   "budget.monthBudget.expectedIncomeNone": "Ingen yderligere indtægter forventes denne måned.",
   "budget.monthBudget.expectedIncomeHistorical": "Afsluttet måned — kun bogførte indtægter.",
+  "budget.monthBudget.expectedIncomeRent": "Huslejen er med. Prognosen tæller den ikke med, fordi huslejen dækker boliglånet.",
   "budget.monthBudget.expectedDateEmpty": "Samlet skøn (ingen forventet dato)",
   "budget.monthBudget.expectedDateOn": "Forventet {date}",
   "budget.monthBudget.expectedDelayed": "Forsinket",

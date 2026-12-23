@@ -1604,6 +1604,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "অনুপলভ্য (আগের মাসের আয়ের তথ্য নেই)।",
   "budget.monthBudget.expectedIncomeNone": "এই মাসে অতিরিক্ত আয় প্রত্যাশিত নয়।",
   "budget.monthBudget.expectedIncomeHistorical": "সমাপ্ত মাস — শুধু নথিভুক্ত আয়।",
+  "budget.monthBudget.expectedIncomeRent": "এতে ভাড়া আছে। পূর্বাভাস তা ধরে না, কারণ ভাড়া দিয়ে গৃহঋণ মেটানো হয়।",
   "budget.monthBudget.expectedDateEmpty": "সম্মিলিত অনুমান (প্রত্যাশিত তারিখ নেই)",
   "budget.monthBudget.expectedDateOn": "{date} তারিখে প্রত্যাশিত",
   "budget.monthBudget.expectedDelayed": "বিলম্বিত",

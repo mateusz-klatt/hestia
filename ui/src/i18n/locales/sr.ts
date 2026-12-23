@@ -1603,6 +1603,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Недоступно (нема података о приходима претходног месеца).",
   "budget.monthBudget.expectedIncomeNone": "Овог месеца не очекују се додатни приходи.",
   "budget.monthBudget.expectedIncomeHistorical": "Завршен месец — само књижени приходи.",
+  "budget.monthBudget.expectedIncomeRent": "Укључује закупнину. Прогноза је не рачуна јер закупнина покрива хипотекарни кредит.",
   "budget.monthBudget.expectedDateEmpty": "Обједињена процена (без очекиваног датума)",
   "budget.monthBudget.expectedDateOn": "Очекивано {date}",
   "budget.monthBudget.expectedDelayed": "Касни",

@@ -5,7 +5,7 @@ import type { components } from "../../api/openapi";
 import { t } from "../../i18n";
 import type { MessageKey } from "../../i18n/locales/en";
 import type { BudgetAccount, BudgetCapabilities, BudgetConnection } from "../model";
-import { accountLabel, formatAmount } from "../model";
+import { accountLabel } from "../model";
 
 type Schemas = components["schemas"];
 
@@ -92,7 +92,6 @@ export type AnalyticsMonthlyBudgetPace = Schemas["BudgetAnalyticsMonthlyBudgetPa
 export type AnalyticsMonthForecast = Schemas["BudgetAnalyticsMonthForecast"];
 export type AnalyticsMonthForecastPayment = Schemas["BudgetAnalyticsMonthForecastPayment"];
 export type AnalyticsMonthForecastSavings = Schemas["BudgetAnalyticsMonthForecastSavings"];
-export type AnalyticsMonthlyBudgetRatio = Schemas["BudgetAnalyticsMonthlyBudgetRatio"];
 export type AnalyticsMonthlyBudgetCategorySpend = Schemas["BudgetAnalyticsMonthlyBudgetCategorySpend"];
 export type AnalyticsMonthlyBudgetCategoryLimit = Schemas["BudgetAnalyticsMonthlyBudgetCategoryLimit"];
 export type AnalyticsMonthlyBudgetPassThrough = Schemas["BudgetAnalyticsMonthlyBudgetPassThrough"];
@@ -920,25 +919,6 @@ export function formatScaledBigInt(value: bigint, scale: number): string {
 export function isPositiveDecimal(amount: string): boolean {
   const parsed = parseScaledInt(amount);
   return parsed !== null && !parsed.negative && parsed.coeff > 0n;
-}
-
-/** Divide a decimal-string numerator by a positive integer denominator using exact BigInt arithmetic,
- *  rounded half-even to two decimal places and formatted in the page locale. */
-export function formatRatioHalfEven(ratio: AnalyticsMonthlyBudgetRatio, currency: string, locale: string): string {
-  const parsed = parseScaledInt(ratio.numerator);
-  if (parsed === null || !Number.isInteger(ratio.denominator) || ratio.denominator <= 0) {
-    return `${ratio.numerator} ${currency}`;
-  }
-  const scaledNum = parsed.coeff * 100n;
-  const denom = BigInt(ratio.denominator) * (10n ** BigInt(parsed.scale));
-  const quotient = scaledNum / denom;
-  const twiceRemainder = (scaledNum % denom) * 2n;
-  const roundUp = twiceRemainder > denom || (twiceRemainder === denom && quotient % 2n === 1n);
-  const rounded = roundUp ? quotient + 1n : quotient;
-  if (rounded === 0n) return formatAmount("0.00", currency, locale);
-  const digits = rounded.toString().padStart(3, "0");
-  const decimal = `${parsed.negative ? "-" : ""}${digits.slice(0, -2)}.${digits.slice(-2)}`;
-  return formatAmount(decimal, currency, locale);
 }
 
 /** Exact nonnegative integer floor percentage string from two decimal strings, unclamped, never parsing floats. */

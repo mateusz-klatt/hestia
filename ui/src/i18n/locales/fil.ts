@@ -1604,6 +1604,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Hindi available (walang data ng kita noong nakaraang buwan).",
   "budget.monthBudget.expectedIncomeNone": "Walang inaasahang dagdag na kita ngayong buwan.",
   "budget.monthBudget.expectedIncomeHistorical": "Tapos na ang buwan — naitalang kita lamang.",
+  "budget.monthBudget.expectedIncomeRent": "Kasama ang upa. Hindi ito binibilang ng pagtataya dahil sinasagot ng upa ang pautang sa bahay.",
   "budget.monthBudget.expectedDateEmpty": "Pinagsamang pagtataya (walang inaasahang petsa)",
   "budget.monthBudget.expectedDateOn": "Inaasahan {date}",
   "budget.monthBudget.expectedDelayed": "Naantala",

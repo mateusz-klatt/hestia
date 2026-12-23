@@ -1603,6 +1603,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Indisponibil (fără date despre veniturile lunii precedente).",
   "budget.monthBudget.expectedIncomeNone": "Nu se așteaptă venituri suplimentare în această lună.",
   "budget.monthBudget.expectedIncomeHistorical": "Lună încheiată — doar venituri contabilizate.",
+  "budget.monthBudget.expectedIncomeRent": "Include chiria. Prognoza nu o adună, deoarece chiria acoperă creditul ipotecar.",
   "budget.monthBudget.expectedDateEmpty": "Estimare combinată (fără dată așteptată)",
   "budget.monthBudget.expectedDateOn": "Așteptat la {date}",
   "budget.monthBudget.expectedDelayed": "Întârziat",

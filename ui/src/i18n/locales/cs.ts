@@ -1603,6 +1603,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Nedostupné (chybí údaje o příjmech za minulý měsíc).",
   "budget.monthBudget.expectedIncomeNone": "Tento měsíc se neočekávají další příjmy.",
   "budget.monthBudget.expectedIncomeHistorical": "Uzavřený měsíc — pouze zaúčtované příjmy.",
+  "budget.monthBudget.expectedIncomeRent": "Včetně nájmu. Prognóza ho nepočítá, protože nájem pokrývá hypotéku.",
   "budget.monthBudget.expectedDateEmpty": "Souhrnný odhad (bez očekávaného data)",
   "budget.monthBudget.expectedDateOn": "Očekáváno {date}",
   "budget.monthBudget.expectedDelayed": "Zpožděno",

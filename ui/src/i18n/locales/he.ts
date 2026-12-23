@@ -1603,6 +1603,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "לא זמין (אין נתוני הכנסה מהחודש הקודם).",
   "budget.monthBudget.expectedIncomeNone": "לא צפויה הכנסה נוספת החודש.",
   "budget.monthBudget.expectedIncomeHistorical": "חודש סגור — הכנסה רשומה בלבד.",
+  "budget.monthBudget.expectedIncomeRent": "כולל שכירות. התחזית לא סופרת אותה, כי השכירות מכסה את המשכנתה.",
   "budget.monthBudget.expectedDateEmpty": "אומדן משולב (ללא תאריך צפוי)",
   "budget.monthBudget.expectedDateOn": "צפוי ב־{date}",
   "budget.monthBudget.expectedDelayed": "מתעכב",

@@ -1604,6 +1604,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "사용 불가(이전 달 수입 데이터 없음).",
   "budget.monthBudget.expectedIncomeNone": "이번 달에 추가 수입이 예상되지 않습니다.",
   "budget.monthBudget.expectedIncomeHistorical": "마감된 월 — 기장된 수입만 표시.",
+  "budget.monthBudget.expectedIncomeRent": "임대료가 포함되어 있습니다. 임대료는 주택담보대출을 충당하므로 예측에는 넣지 않습니다.",
   "budget.monthBudget.expectedDateEmpty": "합산 추정치(예정일 없음)",
   "budget.monthBudget.expectedDateOn": "예정일 {date}",
   "budget.monthBudget.expectedDelayed": "지연됨",

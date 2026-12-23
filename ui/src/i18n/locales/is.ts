@@ -1603,6 +1603,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Ekki tiltækt (engin tekjugögn frá fyrri mánuði).",
   "budget.monthBudget.expectedIncomeNone": "Ekki er búist við frekari tekjum í þessum mánuði.",
   "budget.monthBudget.expectedIncomeHistorical": "Liðinn mánuður — aðeins bókfærðar tekjur.",
+  "budget.monthBudget.expectedIncomeRent": "Leigan er meðtalin. Spáin telur hana ekki með, því leigan greiðir íbúðalánið.",
   "budget.monthBudget.expectedDateEmpty": "Sameiginlegt mat (engin væntanleg dagsetning)",
   "budget.monthBudget.expectedDateOn": "Væntanlegt {date}",
   "budget.monthBudget.expectedDelayed": "Seinkað",

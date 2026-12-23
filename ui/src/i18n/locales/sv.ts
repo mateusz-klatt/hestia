@@ -1602,6 +1602,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Inte tillgängligt (inga inkomstuppgifter från föregående månad).",
   "budget.monthBudget.expectedIncomeNone": "Inga ytterligare inkomster förväntas den här månaden.",
   "budget.monthBudget.expectedIncomeHistorical": "Avslutad månad — endast bokförda inkomster.",
+  "budget.monthBudget.expectedIncomeRent": "Hyran ingår. Prognosen räknar inte med den, eftersom hyran täcker bolånet.",
   "budget.monthBudget.expectedDateEmpty": "Samlad uppskattning (inget förväntat datum)",
   "budget.monthBudget.expectedDateOn": "Förväntat {date}",
   "budget.monthBudget.expectedDelayed": "Försenat",

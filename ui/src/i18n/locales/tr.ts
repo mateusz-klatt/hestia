@@ -1603,6 +1603,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Kullanılamıyor (önceki aya ait gelir verisi yok).",
   "budget.monthBudget.expectedIncomeNone": "Bu ay ek gelir beklenmiyor.",
   "budget.monthBudget.expectedIncomeHistorical": "Kapanmış ay — yalnızca muhasebeleşmiş gelir.",
+  "budget.monthBudget.expectedIncomeRent": "Kira dahildir. Tahmin onu saymaz, çünkü kira konut kredisini karşılar.",
   "budget.monthBudget.expectedDateEmpty": "Birleştirilmiş tahmin (beklenen tarih yok)",
   "budget.monthBudget.expectedDateOn": "Beklenen tarih: {date}",
   "budget.monthBudget.expectedDelayed": "Gecikmiş",

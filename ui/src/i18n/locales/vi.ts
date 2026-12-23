@@ -1604,6 +1604,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Không có (không có dữ liệu thu nhập tháng trước).",
   "budget.monthBudget.expectedIncomeNone": "Không dự kiến có thêm thu nhập trong tháng này.",
   "budget.monthBudget.expectedIncomeHistorical": "Tháng đã kết thúc — chỉ thu nhập đã hạch toán.",
+  "budget.monthBudget.expectedIncomeRent": "Gồm cả tiền thuê. Dự báo không tính khoản này, vì tiền thuê bù đắp khoản vay mua nhà.",
   "budget.monthBudget.expectedDateEmpty": "Ước tính tổng hợp (không có ngày dự kiến)",
   "budget.monthBudget.expectedDateOn": "Dự kiến {date}",
   "budget.monthBudget.expectedDelayed": "Chậm trễ",

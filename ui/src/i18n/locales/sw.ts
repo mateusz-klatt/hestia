@@ -1603,6 +1603,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Haipatikani (hakuna data ya mapato ya mwezi uliopita).",
   "budget.monthBudget.expectedIncomeNone": "Hakuna mapato zaidi yanayotarajiwa mwezi huu.",
   "budget.monthBudget.expectedIncomeHistorical": "Mwezi uliofungwa — mapato yaliyoandikwa pekee.",
+  "budget.monthBudget.expectedIncomeRent": "Inajumuisha kodi. Utabiri hauihesabu, kwa sababu kodi inalipia mkopo wa nyumba.",
   "budget.monthBudget.expectedDateEmpty": "Makadirio yaliyounganishwa (hakuna tarehe inayotarajiwa)",
   "budget.monthBudget.expectedDateOn": "Inatarajiwa {date}",
   "budget.monthBudget.expectedDelayed": "Imecheleweshwa",

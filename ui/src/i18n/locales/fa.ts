@@ -1603,6 +1603,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "در دسترس نیست (دادهٔ درآمد ماه قبل موجود نیست).",
   "budget.monthBudget.expectedIncomeNone": "درآمد بیشتری در این ماه انتظار نمی‌رود.",
   "budget.monthBudget.expectedIncomeHistorical": "ماه بسته‌شده — فقط درآمد ثبت‌شده.",
+  "budget.monthBudget.expectedIncomeRent": "شامل اجاره است. پیش‌بینی آن را حساب نمی‌کند، چون اجاره وام مسکن را پوشش می‌دهد.",
   "budget.monthBudget.expectedDateEmpty": "برآورد ترکیبی (بدون تاریخ مورد انتظار)",
   "budget.monthBudget.expectedDateOn": "مورد انتظار {date}",
   "budget.monthBudget.expectedDelayed": "با تأخیر",

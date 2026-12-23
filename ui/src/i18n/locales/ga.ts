@@ -1604,6 +1604,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Níl ar fáil (gan sonraí ioncaim ón mí roimhe).",
   "budget.monthBudget.expectedIncomeNone": "Níltear ag súil le hioncam breise an mhí seo.",
   "budget.monthBudget.expectedIncomeHistorical": "Mí dúnta — ioncam taifeadta amháin.",
+  "budget.monthBudget.expectedIncomeRent": "Cíos san áireamh. Ní áiríonn an réamhaisnéis é, mar clúdaíonn an cíos an morgáiste.",
   "budget.monthBudget.expectedDateEmpty": "Meastachán comhcheangailte (gan dáta ionchais)",
   "budget.monthBudget.expectedDateOn": "Ag súil leis {date}",
   "budget.monthBudget.expectedDelayed": "Moillithe",

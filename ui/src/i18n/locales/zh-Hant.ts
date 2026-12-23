@@ -1603,6 +1603,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "無法提供（沒有上個月的收入資料）。",
   "budget.monthBudget.expectedIncomeNone": "本月預期不會有其他收入。",
   "budget.monthBudget.expectedIncomeHistorical": "已結束的月份 — 僅計入已入帳收入。",
+  "budget.monthBudget.expectedIncomeRent": "包含租金。預測不計入租金，因為租金用來支付房貸。",
   "budget.monthBudget.expectedDateEmpty": "合併估計（無預期日期）",
   "budget.monthBudget.expectedDateOn": "預計於 {date}",
   "budget.monthBudget.expectedDelayed": "已延遲",

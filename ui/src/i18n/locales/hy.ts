@@ -1604,6 +1604,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Հասանելի չէ (նախորդ ամսվա եկամտի տվյալներ չկան)։",
   "budget.monthBudget.expectedIncomeNone": "Այս ամսում լրացուցիչ եկամուտ չի սպասվում։",
   "budget.monthBudget.expectedIncomeHistorical": "Փակված ամիս — միայն հաշվառված եկամուտ։",
+  "budget.monthBudget.expectedIncomeRent": "Ներառում է վարձավճարը։ Կանխատեսումն այն չի հաշվում, քանի որ վարձավճարը ծածկում է հիպոթեքային վարկը։",
   "budget.monthBudget.expectedDateEmpty": "Համակցված գնահատում (առանց սպասվող ամսաթվի)",
   "budget.monthBudget.expectedDateOn": "Սպասվում է {date}",
   "budget.monthBudget.expectedDelayed": "Ուշացած",

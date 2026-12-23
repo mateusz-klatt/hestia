@@ -11,8 +11,8 @@ import { CategorySwatch } from "./category_badge";
 import { buildCategoryColors, oneOffCategoryColor } from "./category_colors";
 import type { CategoryColorResolver } from "./category_colors";
 import { groupCategoryTotals, hasCategoryParents, visibleCategoryRows } from "./category_tree";
-import { MONTH_BUDGET_CARD_STATUS_KEYS, MONTH_BUDGET_LIMIT_STATUS_KEYS, clampPercentString, isZero, labelOf, monthLabel,
-  monthlyBudgetCurrencies, oneOffRowKey, shiftMonth, validCurrency } from "./model";
+import { MONTH_BUDGET_CARD_STATUS_KEYS, MONTH_BUDGET_LIMIT_STATUS_KEYS, clampPercentString, isPositiveDecimal, isZero, labelOf,
+  monthLabel, monthlyBudgetCurrencies, oneOffRowKey, shiftMonth, validCurrency } from "./model";
 import type { AnalyticsCategory, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetCardDebt,
   AnalyticsMonthlyBudgetCharts, AnalyticsMonthlyBudgetExpectedIncome, AnalyticsMonthlyBudgetPassThrough,
   AnalyticsMonthlyBudgetSeries } from "./model";
@@ -43,8 +43,10 @@ export interface MonthBudgetViewProps {
   children?: ReactNode;
 }
 
-function ExpectedIncomeCard({ income, currency, evaluationDate, categoryMap, categoryColors, locale }: {
+function ExpectedIncomeCard({ income, includesRent, currency, evaluationDate, categoryMap, categoryColors, locale }: {
   income: AnalyticsMonthlyBudgetExpectedIncome;
+  /** Expected rent is part of the total here, but not of the forecast: it pays for the mortgage. */
+  includesRent: boolean;
   currency: string;
   evaluationDate: string;
   categoryMap: ReadonlyMap<string, string>;
@@ -115,6 +117,7 @@ function ExpectedIncomeCard({ income, currency, evaluationDate, categoryMap, cat
           )}
         </>
       )}
+      {includesRent ? <p className="budget-muted">{t("budget.monthBudget.expectedIncomeRent")}</p> : null}
     </article>
   );
 }
@@ -505,7 +508,8 @@ function ReadyDashboard({ data, series, categoryMap, categories, locale, onOpenM
           ) : null}
 
           <div className="budget-totals">
-            <ExpectedIncomeCard income={data.expected_income} currency={data.currency}
+            <ExpectedIncomeCard income={data.expected_income} includesRent={isPositiveDecimal(data.pass_through?.expected_rent ?? "0")}
+              currency={data.currency}
               evaluationDate={data.evaluation_date} categoryMap={categoryMap} categoryColors={categoryColors}
               locale={locale} />
 

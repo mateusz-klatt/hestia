@@ -1603,6 +1603,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Ei saatavilla (ei edellisen kuukauden tulotietoja).",
   "budget.monthBudget.expectedIncomeNone": "Ei muita odotettuja tuloja tässä kuussa.",
   "budget.monthBudget.expectedIncomeHistorical": "Päättynyt kuukausi — vain kirjatut tulot.",
+  "budget.monthBudget.expectedIncomeRent": "Sisältää vuokran. Ennuste ei laske sitä mukaan, koska vuokra kattaa asuntolainan.",
   "budget.monthBudget.expectedDateEmpty": "Yhdistetty arvio (ei odotettua päivämäärää)",
   "budget.monthBudget.expectedDateOn": "Odotettu {date}",
   "budget.monthBudget.expectedDelayed": "Viivästynyt",
