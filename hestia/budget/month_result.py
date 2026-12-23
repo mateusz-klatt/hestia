@@ -125,13 +125,12 @@ class MonthResult:
     def observe(self, row: Mapping, *, direction: str, kind: str, category_id: str | None, amount: str,
                 report_date: str) -> None:
         """Note one booked row, with the kind, category and date the month evaluation uses for it."""
-        payload, metadata = row["payload"], row["metadata"] or {}
-        posted = core.effective_date(payload)
-        if not self._since <= posted <= self._until or core.compare_money(amount, _ZERO) == 0:
+        if not self._since <= report_date <= self._until or core.compare_money(amount, _ZERO) == 0:
             return
+        payload, metadata = row["payload"], row["metadata"] or {}
         named = metadata.get("creditor_accounts" if direction == "DBIT" else "debtor_accounts", ())
         entry = TransferEntry(self._owner, row["account_id"], row["entry_reference"], amount, self._currency, direction,
-                              posted, row["transfer_fp"], tuple(core.identity_pair_set(named)))
+                              core.effective_date(payload), row["transfer_fp"], tuple(core.identity_pair_set(named)))
         self._sides[entry.key] = _Side(
             entry, report_date,
             in_budget=kind in ("expense", "refund") or (kind == "income" and category_id in self._income),
