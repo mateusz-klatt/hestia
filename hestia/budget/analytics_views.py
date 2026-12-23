@@ -38,6 +38,7 @@ from . import cashflow as cashflow_mod
 from . import device_token
 from . import ingress_credential
 from . import forecast as forecast_mod
+from . import loans as loans_mod
 from . import money as money_mod
 from . import month_budget as month_budget_mod
 from . import owner_inbox as inbox_mod
@@ -1729,6 +1730,43 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         except forecast_mod.ForecastLimitError:
             raise AnalyticsError(_LIMIT_ERROR, 413) from None
         except forecast_mod.ForecastDataError:
+            raise AnalyticsError(_DATA_ERROR, 500) from None
+        except AnalyticsError as exc:
+            if exc.status == 400:
+                raise AnalyticsError(_DATA_ERROR, 500) from None
+            raise
+
+    def loans(self, owner, *, months=None, currency=None):
+        """Evaluate owner-private loan/mortgage schedules, linked insurance, and unlinked loan debits."""
+        horizon, target_currency = _forecast_query(months, currency)
+        key_context = self._rule_key_context(required=False)
+        try:
+            with _read_lock, self._read(owner) as session:
+                evaluation_date = datetime.fromtimestamp(self._now(), timezone.utc).date().isoformat()
+                ledger_as_of = self._ledger_as_of(session, owner, evaluation_date)
+                snapshot = _merchant_snapshot(session, owner, self._projection(session, owner))
+                schedules = self._forecast_schedules(session, owner, key_context)
+                schedules_version = _schedules_version(owner, schedules)
+                account_timestamps = self._forecast_account_timestamps(session, owner)
+                schedule_models = _mortgage_models(owner, schedules)
+                hints = _forecast_recurring(snapshot)
+            return loans_mod.evaluate_loans(
+                owner=owner,
+                evaluation_date=evaluation_date,
+                ledger_as_of=ledger_as_of,
+                months=horizon,
+                currency=target_currency,
+                account_timestamps=account_timestamps,
+                excluded_accounts=snapshot["counts"]["excluded_accounts"],
+                schedules=schedule_models,
+                hints=hints,
+                snapshot_digest=snapshot["digest"],
+                schedules_version=schedules_version,
+                reference_secret=None if key_context is None else key_context[0],
+            )
+        except (loans_mod.LoansLimitError, forecast_mod.ForecastLimitError):
+            raise AnalyticsError(_LIMIT_ERROR, 413) from None
+        except (loans_mod.LoansDataError, forecast_mod.ForecastDataError):
             raise AnalyticsError(_DATA_ERROR, 500) from None
         except AnalyticsError as exc:
             if exc.status == 400:

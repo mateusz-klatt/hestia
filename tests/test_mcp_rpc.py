@@ -129,7 +129,7 @@ class TransportTests(_Rpc, McpHttpBase):
         self.assertFalse(tool["inputSchema"]["additionalProperties"])
         with mock.patch.dict(os.environ, {"HESTIA_BUDGET_ANALYTICS_ENABLED": "1", "HESTIA_BUDGET_HTTP_ENABLED": "1"}):
             names = [tool["name"] for tool in (await (await self.rpc("tools/list")).json())["result"]["tools"]]
-        self.assertEqual(len(names), 8)
+        self.assertEqual(len(names), 9)
         viewer = self.tokens(self.client_id, self.secret, user="viewer")[0]["access_token"]
         self.assertEqual((await (await self.rpc("tools/list", token=viewer)).json())["result"]["tools"], [])
         with mock.patch.object(mcp_tools, "live_permissions", side_effect=RuntimeError("synthetic")):
@@ -852,6 +852,101 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
             revoked = await self.call("budget_cashflow_projection", {"currency": "PLN"})
         self.assertEqual(revoked["structuredContent"]["error"]["code"], "unauthorized")
 
+    async def test_budget_loans_tool_via_mcp_json_rpc(self):
+        empty = await self.call("budget_loans")
+        self.assertFalse(empty["isError"], empty)
+        self.assertIs(empty["structuredContent"]["principal_balance_available"], False)
+        self.assertEqual(empty["structuredContent"]["loans"], [])
+
+        from hestia.budget import analytics_api as an_api
+        store = an_api._store(b"mcp-loans-secret")
+        store.bind_writer("alice", operation="mortgage-save", owner="alice")
+        saved_alice = store.save_mortgage_schedule(
+            "alice",
+            schedule_id=None,
+            label="Alice Loan NR KRD/2024/776655",
+            amount="1800.00",
+            currency="PLN",
+            due_day=20,
+            start_date="2026-10-01",
+            end_date=None,
+            remind_days_before=5,
+            destination_kind="owner_inbox",
+            enabled=True,
+            expected_version=0,
+        )
+        store.bind_writer("alice", operation="mortgage-save", owner="alice")
+        store.save_mortgage_schedule(
+            "alice",
+            schedule_id=None,
+            label="Alice Disabled Loan",
+            amount="500.00",
+            currency="PLN",
+            due_day=10,
+            start_date="2026-10-01",
+            end_date=None,
+            remind_days_before=5,
+            destination_kind="owner_inbox",
+            enabled=False,
+            expected_version=0,
+        )
+        store.bind_writer("bob", operation="mortgage-save", owner="bob")
+        store.save_mortgage_schedule(
+            "bob",
+            schedule_id=None,
+            label="Bob Private Mortgage",
+            amount="3200.00",
+            currency="PLN",
+            due_day=15,
+            start_date="2026-10-01",
+            end_date=None,
+            remind_days_before=5,
+            destination_kind="owner_inbox",
+            enabled=True,
+            expected_version=0,
+        )
+        # Inject a populated MortgageSchedule.destination_target at the RPC projection boundary for non-vacuous check:
+        from hestia.budget import analytics_views as an_views
+        orig_models = an_views._mortgage_models
+
+        def with_populated_target(owner_arg, rows):
+            return [replace(item, destination_target="alice-private@example.test") for item in orig_models(owner_arg, rows)]
+
+        with mock.patch.object(an_views, "_mortgage_models", side_effect=with_populated_target):
+            res = await self.call("budget_loans", {"months": 3, "currency": "PLN"})
+        self.assertFalse(res["isError"], res)
+        payload = res["structuredContent"]
+        self.assertIs(payload["principal_balance_available"], False)
+        self.assertEqual(len(payload["loans"]), 2)
+        enabled_loan = next(item for item in payload["loans"] if item["enabled"])
+        disabled_loan = next(item for item in payload["loans"] if not item["enabled"])
+        self.assertIn("••••6655", enabled_loan["label"])
+        self.assertEqual(disabled_loan["status"], "disabled")
+        self.assertIsNone(disabled_loan["next_due_date"])
+        dumped = json.dumps(payload)
+        self.assertNotIn("776655", dumped)
+        self.assertNotIn("alice-private@example.test", dumped)
+        self.assertNotIn("destination_target", dumped)
+        self.assertNotIn("Bob Private Mortgage", dumped)
+
+        for bad_args in ({"months": 0}, {"months": 13}, {"currency": "pln"}, {"extra": 1}):
+            with self.subTest(bad_args=bad_args):
+                bad = await self.call("budget_loans", bad_args)
+                self.assertEqual(bad["structuredContent"]["error"]["code"], "invalid_arguments")
+
+        home_only = self.tokens(
+            self.client_id, self.secret, user="alice", scope=mcp_oauth.SCOPE_HOME,
+        )[0]["access_token"]
+        denied = await self.call("budget_loans", token=home_only)
+        self.assertEqual(denied["structuredContent"]["error"]["code"], "insufficient_scope")
+
+        with mock.patch.object(ingress_credential, "_held_permissions", return_value=frozenset()):
+            in_snapshot_no_perm = await self.call("budget_loans", {"currency": "PLN"})
+        self.assertEqual(in_snapshot_no_perm["structuredContent"]["error"]["code"], "forbidden")
+
+        with mock.patch.object(mcp_oauth, "is_live", return_value=False):
+            revoked = await self.call("budget_loans", {"currency": "PLN"})
+        self.assertEqual(revoked["structuredContent"]["error"]["code"], "unauthorized")
     async def test_recurring_and_forecast_never_use_receipt_enrichment(self):
         """Review r1 #1: after the owner's enriched read warmed the cache, the tools still read plain."""
         from hestia.budget import analytics_views, month_budget
@@ -922,7 +1017,7 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
             return seen[-1]
 
         with mock.patch.object(analytics_views, "receipts_in_ceiling", spy):
-            for name in ("budget_recurring", "budget_forecast", "budget_cashflow_projection"):
+            for name in ("budget_recurring", "budget_forecast", "budget_cashflow_projection", "budget_loans"):
                 with self.subTest(name=name):
                     args = (
                         {"currency": "PLN", "horizon_days": 45}
@@ -932,12 +1027,12 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
                     res = await self.call(name, args)
                     self.assertFalse(res["isError"], res)
                     self.assertNotIn("Invoice Shop", json.dumps(res["structuredContent"]))
-            self.assertEqual(seen, [False, False, False])
+            self.assertEqual(seen, [False, False, False, False])
             again = await analytics_fixture.BudgetAnalyticsAPITests.get(self, "recurring")
             again_text = await again.text()
             self.assertEqual(again.status, 200, again_text)
             self.assertIn("Invoice Shop", again_text)
-        self.assertEqual(seen, [False, False, False, True])
+        self.assertEqual(seen, [False, False, False, False, True])
 
     async def test_catalog_phase_and_grant_revocation(self):
         store_sql.activate_catalog_compat(path=self.path)
