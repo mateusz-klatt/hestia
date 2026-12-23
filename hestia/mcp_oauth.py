@@ -1,6 +1,7 @@
 """OAuth 2.1 authorization server state for the remote MCP connector (store and service).
 
-Clients are pre-registered by an administrator (no dynamic registration). A browser user
+Clients are pre-registered (no dynamic registration): by an administrator for everybody, or by a
+member with ``mcp.connect`` for that member alone (``McpOAuthClient.owner``). A browser user
 approves one pending authorization request; that creates a grant (client, user, scopes) and a
 single-use code. Access tokens (``hmcp1.``, 900 s) and rotating refresh tokens (``hmcr1.``,
 90 days, only with ``offline_access``) are opaque random strings; only SHA-256 digests are
@@ -11,8 +12,9 @@ that serves the data (:func:`verify_live`, through :mod:`hestia.budget.ingress_c
 and the permissions a tool needs are the user's live permissions intersected with the
 scope ceiling (:data:`SCOPE_PERMISSIONS`). Revoking a client revokes its grants with every
 token, and so does invalidating a user's account credentials (password change or reset, or
-disable, through ``store_sql._invalidate_account_credentials``). Logging out (including
-logout-all) ends browser sessions only; it does not revoke connector grants.
+disable, through ``store_sql._invalidate_account_credentials``). A member who loses
+``mcp.connect`` loses their own clients for good (:func:`revoke_lost_clients`). Logging out
+(including logout-all) ends browser sessions only; it does not revoke connector grants.
 
 All functions are synchronous: the HTTP layer runs them with ``asyncio.to_thread``.
 """
@@ -92,6 +94,12 @@ PRESETS = {
     "custom": (),
 }
 MAX_REDIRECT_URIS = 5
+PERMISSION_CONNECT = "mcp.connect"
+# What a member may register. The callback of these presets is fixed, so a member can't have codes sent elsewhere.
+MEMBER_PRESETS = frozenset({"claude", "chatgpt"})
+MAX_MEMBER_CLIENTS = 5
+MAX_MEMBER_REGISTRATIONS = 10
+MEMBER_REGISTRATION_WINDOW = 86400
 _ACCESS_PREFIX = "hmcp1."
 _REFRESH_PREFIX = "hmcr1."
 _CODE_PREFIX = "hmcc1."
@@ -114,6 +122,7 @@ REASON_CLIENT_REQUEST = "client_revocation"
 REASON_CODE_REUSE = "code_reuse"
 REASON_REFRESH_REUSE = "refresh_reuse"
 REASON_CREDENTIALS = "account_credentials"
+REASON_PERMISSION = "permission_removed"
 
 _clock = time.time
 
@@ -173,8 +182,18 @@ def user_admin(session, username) -> bool:
     return authz.authorize(session, username, "system.manage_users")
 
 
-def _require_browser(session, browser, *, admin=False, v2=False) -> None:
-    """Inside the transaction: ``browser`` is still current and, with ``admin``, may manage users.
+def may_connect(session, username) -> bool:
+    """In ``session``: the user is enabled and may connect their own assistants (``mcp.connect``).
+
+    Never in the legacy phase, where the role decides and grants do not count."""
+    from . import authz
+
+    return (authz.policy_phase(session) != authz.POLICY_PHASE_LEGACY
+            and authz.authorize(session, username, PERMISSION_CONNECT))
+
+
+def _require_browser(session, browser, *, v2=False) -> None:
+    """Inside the transaction: ``browser`` is still current.
 
     With ``v2`` a legacy-phase session (no generation, no revocation id: nothing a password reset
     could invalidate) is refused with ``mcp_sign_in_again``. ``None`` (internal callers) checks
@@ -190,8 +209,19 @@ def _require_browser(session, browser, *, admin=False, v2=False) -> None:
             or (browser.generation is not None and int(row.credential_generation) != browser.generation)
             or store_sql.is_session_revoked(session, browser.jti)):
         raise OAuthError("mcp_session_invalid", 401)
-    if admin and not user_admin(session, browser.username):
+
+
+def _client_scope(session, browser) -> "str | None":
+    """Inside the transaction: whose clients ``browser`` manages.
+
+    ``None`` means everybody's: a user administrator, or an internal caller without a browser. A
+    member with ``mcp.connect`` manages only their own, and anyone else is refused."""
+    _require_browser(session, browser)
+    if browser is None or user_admin(session, browser.username):
+        return None
+    if not may_connect(session, browser.username):
         raise OAuthError("mcp_forbidden", 403)
+    return browser.username
 
 
 def public_origin():
@@ -294,7 +324,31 @@ def _client_view(row: McpOAuthClient) -> dict:
         "client_id": row.client_id, "name": row.name, "auth_method": row.auth_method,
         "redirect_uris": json.loads(row.redirect_uris), "scopes": _client_scopes(row),
         "created_by": row.created_by, "created_at": row.created_at, "revoked_at": row.revoked_at,
+        "owner": row.owner,
     }
+
+
+def _check_member_client(session, client, *, preset, redirect_uris, opt_in) -> None:
+    """Inside the transaction that adds ``client``: its owner may register it.
+
+    Of the scopes in ``opt_in`` a member may choose only the one for receipts, and only with the
+    permission to add them. Revoked clients count for the daily limit, which would otherwise be no
+    limit at all."""
+    from . import authz
+
+    chosen = {scope for scope, allowed in opt_in.items() if allowed}
+    if preset not in MEMBER_PRESETS or redirect_uris or chosen - {SCOPE_RECEIPTS}:
+        raise OAuthError("mcp_client_invalid")
+    if chosen:
+        target = authz.resolve_budget_target(session, client.owner)
+        if target is None or not authz.authorize(session, client.owner, "budget.receipts.add", owner=target):
+            raise OAuthError("mcp_forbidden", 403)
+    own = select(func.count()).select_from(McpOAuthClient).where(McpOAuthClient.owner == client.owner)
+    recent = McpOAuthClient.created_at > client.created_at - MEMBER_REGISTRATION_WINDOW
+    if session.scalar(own.where(recent)) >= MAX_MEMBER_REGISTRATIONS:
+        raise OAuthError("mcp_client_rate", 429)
+    if session.scalar(own.where(McpOAuthClient.revoked_at.is_(None))) >= MAX_MEMBER_CLIENTS:
+        raise OAuthError("mcp_client_limit", 409)
 
 
 def create_client(*, name, preset, redirect_uris, auth_method, actor, allow_receipts=False, allow_automations=False,
@@ -302,7 +356,8 @@ def create_client(*, name, preset, redirect_uris, auth_method, actor, allow_rece
     """Register a client and return ``(client view, secret)``; the secret is never stored or shown again.
 
     Only a client registered with ``allow_receipts`` may be granted the scope that adds receipts, and only one
-    registered with ``allow_automations`` the scope that changes automations."""
+    registered with ``allow_automations`` the scope that changes automations. What a member registers belongs to
+    that member; what an administrator registers is for everybody."""
     if _CONTROL.search(name) or not name.strip():
         raise OAuthError("mcp_client_invalid")
     uris = list(dict.fromkeys([*PRESETS[preset], *redirect_uris]))
@@ -317,17 +372,23 @@ def create_client(*, name, preset, redirect_uris, auth_method, actor, allow_rece
         created_by=actor, created_at=_clock(), revoked_at=None,
     )
     with _write() as session:
-        _require_browser(session, browser, admin=True)
+        row.owner = _client_scope(session, browser)
+        if row.owner is not None:
+            _check_member_client(session, row, preset=preset, redirect_uris=redirect_uris, opt_in=opt_in)
         session.add(row)
         session.flush()
         view = _client_view(row)
     return view, secret
 
 
-def list_clients() -> list:
+def list_clients(*, browser=None) -> list:
+    """The clients, newest first. With ``browser``, a member sees only their own."""
+    query = select(McpOAuthClient).order_by(McpOAuthClient.created_at.desc())
     with _read() as session:
-        rows = session.scalars(select(McpOAuthClient).order_by(McpOAuthClient.created_at.desc()))
-        return [_client_view(row) for row in rows]
+        owner = _client_scope(session, browser)
+        if owner is not None:
+            query = query.where(McpOAuthClient.owner == owner)
+        return [_client_view(row) for row in session.scalars(query)]
 
 
 def _revoke_grants(session, condition, reason, now) -> list:
@@ -341,12 +402,13 @@ def _revoke_grants(session, condition, reason, now) -> list:
 
 
 def revoke_client(client_id, *, browser=None) -> bool:
-    """Revoke a client and all its grants. ``False`` when unknown or already revoked."""
+    """Revoke a client and all its grants. ``False`` when unknown or already revoked, and for a
+    member also when it is not their own."""
     now = _clock()
     with _write() as session:
-        _require_browser(session, browser, admin=True)
+        owner = _client_scope(session, browser)
         row = session.get(McpOAuthClient, client_id)
-        if row is None or row.revoked_at is not None:
+        if row is None or row.revoked_at is not None or (owner is not None and row.owner != owner):
             return False
         row.revoked_at = now
         _revoke_grants(session, McpOAuthGrant.client_id == client_id, REASON_CLIENT, now)
@@ -356,6 +418,19 @@ def revoke_client(client_id, *, browser=None) -> bool:
 def revoke_user_grants(session, username) -> None:
     """Revoke every grant of ``username`` inside the caller's credential-invalidation transaction."""
     _revoke_grants(session, McpOAuthGrant.username == username, REASON_CREDENTIALS, _clock())
+
+
+def revoke_lost_clients(session, username) -> None:
+    """Inside the caller's transaction that changed the permissions of ``username``: without
+    ``mcp.connect`` their own clients end with every grant and token. Giving the permission back
+    revives nothing, because the clients stay revoked."""
+    if may_connect(session, username):
+        return
+    now = _clock()
+    for row in session.scalars(select(McpOAuthClient).where(McpOAuthClient.owner == username,
+                                                            McpOAuthClient.revoked_at.is_(None))).all():
+        row.revoked_at = now
+        _revoke_grants(session, McpOAuthGrant.client_id == row.client_id, REASON_PERMISSION, now)
 
 
 def list_grants(username=None, *, browser=None) -> list:
@@ -408,9 +483,17 @@ def _prune(session, now) -> None:
         not_(and_(McpOAuthToken.kind == "refresh", McpOAuthToken.family_id.in_(live_families)))))
 
 
+def _client_works(session, row) -> bool:
+    """The client is not revoked and, if it belongs to a member, that member is enabled and may connect.
+
+    Every path that accepts a client asks here: authorization request, consent, token and
+    revocation endpoint, and each MCP call."""
+    return row.revoked_at is None and (row.owner is None or may_connect(session, row.owner))
+
+
 def _live_client(session, client_id):
     row = session.get(McpOAuthClient, client_id) if isinstance(client_id, str) and client_id else None
-    return None if row is None or row.revoked_at is not None else row
+    return row if row is not None and _client_works(session, row) else None
 
 
 def _state_fits(state) -> bool:
@@ -476,18 +559,25 @@ def authorize(pairs) -> str:
     return public_origin() + CONSENT_PAGE + "#" + urlencode({"request": raw})
 
 
-def _pending(session, raw, now):
-    row = session.get(McpOAuthRequest, digest(raw)) if isinstance(raw, str) and raw.startswith(_REQUEST_PREFIX) else None
+def _pending(session, raw, now, username):
+    """The pending request and its client, for ``username`` to see or decide.
+
+    Only its owner may do either with a member's client. Anyone else, administrators included,
+    learns nothing about the owner or the client."""
+    known = isinstance(raw, str) and raw.startswith(_REQUEST_PREFIX)
+    row = session.get(McpOAuthRequest, digest(raw)) if known else None
     client = None if row is None else _live_client(session, row.client_id)
     if client is None or row.decided_at is not None or row.expires_at <= now or row.resource != resource():
         raise OAuthError("mcp_request_not_found", 404)
+    if client.owner is not None and client.owner != username:
+        raise OAuthError("mcp_client_owner_only", 403)
     return row, client
 
 
-def consent_view(raw) -> dict:
-    """What the consent page shows for a pending request."""
+def consent_view(raw, *, username=None) -> dict:
+    """What the consent page shows ``username`` for a pending request."""
     with _read() as session:
-        row, client = _pending(session, raw, _clock())
+        row, client = _pending(session, raw, _clock(), username)
         return {
             "client_name": client.name,
             "scopes": [{"scope": scope, "description": SCOPE_DESCRIPTIONS[scope]} for scope in _scopes(row.scopes)],
@@ -508,7 +598,7 @@ def decide(raw, *, username, approve, browser=None) -> tuple:
     now = _clock()
     with _write() as session:
         _require_browser(session, browser, v2=True)
-        row, client = _pending(session, raw, now)
+        row, client = _pending(session, raw, now, username)
         if not _user_live(session, username):
             raise OAuthError("mcp_user_disabled", 403)
         row.decided_at = now
@@ -529,7 +619,7 @@ def decide(raw, *, username, approve, browser=None) -> tuple:
 def _authenticate_client(session, client_id, secret, method):
     row = session.get(McpOAuthClient, client_id) if client_id else None
     matches = hmac.compare_digest(digest(secret), _DUMMY_HASH if row is None else row.secret_hash)
-    if row is None or not matches or row.revoked_at is not None or row.auth_method != method:
+    if row is None or not matches or row.auth_method != method or not _client_works(session, row):
         raise OAuthError("invalid_client", 401)
     return row
 

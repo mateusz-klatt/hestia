@@ -540,12 +540,12 @@ class MigrationTests(unittest.TestCase):
         for value in ("''", "'2026-00'", "'2026-13'", "'2026-1'", "'2026-1x'", "'x026-10'", "'2026-10-01'", "'202610'"):
             with self.subTest(value=value), self.assertRaises(IntegrityError):
                 run(f"UPDATE budget_annotations SET budget_period = {value}")
-        with engine.connect() as connection:
-            context = MigrationContext.configure(connection, opts={"compare_type": True})
-            self.assertEqual(compare_metadata(context, db.Base.metadata), [])
         migrate(command.downgrade, "0061")
         self.assertEqual((schema(), run("SELECT * FROM budget_annotations")), (before, row))
         migrate(command.upgrade, HEAD)
+        with engine.connect() as connection:
+            context = MigrationContext.configure(connection, opts={"compare_type": True})
+            self.assertEqual(compare_metadata(context, db.Base.metadata), [])
 
 
 if __name__ == "__main__":

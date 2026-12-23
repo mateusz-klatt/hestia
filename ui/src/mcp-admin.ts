@@ -1,9 +1,12 @@
 import { apiUrl } from "./api/client";
 import { mcpApi, type McpClient, type McpClientCreateRequest, type McpClientCreated, type McpGrant } from "./api/mcp";
+import type { AssistantAccess } from "./budget/access";
 import { t } from "./i18n";
+import type { MessageKey } from "./i18n/locales/en";
 import { mcpScopeDescription } from "./mcp-consent";
 
-type PanelAccess = { admin: true } | { admin: false; username: string };
+/** Without `connect` a member only sees and ends their connections. */
+type PanelAccess = { admin: true } | { admin: false; username: string; connect: AssistantAccess | null };
 type Preset = McpClientCreateRequest["preset"];
 type AuthMethod = McpClientCreateRequest["auth_method"];
 
@@ -11,6 +14,11 @@ const presetMethods = {
   claude: "client_secret_post",
   chatgpt: "client_secret_basic",
 } satisfies Record<Exclude<Preset, "custom">, AuthMethod>;
+
+const createErrors = new Map<string | undefined, MessageKey>([
+  ["mcp_client_limit", "mcp.clientLimit"],
+  ["mcp_client_rate", "mcp.clientRate"],
+]);
 
 function paragraph(text: string): HTMLParagraphElement {
   const element = document.createElement("p");
@@ -53,14 +61,18 @@ function select(choices: readonly [string, string][]): HTMLSelectElement {
   return element;
 }
 
-function clientForm(secret: HTMLElement, refresh: () => Promise<boolean>): HTMLFormElement {
+/** `member` is what a member may do. Administrators (null) also choose the callback and may allow automations. */
+function clientForm(
+  secret: HTMLElement, refresh: () => Promise<boolean>, member: AssistantAccess | null,
+): HTMLFormElement {
   const form = document.createElement("form");
   const fields = document.createElement("fieldset");
   fields.className = "mcp-fields";
   const name = document.createElement("input");
   name.required = true;
   name.maxLength = 80;
-  const preset = select([["claude", "Claude"], ["chatgpt", "ChatGPT"], ["custom", t("mcp.custom")]]);
+  const preset = select([["claude", "Claude"], ["chatgpt", "ChatGPT"]]);
+  if (member === null) preset.add(new Option(t("mcp.custom"), "custom"));
   const redirect = document.createElement("input");
   redirect.type = "url";
   redirect.dir = "ltr";
@@ -90,8 +102,10 @@ function clientForm(secret: HTMLElement, refresh: () => Promise<boolean>): HTMLF
   const status = paragraph("");
   status.className = "status";
   status.setAttribute("role", "status");
-  fields.append(field(t("mcp.clientName"), name), field(t("mcp.preset"), preset), custom, receipts.label,
-    automations.label, submit);
+  fields.append(field(t("mcp.clientName"), name), field(t("mcp.preset"), preset));
+  if (member === null) fields.append(custom, receipts.label, automations.label);
+  else if (member.receipts) fields.append(receipts.label);
+  fields.append(submit);
   form.append(fields, status);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -110,7 +124,8 @@ function clientForm(secret: HTMLElement, refresh: () => Promise<boolean>): HTMLF
       status.textContent = t("common.loading");
       const result = await mcpApi.createClient(body);
       if (!result.ok) {
-        status.textContent = t(result.status === 400 ? "mcp.invalidClient" : "common.error");
+        status.textContent = t(createErrors.get(result.error)
+          ?? (result.status === 400 ? "mcp.invalidClient" : "common.error"));
         fields.disabled = false;
         return;
       }
@@ -149,18 +164,21 @@ function showSecret(container: HTMLElement, created: McpClientCreated, dismissed
       }
     })();
   });
+  const dialog = container.closest("dialog");
   const clear = (): void => {
     window.removeEventListener("pagehide", clear);
+    dialog?.removeEventListener("close", clear);
     container.replaceChildren();
     dismissed();
   };
   actions.append(copy, button(t("common.done"), clear));
   container.replaceChildren(title, warning, client, value, actions, status);
   window.addEventListener("pagehide", clear, { once: true });
+  dialog?.addEventListener("close", clear, { once: true });
   copy.focus();
 }
 
-function clientRow(client: McpClient, refresh: () => Promise<boolean>): HTMLElement {
+function clientRow(client: McpClient, admin: boolean, refresh: () => Promise<boolean>): HTMLElement {
   const details = document.createElement("div");
   details.append(paragraph(client.name), code(client.client_id));
   for (const uri of client.redirect_uris) {
@@ -168,9 +186,11 @@ function clientRow(client: McpClient, refresh: () => Promise<boolean>): HTMLElem
     redirect.append(code(uri));
     details.append(redirect);
   }
+  const owner = client.owner ?? null;
+  if (owner !== null && admin) details.append(paragraph(t("mcp.privateClient", { user: owner })));
   return listRow(
     details,
-    t("mcp.confirmClient", { client: client.name }),
+    t(owner === null ? "mcp.confirmClient" : "mcp.confirmGrant", { client: client.name }),
     client.revoked_at === null ? () => mcpApi.revokeClient(client.client_id) : null,
     refresh,
   );
@@ -262,7 +282,7 @@ export function mountMcpPanel(container: HTMLElement, access: PanelAccess): { re
     const revokedCount = (clientItems?.length ?? 0) - (activeClients?.length ?? 0);
     const emptyMessage = t(!showRevoked && revokedCount > 0 ? "mcp.noActiveClients" : "mcp.noClients");
     renderList(clients, showRevoked ? clientItems : activeClients, emptyMessage,
-      (client) => clientRow(client, refresh));
+      (client) => clientRow(client, access.admin, refresh));
     if (revokedCount === 0) {
       toggleRevoked.remove();
       return;
@@ -272,11 +292,13 @@ export function mountMcpPanel(container: HTMLElement, access: PanelAccess): { re
     if (toggleRevoked.parentElement === null) clients.after(toggleRevoked);
   };
 
+  const member = access.admin ? null : access.connect;
+  const managesClients = access.admin || member !== null;
   let revision = 0;
   const refresh = async (): Promise<boolean> => {
     const current = ++revision;
-    const [clientResult, grantResult] = await Promise.all([access.admin ? mcpApi.clients() : null, mcpApi.grants()]);
-    const available = clientResult === null ? grantResult.ok
+    const [clientResult, grantResult] = await Promise.all([managesClients ? mcpApi.clients() : null, mcpApi.grants()]);
+    const available = clientResult === null || !access.admin ? grantResult.ok
       : (clientResult.ok || clientResult.status !== 404 || grantResult.ok || grantResult.status !== 404);
     if (current !== revision) return available;
 
@@ -293,26 +315,29 @@ export function mountMcpPanel(container: HTMLElement, access: PanelAccess): { re
 
   container.classList.add("mcp-panel");
   container.replaceChildren(title);
-  if (access.admin) {
+  const reload = button(t("common.refresh"), () => { void refresh(); });
+  if (managesClients) {
     const endpoint = paragraph("");
     endpoint.append(t("mcp.serverUrl"), " ", code(apiUrl("mcp").href));
     const secret = document.createElement("section");
     secret.className = "mcp-secret";
-    const grantTitle = document.createElement("h3");
-    grantTitle.textContent = t("mcp.connectedApps");
-    container.append(endpoint, clients, clientForm(secret, refresh), secret, grantTitle);
+    const subtitle = document.createElement("h3");
+    subtitle.textContent = t(access.admin ? "mcp.connectedApps" : "mcp.consent.title");
+    const registration = [endpoint, clients, clientForm(secret, refresh, member), secret];
+    container.append(...(access.admin
+      ? [...registration, subtitle, grants, reload] : [grants, reload, subtitle, ...registration]));
+  } else {
+    container.append(grants, reload);
   }
-  const reload = button(t("common.refresh"), () => { void refresh(); });
-  container.append(grants, reload);
   return { refresh };
 }
 
-export function mountConnectedAiApps(dialog: HTMLDialogElement, username: string): {
+export function mountConnectedAiApps(dialog: HTMLDialogElement, username: string, connect: AssistantAccess | null = null): {
   open: () => void;
   available: Promise<boolean>;
 } {
   const panel = document.createElement("section");
-  const { refresh } = mountMcpPanel(panel, { admin: false, username });
+  const { refresh } = mountMcpPanel(panel, { admin: false, username, connect });
   dialog.className = "mcp-dialog";
   dialog.setAttribute("aria-label", t("mcp.connectedApps"));
   dialog.replaceChildren(panel, button(t("common.done"), () => { dialog.close(); }));

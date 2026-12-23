@@ -207,6 +207,15 @@ _CATALOG_SPECS: tuple[PermissionSpec, ...] = (
         device_eligible=False,
         label="Arm, disarm, and acknowledge alarm events",
     ),
+    PermissionSpec(
+        permission_id="mcp.connect",
+        domain="mcp",
+        storage_scope="installation",
+        delegation=None,
+        requires=(),
+        device_eligible=False,
+        label="Connect own AI assistants",
+    ),
 )
 
 

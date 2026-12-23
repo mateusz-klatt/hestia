@@ -62,6 +62,32 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.117.0 (#557): a member's own MCP connector clients.
+        client = schemas["McpClient"]
+        self.assertNotIn("owner", client["required"])
+        added = client["properties"].pop("owner")
+        self.assertIn(api_contract.MCP_MEMBERS_VERSION_LABEL, added["description"])
+        self.assertNotIn("default", added)
+        clients = paths["/api/mcp-oauth/clients"]
+        header, = clients["get"].pop("parameters")
+        self.assertEqual((header["name"], header["required"]), ("X-Hestia-Contract-Version", False))
+        self.assertEqual(header["description"], api_contract._MCP_OWNER_NOTE.strip())
+        header, = clients["post"]["parameters"]
+        self.assertTrue(header["description"].endswith(api_contract._MCP_OWNER_NOTE))
+        header["description"] = header["description"].removesuffix(api_contract._MCP_OWNER_NOTE)
+        for status, code in (("409", "mcp_client_limit"), ("429", "mcp_client_rate")):
+            self.assertIn(code, clients["post"]["responses"].pop(status)["description"])
+        members, owner_only = api_contract._MCP_MEMBERS_NOTE, api_contract._MCP_OWNER_ONLY_NOTE
+        for path, method, note in (("clients", "get", members),
+                                   ("clients", "post", members + api_contract._MCP_MEMBER_CHOICE_NOTE),
+                                   ("clients/revoke", "post", members), ("consent", "get", owner_only),
+                                   ("consent/approve", "post", owner_only), ("consent/deny", "post", owner_only)):
+            operation = paths["/api/mcp-oauth/" + path][method]
+            self.assertEqual(operation["description"].count(note), 1)
+            operation["description"] = operation["description"].replace(note, "")
+            if path.startswith("clients"):
+                self.assertEqual(operation["x-required-permission"], "system.manage_users or mcp.connect")
+                operation["x-required-permission"] = "system.manage_users"
         # 0.114.0 (#568): what the bank calls a suggested transaction.
         candidate = schemas["BudgetReceiptCandidate"]
         for field in ("counterparty", "title"):

@@ -17,6 +17,12 @@ export interface BudgetAccess {
   canManageDevices: boolean;
 }
 
+/** What a member may do with clients for their own AI assistants. */
+export interface AssistantAccess {
+  /** The client may be allowed to add receipts as drafts. */
+  receipts: boolean;
+}
+
 /** Owner access wins; a delegate edits only with a negotiated budget.edit; null when neither capability allows the page. */
 export function budgetAccess(capabilities: AuthorizationCapabilities | null): BudgetAccess | null {
   const own = capabilities?.own_budget;
@@ -49,6 +55,13 @@ export function budgetAccess(capabilities: AuthorizationCapabilities | null): Bu
 /** Whether the Budget tab should exist for these capabilities (own ledger or a delegated read). */
 export function canOpenBudget(capabilities: AuthorizationCapabilities): boolean {
   return budgetAccess(capabilities) !== null;
+}
+
+/** Which clients for AI assistants a member may create, or null without `mcp.connect`. */
+export function assistantAccess(capabilities: AuthorizationCapabilities): AssistantAccess | null {
+  if (!capabilities.installation_permissions.includes("mcp.connect")) return null;
+  const ledgers = [capabilities.own_budget, capabilities.delegated_budget, capabilities.delegated_receipts];
+  return { receipts: ledgers.some((ledger) => ledger?.permissions.includes("budget.receipts.add") === true) };
 }
 
 export function hasPermission(access: BudgetAccess | null, permission: string): boolean {

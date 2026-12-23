@@ -1,7 +1,8 @@
 """Consent and administration endpoints of the remote MCP connector (browser session only).
 
 ``/api/mcp-oauth/consent`` shows and decides a pending authorization request for the signed-in user;
-``/api/mcp-oauth/clients`` registers and revokes connector clients (``system.manage_users``);
+``/api/mcp-oauth/clients`` registers and revokes connector clients (``system.manage_users``: all of
+them; ``mcp.connect``: only one's own);
 ``/api/mcp-oauth/grants`` lists and revokes grants (own grants; a user administrator: all). The
 session middleware authenticates and classifies these routes; every handler also refuses anything
 but a browser cookie session (no bearer sessions, no device tokens).
@@ -70,7 +71,7 @@ def register(app, read_json_body) -> None:
         if len(values) != 1:
             return _fail(400, "mcp_invalid_request")
         try:
-            return _json(await asyncio.to_thread(mcp_oauth.consent_view, values[0]))
+            return _json(await asyncio.to_thread(lambda: mcp_oauth.consent_view(values[0], username=user)))
         except OAuthError as exc:
             return _fail(exc.status, exc.code)
 
@@ -93,12 +94,6 @@ def register(app, read_json_body) -> None:
             return _json({"redirect_to": redirect_to})
         return handle
 
-    async def clients(request):
-        _, _, refused = await session_body(request, None)
-        if refused is not None:
-            return refused
-        return _json({"clients": await asyncio.to_thread(mcp_oauth.list_clients)})
-
     def contract_version(request) -> tuple:
         from . import web as webmod
 
@@ -106,6 +101,22 @@ def register(app, read_json_body) -> None:
             return webmod._contract_version(request)
         except ValueError:
             return (0, 0, 0)
+
+    def negotiated(request, client) -> dict:
+        """The client without what the caller's contract doesn't know yet."""
+        if contract_version(request) < api_contract.MCP_MEMBERS_VERSION:
+            del client["owner"]
+        return client
+
+    async def clients(request):
+        _, _, refused = await session_body(request, None)
+        if refused is not None:
+            return refused
+        try:
+            listed = await asyncio.to_thread(lambda: mcp_oauth.list_clients(browser=browser(request)))
+        except OAuthError as exc:
+            return _fail(exc.status, exc.code)
+        return _json({"clients": [negotiated(request, client) for client in listed]})
 
     async def client_create(request):
         user, parsed, refused = await session_body(request, api_contract.McpClientCreateRequest)
@@ -128,7 +139,7 @@ def register(app, read_json_body) -> None:
         except OAuthError as exc:
             return _fail(exc.status, exc.code)
         _record(request, user, "mcp_client_create", target=client["client_id"], result="ok")
-        return _json({"client": client, "client_secret": secret})
+        return _json({"client": negotiated(request, client), "client_secret": secret})
 
     async def client_revoke(request):
         user, parsed, refused = await session_body(request, api_contract.McpClientRevokeRequest)

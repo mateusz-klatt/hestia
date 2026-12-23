@@ -2833,13 +2833,13 @@ export interface paths {
         };
         /**
          * List connector clients
-         * @description Requires system.manage_users. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
+         * @description Requires system.manage_users. From 0.117.0 also with mcp.connect, then only for the caller's own clients. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
          */
         get: operations["mcpClients"];
         put?: never;
         /**
          * Register a connector client
-         * @description Requires system.manage_users. The secret is returned once. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
+         * @description Requires system.manage_users. From 0.117.0 also with mcp.connect, then only for the caller's own clients. Such a client has the preset claude or chatgpt, no redirect_uris and no allow_automations, and allow_receipts needs budget.receipts.add. The secret is returned once. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
          */
         post: operations["mcpClientCreate"];
         delete?: never;
@@ -2859,7 +2859,7 @@ export interface paths {
         put?: never;
         /**
          * Revoke a connector client and its grants
-         * @description Requires system.manage_users. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
+         * @description Requires system.manage_users. From 0.117.0 also with mcp.connect, then only for the caller's own clients. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
          */
         post: operations["mcpClientRevoke"];
         delete?: never;
@@ -2877,7 +2877,7 @@ export interface paths {
         };
         /**
          * Show a pending connector authorization request
-         * @description The opaque request id is sent in the X-Hestia-MCP-Request header (exactly once). Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
+         * @description The opaque request id is sent in the X-Hestia-MCP-Request header (exactly once). From 0.117.0 a client with an owner answers 403 mcp_client_owner_only to anyone else, administrators included. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
          */
         get: operations["mcpConsentRequest"];
         put?: never;
@@ -2899,7 +2899,7 @@ export interface paths {
         put?: never;
         /**
          * Approve a connector authorization request
-         * @description Decide the pending connector authorization request named by the page fragment. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
+         * @description Decide the pending connector authorization request named by the page fragment. From 0.117.0 a client with an owner answers 403 mcp_client_owner_only to anyone else, administrators included. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
          */
         post: operations["mcpConsentApprove"];
         delete?: never;
@@ -2919,7 +2919,7 @@ export interface paths {
         put?: never;
         /**
          * Deny a connector authorization request
-         * @description Decide the pending connector authorization request named by the page fragment. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
+         * @description Decide the pending connector authorization request named by the page fragment. From 0.117.0 a client with an owner answers 403 mcp_client_owner_only to anyone else, administrators included. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
          */
         post: operations["mcpConsentDeny"];
         delete?: never;
@@ -11025,6 +11025,11 @@ export interface components {
             created_by: string;
             /** Name */
             name: string;
+            /**
+             * Owner
+             * @description The only person who can use this client, or null: everybody can. Omitted before 0.117.0.
+             */
+            owner?: string | null;
             /** Redirect Uris */
             redirect_uris: string[];
             /** Revoked At */
@@ -24789,7 +24794,10 @@ export interface operations {
     mcpClients: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 0.117.0 or later adds owner to a client. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -24844,7 +24852,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Required for allow_receipts: 0.97.0 or later. Otherwise that field is refused with 400. Likewise for allow_automations: 0.112.0 or later. */
+                /** @description Required for allow_receipts: 0.97.0 or later. Otherwise that field is refused with 400. Likewise for allow_automations: 0.112.0 or later. 0.117.0 or later adds owner to a client. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -24898,6 +24906,24 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description mcp_client_limit: the member has too many active clients */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description mcp_client_rate: the member registered too many clients in 24 hours */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
             };
         };
     };

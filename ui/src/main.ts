@@ -1,7 +1,7 @@
 import "./style.css";
 import { mountCalendar } from "./calendar";
 import { budgetApi } from "./budget/api";
-import { canOpenBudget } from "./budget/access";
+import { assistantAccess, canOpenBudget } from "./budget/access";
 import { mountBudget } from "./budget/budget";
 
 import {
@@ -548,7 +548,8 @@ void (async () => {
     },
     changePassword: changeOwnPassword, // 🔑 in the ⚙ menu — verifies the current password server-side
     ...(me.user !== null && !canManageUsers ? {
-      connectedAiApps: mountConnectedAiApps(el("mcp-own-apps") as HTMLDialogElement, me.user),
+      connectedAiApps: mountConnectedAiApps(el("mcp-own-apps") as HTMLDialogElement, me.user,
+        discovered.ok ? assistantAccess(discovered.data) : null),
     } : {}),
   };
   renderUser(el("auth"), me.user, me.user !== null ? authedUserOpts : userOpts);

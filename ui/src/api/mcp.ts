@@ -39,7 +39,9 @@ export const mcpApi = {
   decide: (id: string, decision: "approve" | "deny") => post<Schemas["McpConsentDecision"]>(
     `consent/${decision}`, { request: id } satisfies Schemas["McpConsentDecisionRequest"],
   ),
-  clients: () => request<Schemas["McpClients"]>("clients"),
+  clients: () => request<Schemas["McpClients"]>("clients", {
+    headers: { "X-Hestia-Contract-Version": "0.117.0" }, // for the owner of a client
+  }),
   createClient: (body: McpClientCreateRequest) => post<McpClientCreated>("clients", body, {
     "X-Hestia-Contract-Version": "0.112.0", // for allow_automations; allow_receipts needs 0.97.0
   }),

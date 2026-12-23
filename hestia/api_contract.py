@@ -326,7 +326,12 @@ PHONE_RENEWAL_VERSION = tuple(int(part) for part in PHONE_RENEWAL_VERSION_LABEL.
 #          (migration 0062).
 INCOME_MONTH_VERSION_LABEL = "0.116.0"
 INCOME_MONTH_VERSION = tuple(int(part) for part in INCOME_MONTH_VERSION_LABEL.split("."))
-CONTRACT_VERSION = INCOME_MONTH_VERSION_LABEL
+# 0.117.0: a household member connects their own assistant (#557). With mcp.connect the client endpoints also answer a
+#          person who isn't a user administrator, for their own clients only, and a client has an ``owner``.
+#          (Migration 0063.)
+MCP_MEMBERS_VERSION_LABEL = "0.117.0"
+MCP_MEMBERS_VERSION = tuple(int(part) for part in MCP_MEMBERS_VERSION_LABEL.split("."))
+CONTRACT_VERSION = MCP_MEMBERS_VERSION_LABEL
 _PHONE_RENEWAL_NOTE = f" From {PHONE_RENEWAL_VERSION_LABEL}, prior_token may have ended or been revoked."
 _PHONE_RENEWAL_FEATURE_NOTE = f" Request device_token_renewal from {PHONE_RENEWAL_VERSION_LABEL} in the same way."
 _MONTH_FORECAST_NOTE = (
@@ -340,6 +345,14 @@ _MCP_AUTOMATIONS_NOTE = f" Likewise for allow_automations: {MCP_AUTOMATIONS_VERS
 _INCOME_MONTH_NOTE = (
     f" From {INCOME_MONTH_VERSION_LABEL}, X-Hestia-Contract-Version adds income_suggestions: payments that may belong "
     "to the month next to the one they count towards. Hestia never moves them by itself.")
+_MCP_MEMBERS_NOTE = f" From {MCP_MEMBERS_VERSION_LABEL} also with mcp.connect, then only for the caller's own clients."
+_MCP_MEMBER_CHOICE_NOTE = (
+    " Such a client has the preset claude or chatgpt, no redirect_uris and no allow_automations, and allow_receipts "
+    "needs budget.receipts.add.")
+_MCP_OWNER_NOTE = f" {MCP_MEMBERS_VERSION_LABEL} or later adds owner to a client."
+_MCP_OWNER_ONLY_NOTE = (
+    f" From {MCP_MEMBERS_VERSION_LABEL} a client with an owner answers 403 mcp_client_owner_only to anyone else, "
+    "administrators included.")
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -1459,6 +1472,10 @@ class McpClient(BaseModel):
     created_by: str
     created_at: float
     revoked_at: float | None
+    owner: Annotated[str | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="The only person who can use this client, or null: everybody can. "
+                    f"Omitted before {MCP_MEMBERS_VERSION_LABEL}.")] = None
 
 
 class McpClients(BaseModel):
@@ -7151,16 +7168,23 @@ def _mcp_operation(operation_id, summary, description, model, err, *, request=No
     return op
 
 
+def _mcp_version_header(description):
+    return [{"name": "X-Hestia-Contract-Version", "in": "header", "required": False, "description": description,
+             "schema": {"type": "string"}}]
+
+
 def _mcp_paths(err):
     """Consent and administration endpoints of the remote MCP connector (contract 0.93.0).
 
     The MCP endpoint itself (``/api/mcp``) and its OAuth 2.1 endpoints follow the MCP and OAuth
     specifications and are not part of this document."""
-    decision = "Decide the pending connector authorization request named by the page fragment."
+    decision = ("Decide the pending connector authorization request named by the page fragment."
+                + _MCP_OWNER_ONLY_NOTE)
+    clients = "Requires system.manage_users." + _MCP_MEMBERS_NOTE
     return {
         _P_MCP_CONSENT: {"get": _mcp_operation(
             "mcpConsentRequest", "Show a pending connector authorization request",
-            f"The opaque request id is sent in the {MCP_REQUEST_HEADER} header (exactly once).",
+            f"The opaque request id is sent in the {MCP_REQUEST_HEADER} header (exactly once)." + _MCP_OWNER_ONLY_NOTE,
             "McpConsentRequestView", err, parameters=[{
                 "name": MCP_REQUEST_HEADER, "in": "header", "required": True,
                 "description": "The opaque pending request id from the consent page fragment.",
@@ -7179,20 +7203,20 @@ def _mcp_paths(err):
             "mcpGrantRevoke", "Revoke a connector grant", "Your own grant; a user administrator any grant.",
             "OkResult", err, request="McpGrantRevokeRequest")},
         _P_MCP_CLIENTS: {
-            "get": _mcp_operation("mcpClients", "List connector clients", "Requires system.manage_users.",
-                                  "McpClients", err),
-            "post": _mcp_operation("mcpClientCreate", "Register a connector client",
-                                   "Requires system.manage_users. The secret is returned once.",
-                                   "McpClientCreated", err, request="McpClientCreateRequest", parameters=[{
-                                       "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
-                                       "description": f"Required for allow_receipts: {MCP_RECEIPTS_VERSION_LABEL} "
-                                                      "or later. Otherwise that field is refused with 400."
-                                                      + _MCP_AUTOMATIONS_NOTE,
-                                       "schema": {"type": "string"},
-                                   }]),
+            "get": _mcp_operation("mcpClients", "List connector clients", clients, "McpClients", err,
+                                  parameters=_mcp_version_header(_MCP_OWNER_NOTE.strip())),
+            "post": _mcp_operation(
+                "mcpClientCreate", "Register a connector client",
+                clients + _MCP_MEMBER_CHOICE_NOTE + " The secret is returned once.",
+                "McpClientCreated", err, request="McpClientCreateRequest", parameters=_mcp_version_header(
+                    f"Required for allow_receipts: {MCP_RECEIPTS_VERSION_LABEL} or later. Otherwise that field is "
+                    "refused with 400." + _MCP_AUTOMATIONS_NOTE + _MCP_OWNER_NOTE),
+                extra={"409": {"description": "mcp_client_limit: the member has too many active clients", **err},
+                       "429": {"description": "mcp_client_rate: the member registered too many clients in 24 hours",
+                               **err}}),
         },
         _P_MCP_CLIENTS + "/revoke": {"post": _mcp_operation(
-            "mcpClientRevoke", "Revoke a connector client and its grants", "Requires system.manage_users.",
+            "mcpClientRevoke", "Revoke a connector client and its grants", clients,
             "OkResult", err, request="McpClientRevokeRequest")},
     }
 
