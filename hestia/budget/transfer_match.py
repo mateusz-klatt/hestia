@@ -3,7 +3,8 @@
 The caller passes canonical observations of the owner's selected accounts and
 marks entries that may not pair (pending, uncertain, undated) as ineligible.
 A candidate joins one DBIT and one CRDT on different selected accounts with the
-same exact amount and currency and dates at most three calendar days apart.
+same exact amount and currency and dates at most three calendar days apart,
+unless the caller allows more.
 
 Structured counterparty identifiers are evidence, never a requirement. When a
 leg names an account in a scheme the other account also uses and none of the
@@ -193,13 +194,13 @@ def _buckets(owner, entries, accounts, reserved):
     return buckets
 
 
-def _edges(buckets, accounts, blocked, max_edges):
+def _edges(buckets, accounts, blocked, max_edges, max_days):
     edges, examined = [], 0
     for _, (debits, credits) in sorted(buckets.items()):
         credits.sort(key=lambda leg: (leg.day, leg.key))
         days = [leg.day for leg in credits]
         for debit in debits:
-            low, high = bisect_left(days, debit.day - MAX_DAYS), bisect_right(days, debit.day + MAX_DAYS)
+            low, high = bisect_left(days, debit.day - max_days), bisect_right(days, debit.day + max_days)
             examined += high - low
             if examined > max_edges:
                 raise TransferMatchLimitError()
@@ -217,16 +218,16 @@ def _edges(buckets, accounts, blocked, max_edges):
 def match_transfers(owner: str, entries: Iterable[TransferEntry],
                     own_accounts: Mapping[str, tuple[tuple[str, str], ...]], *,
                     blocked_pairs: frozenset = frozenset(), reserved_entries: frozenset = frozenset(),
-                    max_edges: int = MAX_EDGES) -> tuple[TransferCandidate, ...]:
+                    max_edges: int = MAX_EDGES, max_days: int = MAX_DAYS) -> tuple[TransferCandidate, ...]:
     """Return every possible own-transfer pair among the owner's selected accounts, deterministically ordered.
 
     ``own_accounts`` maps each selected account of ``owner`` to its canonical (scheme, identification) pairs.
     ``blocked_pairs`` holds (debit_key, credit_key) pairs the owner rejected or undid; ``reserved_entries``
     holds entry keys already in an effective pair. ``max_edges`` bounds the compatible pairs examined,
-    counted before account, block and evidence checks.
+    counted before account, block and evidence checks. ``max_days`` is how far apart the dates may be.
     """
     owner, accounts, blocked, reserved = _scope(owner, own_accounts, blocked_pairs, reserved_entries, max_edges)
-    edges = _edges(_buckets(owner, entries, accounts, reserved), accounts, blocked, max_edges)
+    edges = _edges(_buckets(owner, entries, accounts, reserved), accounts, blocked, max_edges, max_days)
     degree = {}
     for debit, credit, _ in edges:
         degree[debit.key] = degree.get(debit.key, 0) + 1

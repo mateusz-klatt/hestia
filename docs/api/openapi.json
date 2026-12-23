@@ -5470,6 +5470,217 @@
         "title": "BudgetAnalyticsMonthForecastUnsettled",
         "type": "object"
       },
+      "BudgetAnalyticsMonthResult": {
+        "description": "What was left of an ended month's budget, or what was missing.",
+        "properties": {
+          "amount": {
+            "description": "The same as summary.remaining of that month. Below 0: so much was missing.",
+            "maxLength": 192,
+            "title": "Amount",
+            "type": "string"
+          },
+          "final_on": {
+            "description": "The first day on which no late purchases are expected any more.",
+            "title": "Final On",
+            "type": "string"
+          },
+          "move": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetAnalyticsMonthResultMove"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "amount without what was already settled. Null if nothing is left to move. It is already part of forecast.savings.spare, so don't add the two."
+          },
+          "period": {
+            "description": "The ended month (YYYY-MM): the response's own month, or the one before if that is still running.",
+            "title": "Period",
+            "type": "string"
+          },
+          "settled": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetAnalyticsMonthSettled"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "description": "provisional: see waiting_for.",
+            "enum": [
+              "provisional",
+              "final"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "waiting_for": {
+            "description": "Why the amount can still change. late_purchases: before final_on, banks may still book purchases of that month. unread_accounts: a current account or a card was not read since final_on. transfers_to_review: some payments of that month may be transfers.",
+            "items": {
+              "enum": [
+                "late_purchases",
+                "unread_accounts",
+                "transfers_to_review"
+              ],
+              "type": "string"
+            },
+            "title": "Waiting For",
+            "type": "array"
+          }
+        },
+        "required": [
+          "period",
+          "amount",
+          "move",
+          "status",
+          "waiting_for",
+          "final_on",
+          "settled"
+        ],
+        "title": "BudgetAnalyticsMonthResult",
+        "type": "object"
+      },
+      "BudgetAnalyticsMonthResultMove": {
+        "description": "What still has to be moved so that nothing of the ended month is left or missing. Hestia moves no money.",
+        "properties": {
+          "amount": {
+            "description": "Always above 0.",
+            "maxLength": 192,
+            "title": "Amount",
+            "type": "string"
+          },
+          "direction": {
+            "enum": [
+              "to_savings",
+              "from_savings"
+            ],
+            "title": "Direction",
+            "type": "string"
+          }
+        },
+        "required": [
+          "direction",
+          "amount"
+        ],
+        "title": "BudgetAnalyticsMonthResultMove",
+        "type": "object"
+      },
+      "BudgetAnalyticsMonthSettled": {
+        "description": "Somebody marked the month as settled with savings. Hestia never sets this mark itself.",
+        "properties": {
+          "amount": {
+            "description": "The month's result on that day.",
+            "maxLength": 192,
+            "title": "Amount",
+            "type": "string"
+          },
+          "on": {
+            "description": "The day of the mark.",
+            "title": "On",
+            "type": "string"
+          }
+        },
+        "required": [
+          "on",
+          "amount"
+        ],
+        "title": "BudgetAnalyticsMonthSettled",
+        "type": "object"
+      },
+      "BudgetAnalyticsMonthSettledRequest": {
+        "additionalProperties": false,
+        "description": "Mark an ended month as settled with savings, or take the mark back. Hestia moves no money.",
+        "properties": {
+          "amount": {
+            "anyOf": [
+              {
+                "maxLength": 192,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "month_result.amount as the person saw it. If it has changed since, the answer is 409 budget_analytics_conflict and nothing is saved. Null takes the mark back.",
+            "title": "Amount"
+          },
+          "currency": {
+            "pattern": "^[A-Z]{3}$",
+            "title": "Currency",
+            "type": "string"
+          },
+          "period": {
+            "pattern": "^[0-9]{4}-[0-9]{2}$",
+            "title": "Period",
+            "type": "string"
+          }
+        },
+        "required": [
+          "period",
+          "currency",
+          "amount"
+        ],
+        "title": "BudgetAnalyticsMonthSettledRequest",
+        "type": "object"
+      },
+      "BudgetAnalyticsMonthSettledResult": {
+        "properties": {
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "settlement": {
+            "$ref": "#/components/schemas/BudgetAnalyticsMonthSettlement"
+          }
+        },
+        "required": [
+          "ok",
+          "settlement"
+        ],
+        "title": "BudgetAnalyticsMonthSettledResult",
+        "type": "object"
+      },
+      "BudgetAnalyticsMonthSettlement": {
+        "properties": {
+          "changed": {
+            "title": "Changed",
+            "type": "boolean"
+          },
+          "currency": {
+            "title": "Currency",
+            "type": "string"
+          },
+          "period": {
+            "title": "Period",
+            "type": "string"
+          },
+          "settled": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetAnalyticsMonthSettled"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "period",
+          "currency",
+          "settled",
+          "changed"
+        ],
+        "title": "BudgetAnalyticsMonthSettlement",
+        "type": "object"
+      },
       "BudgetAnalyticsMonthlyBudget": {
         "description": "Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot.",
         "properties": {
@@ -5556,6 +5767,17 @@
             ],
             "description": "The month-end forecast of the current month. Null for a past month, without a configured budget, and until there are 14 days of history. Omitted before 0.111.0."
           },
+          "month_result": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetAnalyticsMonthResult"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The result of the ended month. Null without a configured budget, or if that month had no income in this currency. Omitted before 0.113.0."
+          },
           "pace": {
             "anyOf": [
               {
@@ -5579,6 +5801,10 @@
           "period": {
             "title": "Period",
             "type": "string"
+          },
+          "savings_transfers": {
+            "$ref": "#/components/schemas/BudgetAnalyticsSavingsTransfers",
+            "description": "Omitted before 0.113.0."
           },
           "start": {
             "title": "Start",
@@ -8259,6 +8485,93 @@
           "rules"
         ],
         "title": "BudgetAnalyticsRules",
+        "type": "object"
+      },
+      "BudgetAnalyticsSavingsTransfers": {
+        "description": "What moved between savings and the other accounts in the response's month. It is never part of the spending.",
+        "properties": {
+          "from_savings": {
+            "anyOf": [
+              {
+                "maxLength": 192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null if unavailable.",
+            "title": "From Savings"
+          },
+          "net": {
+            "anyOf": [
+              {
+                "maxLength": 192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "to_savings minus from_savings. Null if unavailable.",
+            "title": "Net"
+          },
+          "status": {
+            "description": "partial: unknown is not 0. unavailable: no savings account of this currency is known, or the transfers can't be told apart.",
+            "enum": [
+              "available",
+              "partial",
+              "unavailable"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "to_savings": {
+            "anyOf": [
+              {
+                "maxLength": 192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null if unavailable.",
+            "title": "To Savings"
+          },
+          "unknown": {
+            "$ref": "#/components/schemas/BudgetAnalyticsSavingsUnknown"
+          }
+        },
+        "required": [
+          "status",
+          "to_savings",
+          "from_savings",
+          "net",
+          "unknown"
+        ],
+        "title": "BudgetAnalyticsSavingsTransfers",
+        "type": "object"
+      },
+      "BudgetAnalyticsSavingsUnknown": {
+        "description": "Transfers that may have been savings: the other account isn't in Hestia, or its kind isn't confirmed.",
+        "properties": {
+          "incoming": {
+            "maxLength": 192,
+            "title": "Incoming",
+            "type": "string"
+          },
+          "outgoing": {
+            "maxLength": 192,
+            "title": "Outgoing",
+            "type": "string"
+          }
+        },
+        "required": [
+          "outgoing",
+          "incoming"
+        ],
+        "title": "BudgetAnalyticsSavingsUnknown",
         "type": "object"
       },
       "BudgetAnalyticsScope": {
@@ -23454,7 +23767,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.111.0"
+    "version": "0.113.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -27534,9 +27847,132 @@
         "x-required-role": "admin"
       }
     },
+    "/api/budget/analytics/month-settled": {
+      "post": {
+        "description": "Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Version and source fingerprints prevent stale changes. No bank request is made.",
+        "operationId": "settleBudgetAnalyticsMonth",
+        "parameters": [
+          {
+            "description": "Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetAnalyticsMonthSettledRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetAnalyticsMonthSettledResult"
+                }
+              }
+            },
+            "description": "owner-scoped stored state; no bank request"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "session required; middleware may return an empty body"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "admin owner or browser-origin requirement failed; middleware may return an empty body"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "unknown, disabled or foreign resource"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Version, financial source, reserved transfer leg, preview or cursor changed; reload and review."
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "Explicit analytics processing or owner configuration limit; no partial totals."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "internal error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetError"
+                }
+              }
+            },
+            "description": "budget configuration unavailable"
+          }
+        },
+        "summary": "Save an owner-private local classification",
+        "x-required-permission": "budget.edit",
+        "x-required-role": "admin"
+      }
+    },
     "/api/budget/analytics/monthly-budget": {
       "get": {
-        "description": "Pure read-only single-snapshot monthly budget dashboard evaluated in Europe/Warsaw from one UTC instant. Computes booked configured start budget, adjusted category spending and limits, rent/mortgage pass-through, unresolved transfer and repayment candidate provisional flags, previous-month expected income estimates (including cross-account salary matching), and spending pace. Legacy card_exposure stays unavailable for 0.47.0 compatibility; additive card_debt computes credit card debt as max(0, credit_limit - ITAV) in the budget currency from owner-set limits and fresh ITAV balances. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.",
+        "description": "Pure read-only single-snapshot monthly budget dashboard evaluated in Europe/Warsaw from one UTC instant. Computes booked configured start budget, adjusted category spending and limits, rent/mortgage pass-through, unresolved transfer and repayment candidate provisional flags, previous-month expected income estimates (including cross-account salary matching), and spending pace. Legacy card_exposure stays unavailable for 0.47.0 compatibility; additive card_debt computes credit card debt as max(0, credit_limit - ITAV) in the budget currency from owner-set limits and fresh ITAV balances. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients. From 0.113.0, X-Hestia-Contract-Version adds month_result, which says how to settle an ended month with savings, and savings_transfers, which says what moved to and from savings. Neither changes summary.remaining.",
         "operationId": "getBudgetAnalyticsMonthlyBudget",
         "parameters": [
           {
@@ -27670,7 +28106,7 @@
     },
     "/api/budget/analytics/monthly-budget/charts": {
       "get": {
-        "description": "Pure read-only single-snapshot monthly budget dashboard and chart series evaluated in Europe/Warsaw from one UTC instant. Returns the MonthlyBudget dashboard alongside cumulative daily spending through cutoff and 6 or 12 historical monthly category/income buckets computed with each month's configured income window. Returns series=null when unconfigured. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.",
+        "description": "Pure read-only single-snapshot monthly budget dashboard and chart series evaluated in Europe/Warsaw from one UTC instant. Returns the MonthlyBudget dashboard alongside cumulative daily spending through cutoff and 6 or 12 historical monthly category/income buckets computed with each month's configured income window. Returns series=null when unconfigured. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients. From 0.113.0, X-Hestia-Contract-Version adds month_result, which says how to settle an ended month with savings, and savings_transfers, which says what moved to and from savings. Neither changes summary.remaining.",
         "operationId": "getBudgetAnalyticsMonthlyBudgetCharts",
         "parameters": [
           {
@@ -32162,6 +32598,16 @@
             "required": true,
             "schema": {
               "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "From 0.113.0, budget adds month_result and savings_transfers, the same as for the owner.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
               "type": "string"
             }
           },

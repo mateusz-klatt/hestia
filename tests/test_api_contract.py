@@ -62,8 +62,25 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
-        # 0.111.0 (#561): the month-end forecast and the amount that can go to savings.
+        # 0.113.0 (#560): the result of an ended month, the savings transfers and the mark that a month is settled.
         month = schemas["BudgetAnalyticsMonthlyBudget"]
+        for name in ("month_result", "savings_transfers"):
+            self.assertNotIn(name, month["required"])
+            added = month["properties"].pop(name)
+            self.assertIn(api_contract.MONTH_RESULT_VERSION_LABEL, added["description"])
+            self.assertNotIn("default", added)
+        self.assertEqual(set(paths.pop("/api/budget/analytics/month-settled")), {"post"})
+        for name in ("MonthResult", "MonthResultMove", "MonthSettled", "SavingsTransfers", "SavingsUnknown",
+                     "MonthSettlement", "MonthSettledResult", "MonthSettledRequest"):
+            del schemas["BudgetAnalytics" + name]
+        for path in ("monthly-budget", "monthly-budget/charts"):
+            operation = paths[f"/api/budget/analytics/{path}"]["get"]
+            self.assertTrue(operation["description"].endswith(api_contract._MONTH_RESULT_NOTE))
+            operation["description"] = operation["description"].removesuffix(api_contract._MONTH_RESULT_NOTE)
+        header = paths["/api/budget/household/monthly-budget"]["get"]["parameters"].pop(1)
+        self.assertEqual((header["name"], header["required"]), ("X-Hestia-Contract-Version", False))
+        self.assertIn(api_contract.MONTH_RESULT_VERSION_LABEL, header["description"])
+        # 0.111.0 (#561): the month-end forecast and the amount that can go to savings.
         self.assertNotIn("forecast", month["required"])
         added = month["properties"].pop("forecast")
         self.assertIn(api_contract.MONTH_FORECAST_VERSION_LABEL, added["description"])
@@ -323,7 +340,8 @@ class OpenApiArtifactTests(unittest.TestCase):
             operation["description"] = operation["description"].replace(devices_note, "")
         edits = {path: operations["post"] for path, operations in paths.items()
                  if api_contract._ANALYTICS_EDIT_ACCESS in operations.get("post", {}).get("description", "")}
-        self.assertEqual({("POST", path) for path in edits}, device_token.NATIVE_WRITE_ALLOWED)
+        self.assertEqual({("POST", path) for path in (*edits, "/api/budget/analytics/month-settled")},  # 0.113.0
+                         device_token.NATIVE_WRITE_ALLOWED)
         cookie = "browser cookie and configured HTTPS Origin."
         for path, operation in edits.items():
             quarantine = "/quarantine-dismiss" in path
@@ -1848,7 +1866,8 @@ class TolerantResponseContractTests(unittest.TestCase):
         "BudgetAnalyticsRuleBatchPreviewRequest", "BudgetAnalyticsRuleBatchSaveRequest",
         "BudgetAnalyticsTransferDecisionRequest", "BudgetAnalyticsLegRequest",
         "BudgetAnalyticsSpendingLimitSaveRequest", "BudgetAnalyticsMortgageSaveRequest",
-        "BudgetAnalyticsMortgagePaymentSetRequest", "BudgetAnalyticsInboxKeyRequest",
+        "BudgetAnalyticsMortgagePaymentSetRequest", "BudgetAnalyticsMonthSettledRequest",
+        "BudgetAnalyticsInboxKeyRequest",
         "BudgetAnalyticsInboxMarkRequest", "BudgetAnalyticsTransactionsByKeysRequest",
         "BudgetAnalyticsQuarantineBatchRequest",
         "BudgetReceiptParseTextRequest", "BudgetReceiptConfirmRequest", "BudgetReceiptBulkPreviewRequest",

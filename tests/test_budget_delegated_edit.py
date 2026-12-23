@@ -65,6 +65,7 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
         tables = (db.BudgetCategory, db.BudgetCategoryTranslation, db.BudgetAnnotation,
                   db.BudgetAnnotationLabelTranslation, db.BudgetRule, db.BudgetRulePreview,
                   db.BudgetCategoryLimit, db.BudgetMortgageSchedule, db.BudgetMortgagePayment,
+                  db.BudgetMonthSettlement,
                   db.BudgetTransferDecision, db.BudgetAnalyticsAudit)
         with self.sessions() as session:
             return {table.__tablename__: session.scalar(select(func.count()).select_from(table)) for table in tables}
@@ -100,6 +101,7 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
                               "expected_version": 0},
             "mortgage-payment-set": {"schedule_id": schedule_id, "month": "2026-01", "paid": True,
                                      "expected_version": 1},
+            "month-settled": {"period": "2026-01", "currency": "PLN", "amount": None},
             "quarantine-dismiss": {"batch_id": "unknown", "ordinal": 0},
             "quarantine-dismiss-batch": {"batch_id": "unknown"},
         }
@@ -110,7 +112,7 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
                 "value": value, "category_id": None, "kind": "expense", "priority": 10, "enabled": True}
 
     async def run_every_write(self, headers):
-        """Drive all 19 delegable writes; return the operations that committed (the rest find nothing)."""
+        """Drive all 20 delegable writes; return the operations that committed (the rest find nothing)."""
         committed = []
 
         async def ok(operation, body):
@@ -131,6 +133,7 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
         schedule = (await ok("mortgage-save", bodies["mortgage-save"]))["schedule"]
         await ok("mortgage-payment-set", self.bodies(schedule_id=schedule["id"])["mortgage-payment-set"]
                  | {"expected_version": schedule["version"]})
+        await ok("month-settled", bodies["month-settled"])
         pair = await self.transfer_pair()
         decision = (await ok("transfer-decision", pair))["decision"]
         self.assertEqual(decision["status"], "accepted")
@@ -183,7 +186,7 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
         spec = authz.CATALOG["budget.edit"]
         self.assertEqual((spec.delegation, spec.device_eligible, spec.requires), ("delegable", True, ("budget.view",)))
         self.assertIn("budget.edit", authz.DEVICE_ELIGIBLE_PERMISSIONS)
-        self.assertEqual(len(DELEGABLE_WRITES), 19)
+        self.assertEqual(len(DELEGABLE_WRITES), 20)
         self.assertEqual(device_token.NATIVE_WRITE_ALLOWED,
                          {("POST", analytics_api.PREFIX + "/" + operation) for operation in DELEGABLE_WRITES})
         for route in device_token.NATIVE_WRITE_ALLOWED:
@@ -201,7 +204,7 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_owner_writes_stay_unattributed_and_unchanged(self):
         committed = await self.run_every_write(self.cookie("owner", origin=True))
-        self.assertEqual(len(committed), 19)
+        self.assertEqual(len(committed), 20)
         self.assertEqual(self.audit_rows(WRITE), [])
         with self.sessions() as session:
             stored = [json.loads(row.candidate_json) for row in session.scalars(select(db.BudgetRulePreview))]
