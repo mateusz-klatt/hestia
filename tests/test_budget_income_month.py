@@ -281,14 +281,15 @@ class StoredCase(ProjectionCase):
         self.addCleanup(patcher.stop)
 
     def choose(self, period, reference=EARLY, **changes):
-        """Choose the month in the way a client does: everything else stays as the ledger shows it."""
+        """Choose the month in the way a client does: everything else stays as the ledger shows it. ``...`` leaves the
+        month out, like a client that doesn't know it."""
         row = self.output(reference, include_income_months=True)
         annotation = row["annotation"]
         saved = self.store.annotate(
             "owner", row["account_id"], reference, **{
                 "mode": annotation["mode"], "category_id": annotation["category_id"], "kind": annotation["kind"],
                 "expected_version": annotation["version"], "expected_fingerprint": row["fingerprint"],
-                "budget_period": period, **changes})
+                **({} if period is ... else {"budget_period": period}), **changes})
         api_contract.BudgetAnalyticsAnnotationSaved.model_validate(saved)
         return saved
 
@@ -366,6 +367,28 @@ class ChoiceTests(StoredCase):
         chosen, counted = self.counts_towards()
         self.assertEqual((chosen, counted["period"], counted["automatic"]), ("2027-01", "2026-12", "2026-12"))
         self.assertEqual(self.suggestions(), [])
+
+    def test_after_a_change_by_the_bank_a_kept_choice_must_fit_the_new_date(self):
+        self.choose("2027-01")
+        for changes, kept, period in (({"amount": "8001"}, "2027-01", "2027-01"),
+                                      ({"booking_date": "2026-12-27"}, "2027-01", "2027-01"),
+                                      ({"booking_date": "2026-11-20"}, None, "2026-11"),
+                                      ({"booking_date": EARLY}, None, "2026-12")):
+            with self.subTest(changes=changes):
+                self.change_transaction("a", EARLY, **changes)
+                self.assertEqual(self.choose(...)["budget_period"], kept)
+                chosen, counted = self.counts_towards()
+                self.assertEqual((chosen, counted["period"]), (kept, period))
+
+    def test_a_choice_that_no_longer_fits_is_refused_and_never_blocks_another_save(self):
+        self.choose("2027-01")
+        self.change_transaction("a", EARLY, booking_date="2026-11-20")
+        with self.assertRaises(AnalyticsError) as refused:
+            self.choose("2027-01")
+        self.assertEqual((refused.exception.code, refused.exception.status), ("budget_analytics_invalid_request", 400))
+        self.assertEqual(self.counts_towards()[0], "2027-01")
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: "{"}):
+            self.assertIsNone(self.choose(...)["budget_period"])
 
     def test_other_entries_do_not_count_towards_a_month(self):
         other = self.store.create_category("owner", "Synthetic gifts")["id"]
