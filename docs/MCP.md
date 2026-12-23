@@ -1,8 +1,8 @@
 # Remote MCP connector
 
 Hestia can act as a remote Model Context Protocol (MCP) server for Claude custom connectors and
-ChatGPT apps. The assistant gets **read-only** tools (budget reports for the signed-in user's ledger
-and the away-alarm status) and one that **writes**: `receipt_add` saves a receipt as a draft, which
+ChatGPT apps. The assistant gets **read-only** tools (budget reports, receipts and invoices of the signed-in
+user's ledger, and the away-alarm status) and one that **writes**: `receipt_add` saves a receipt as a draft, which
 the user then confirms in Hestia. The connector also records grant bookkeeping and audit rows (see [Logging and privacy](#logging-and-privacy)).
 
 The connector is off by default. This guide uses `https://hestia.example` as the public origin.
@@ -266,7 +266,7 @@ All tools are annotated `destructiveHint: false`. All except `receipt_add` are a
 | `budget_loans` | `months` (1–12, default 3), `currency` | Loan and mortgage schedules with their next instalments, the matching bank debits, linked loan insurance, and regular loan debits without a schedule. Not the remaining debt: banks don't send it |
 | `bank_sync_status` | none | When each bank connection and account was last read, what is stale, which days the stored transactions cover, and which consents must be renewed. `deferred` is no problem: the next read isn't due yet. Errors only for the owner of the ledger |
 | `list_receipts` | `month`, `status` (`draft`, `confirmed`, `needs_review`), `document_kind` (`receipt`, `invoice`), `linked` (`all`, `linked`, `unlinked`), or `query` instead of them; `limit` (1–50, default 20), `cursor` | Receipts and invoices, newest first; page with `next_cursor`. See [Reading receipts](#reading-receipts) |
-| `get_receipt_status` | `receipt_id` (required) | The same fields, the number and sum of the lines, and their difference from the total |
+| `get_receipt_status` | `receipt_id` (required) | The same fields and the sum of the lines |
 | `receipt_add` | See [Adding receipts](#adding-receipts) | Whether a draft was created, the sum of its lines, the difference from the total, and warnings |
 | `alarm_status` | none | Mode, effective armed state, household and per-member presence, last event, why Auto mode cannot arm, which members it does not count |
 
@@ -281,10 +281,12 @@ wire response can exceed this payload cap. Errors use a closed vocabulary: `inva
 ### Reading receipts
 
 - **A fixed set of fields.** Shop, tax number, date and time, total, currency, payment method, kind, status,
-  invoice number, due date, whether a bank transaction is linked, and the difference between the lines and
-  the total. The items, the recognised text, card digits and the bank transaction are never returned.
+  invoice number, due date, whether a bank transaction is linked, the number of lines, and the difference
+  between their sum and the total. The items, the recognised text, card digits and the bank transaction are
+  never returned.
 - **Search.** `query` looks at the shop, the tax number and the items. So an assistant can find out that an
-  item is on a receipt, although it doesn't get the list of items.
+  item is on a receipt, although it doesn't get the list of items. A name that Hestia hides because it holds
+  twelve or more digits can't be searched either.
 - **Nothing from Gmail.** Documents imported from Gmail are left out, because the privacy policy limits that
   data to the import.
 - **Read only.** Expired drafts are left out, but not deleted by a read.
@@ -386,8 +388,8 @@ revocation forms, 4 KiB for consent and administration requests.
   `mcp_code_reuse` and `mcp_refresh_reuse`. MCP-specific tool-call auditing is added by a follow-up
   change.
 - An authenticated MCP request updates the grant's `last_used_at`, throttled to about once a minute
-  (best-effort; parallel requests can both write).
-- A delegate's budget tool call goes through the existing owner-private delegated-read audit,
+  (best-effort: parallel requests can both write, and it is skipped while another writer holds the database).
+- When a delegate's assistant reads the budget or receipts, the owner-private delegated-read audit records it,
   labelled as a browser read. It writes at most one row per owner, actor, operation and channel per
   minute, so the rows do not reconstruct individual calls.
 - A receipt saved by `receipt_add` also gets a receipt audit row with the user and the client id,

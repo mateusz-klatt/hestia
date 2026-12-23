@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from unittest import mock
 
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
 from hestia import db, mcp_oauth, store_sql
 from hestia.mcp_oauth import OAuthError
@@ -54,6 +56,13 @@ class FlagAndHelperTests(McpServiceBase):
 
 
 class ClientTests(McpServiceBase):
+    def test_the_list_names_read_scopes_added_after_a_client_was_registered(self):
+        client_id, _ = self.new_client()
+        with self.sessions.begin() as session:
+            session.get(db.McpOAuthClient, client_id).scopes = f"{mcp_oauth.SCOPE_OFFLINE} {mcp_oauth.SCOPE_BUDGET}"
+        self.assertEqual([client["scopes"] for client in mcp_oauth.list_clients()],
+                         [[mcp_oauth.SCOPE_BUDGET, mcp_oauth.SCOPE_RECEIPTS_READ, mcp_oauth.SCOPE_OFFLINE]])
+
     def test_create_list_and_revoke_clients(self):
         view, secret = mcp_oauth.create_client(
             name="  Synthetic  ", preset="chatgpt", redirect_uris=["https://assistant.example.test/second"],
@@ -517,6 +526,26 @@ class AccessTests(McpServiceBase):
         self.client_id, self.secret = self.new_client()
         self.body, self.grant_id = self.tokens(self.client_id, self.secret, user="viewer")
         self.raw = self.body["access_token"]
+
+    def test_another_writer_only_postpones_last_used(self):
+        def last_used():
+            with self.sessions() as session:
+                return session.get(db.McpOAuthGrant, self.grant_id).last_used_at
+
+        writer = sqlite3.connect(str(self.path), timeout=0.1, isolation_level=None)
+        self.addCleanup(writer.close)
+        writer.execute("BEGIN IMMEDIATE")
+        self.assertEqual(mcp_oauth.authenticate_access(self.raw).username, "viewer")
+        self.assertIsNone(last_used())
+        writer.execute("ROLLBACK")
+        self.assertEqual(mcp_oauth.authenticate_access(self.raw).username, "viewer")
+        self.assertIsNotNone(last_used())
+
+        broken = OperationalError("", None, sqlite3.OperationalError("synthetic disk error"))
+        with (mock.patch.object(mcp_oauth, "_LAST_USED_RESOLUTION", 0.0),
+              mock.patch.object(mcp_oauth, "_begin_immediate_or_fail", side_effect=broken),
+              self.assertRaises(OperationalError)):
+            mcp_oauth.authenticate_access(self.raw)
 
     def test_authenticate_and_last_used(self):
         for raw in (None, "Bearer x", "hmcp1." + "x" * 300, "hmcp1.unknown", self.body["refresh_token"]):

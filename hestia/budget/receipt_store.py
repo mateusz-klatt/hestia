@@ -2703,8 +2703,16 @@ class BudgetReceiptStore(BudgetHTTPStore):
         if evidence not in ("exclude", "only", "include"):
             raise ReceiptError()
         query = values.get("query")
-        if search and (not isinstance(query, str) or not query.strip() or len(query) > 128):
-            raise ReceiptError()
+        if search:
+            if not isinstance(query, str) or len(query) > 128:
+                raise ReceiptError()
+            try:
+                query.encode()
+            except UnicodeEncodeError:  # a lone surrogate, which SQLite can't compare
+                raise ReceiptError() from None
+            # Accents alone fold to nothing, and nothing would match every receipt.
+            if not fold_for_match(query).strip():
+                raise ReceiptError()
         context_values = {"query": fold_for_match(query.strip())} if search else {
             "month": month, "status": status, "linked": linked,
         }
@@ -2811,12 +2819,15 @@ class BudgetReceiptStore(BudgetHTTPStore):
 
     @staticmethod
     def _matches(session, row, needle):
-        if needle in fold_for_match(row.raw_shop_name or "") or needle in fold_for_match(row.raw_nip or ""):
+        """Whether ``needle`` is in a text as it is shown, so a search never confirms a number that stays hidden."""
+        shop = redact_digit_field(row.raw_shop_name) or ""
+        if needle in fold_for_match(shop) or needle in fold_for_match(row.raw_nip or ""):
             return True
-        return session.scalar(select(Line.receipt_id).where(
+        found = session.scalars(select(Line.raw_name_key).where(
             Line.receipt_id == row.id, Line.owner == row.owner,
             Line.raw_name_key.like("%" + _like_escape(needle) + "%", escape="\\"),
-        ).limit(1)) is not None
+        )).all()
+        return any(redact_digit_field(name) == name for name in found)
 
     def _can_attach_evidence(self):
         # A delegate holding match and edit may attach evidence too (#413).

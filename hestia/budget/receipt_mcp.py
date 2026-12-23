@@ -5,13 +5,17 @@ from Gmail stay out: the privacy page promises to use Gmail data only for the im
 """
 from __future__ import annotations
 
+from sqlalchemy import func, select
+
+from ..db import BudgetReceiptLine as Line
 from .analytics_core import sum_money
 from .receipt_parser import ReceiptError
 from .receipt_store import BudgetReceiptStore
 
 DEFAULT_LIMIT = 20
 _FIELDS = ("receipt_id", "status", "document_kind", "receipt_kind", "raw_shop_name", "raw_nip", "receipt_date",
-           "receipt_time", "total_amount", "currency", "payment_method", "invoice_number", "due_date", "linked")
+           "receipt_time", "total_amount", "currency", "payment_method", "invoice_number", "due_date", "linked",
+           "line_count")
 _LINKED = {"all": None, "linked": True, "unlinked": False}
 
 LIST_PROPERTIES = {
@@ -35,6 +39,11 @@ class AssistantReceiptStore(BudgetReceiptStore):
     _purges_on_read = False
     _hidden_sources = ("email", "attachment")
 
+    def _summary(self, session, row, **options):
+        # Without the number of lines, the difference of a receipt that has none looks like an error in reading it.
+        lines = session.scalar(select(func.count()).where(Line.receipt_id == row.id, Line.owner == row.owner))
+        return {**super()._summary(session, row, **options), "line_count": lines}
+
 
 def _shown(receipt):
     return {**{name: receipt[name] for name in _FIELDS},
@@ -56,5 +65,4 @@ def list_receipts(store, owner, arguments):
 
 def receipt_status(store, owner, arguments):
     receipt = store.detail(owner, dict(arguments)["receipt_id"], include_display_shop_name=True)["receipt"]
-    amounts = [line["net_line_total"] for line in receipt["lines"]]
-    return {**_shown(receipt), "line_count": len(amounts), "lines_total": sum_money(amounts)}
+    return {**_shown(receipt), "lines_total": sum_money([line["net_line_total"] for line in receipt["lines"]])}

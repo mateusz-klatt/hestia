@@ -31,9 +31,12 @@ import time
 from urllib.parse import parse_qsl, quote_plus, urlencode, urlsplit, urlunsplit
 
 from sqlalchemy import and_, delete, func, not_, select, text, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
-from .db import McpOAuthClient, McpOAuthCode, McpOAuthGrant, McpOAuthRequest, McpOAuthToken, User, init_db
+from .alarm import _begin_immediate_or_fail
+from .db import (McpOAuthClient, McpOAuthCode, McpOAuthGrant, McpOAuthRequest, McpOAuthToken, User, _is_sqlite_contention,
+                 init_db)
 
 FLAG = "HESTIA_MCP_ENABLED"
 MCP_PATH = "/api/mcp"
@@ -271,10 +274,16 @@ def valid_redirect_uri(uri) -> bool:
             and not parts.fragment and "#" not in uri and not reserved)
 
 
+def _client_scopes(client) -> list:
+    """What a client may ask for: the scopes it was registered with, and the read scopes added since."""
+    own = ADDED_READ_SCOPES.union(_scopes(client.scopes))
+    return [scope for scope in SCOPES_SUPPORTED if scope in own]
+
+
 def _client_view(row: McpOAuthClient) -> dict:
     return {
         "client_id": row.client_id, "name": row.name, "auth_method": row.auth_method,
-        "redirect_uris": json.loads(row.redirect_uris), "scopes": _scopes(row.scopes),
+        "redirect_uris": json.loads(row.redirect_uris), "scopes": _client_scopes(row),
         "created_by": row.created_by, "created_at": row.created_at, "revoked_at": row.revoked_at,
     }
 
@@ -400,7 +409,7 @@ def _allowed_scopes(requested, client) -> list:
     """The requested scopes this client may have. Assistants request every scope the discovery
     document lists, so one registered without the write scope gets its own set, never an error
     (RFC 6749 §3.3: the token response says which)."""
-    allowed = ADDED_READ_SCOPES.union(_scopes(client.scopes))
+    allowed = _client_scopes(client)
     return [scope for scope in requested if scope in allowed]
 
 
@@ -645,9 +654,21 @@ def authenticate_access(raw) -> "AccessGrant | None":
                              token_hash=token_hash, scopes=scopes)
         stale = grant.last_used_at is None or now - grant.last_used_at >= _LAST_USED_RESOLUTION
     if stale:
-        with _write() as session:
-            session.execute(update(McpOAuthGrant).where(McpOAuthGrant.id == access.grant_id).values(last_used_at=now))
+        _note_use(access.grant_id, now)
     return access
+
+
+def _note_use(grant_id, now) -> None:
+    """Save when a connection was last used. While another writer holds the database, that is left to a later request."""
+    with Session(_sessions_engine()) as session:
+        try:
+            _begin_immediate_or_fail(session)
+        except OperationalError as error:
+            if not _is_sqlite_contention(error):
+                raise
+            return
+        session.execute(update(McpOAuthGrant).where(McpOAuthGrant.id == grant_id).values(last_used_at=now))
+        session.commit()
 
 
 def is_live(session, *, grant_id, token_hash, username) -> bool:

@@ -28,6 +28,7 @@ from .alarm import PERMISSION_VIEW as ALARM_VIEW
 from .budget import (analytics_api, api as budget_api, cashflow as cashflow_mod, ingress_credential, receipt_api,
                      receipt_mcp, sync_status)
 from .budget.analytics_core import AnalyticsError, compare_money, negate_money, sum_money
+from .budget.delegated_audit import record_delegated_read
 from .budget.receipt_parser import (DRAFT_PLACEHOLDER_ID, LINE_KINDS, MAX_LINE_NAME_LEN, MAX_RECEIPT_LINES,
                                     MAX_SHOP_NAME_LEN, PAYMENT_METHODS, PTU_CODES, RECEIPT_KINDS, ReceiptError,
                                     SubmissionRefusedError, valid_nip)
@@ -42,7 +43,8 @@ MAX_STRING = 4096
 MAX_RESULT_BYTES = 1024 * 1024
 _UNCLIPPED_KEYS = frozenset({"cursor", "next_cursor"})
 _MAX_SAFE_INTEGER = 2**53 - 1
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
+# Lone surrogates too: neither SQLite nor UTF-8 can hold one.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]")
 ERROR_CODES = ("invalid_arguments", "insufficient_scope", "forbidden", "unauthorized", "not_found",
                "too_large", "unavailable", "internal_error", "invalid_nip", "invalid_amount", "possible_duplicate",
                "idempotency_key_reused", "idempotency_key_required", "too_many_drafts", "too_many_receipts")
@@ -257,12 +259,13 @@ TOOLS = {tool.name: tool for tool in (
          scope=mcp_oauth.SCOPE_BUDGET, permission=BUDGET_VIEW, properties={}, operation=_SYNC_STATUS),
     Tool(name="list_receipts", title="List receipts",
          description=("Receipts and invoices, newest first: shop, date, total, status, and whether a bank transaction "
-                      "is linked. Filter them, or search with query. Documents imported from Gmail are not included."),
+                      "is linked. line_count is the number of lines, and difference is their sum minus the total. Filter "
+                      "them, or search with query. Documents imported from Gmail are not included."),
          scope=mcp_oauth.SCOPE_RECEIPTS_READ, permission=RECEIPTS_VIEW, properties=receipt_mcp.LIST_PROPERTIES,
          operation="receipts/list", integers=("limit",)),
     Tool(name="get_receipt_status", title="Receipt status",
-         description=("One receipt or invoice: what list_receipts says about it, the number and sum of its lines, and "
-                      "their difference from the total. A draft the user doesn't confirm in Hestia is deleted after 14 days."),
+         description=("One receipt or invoice: what list_receipts says about it, and the sum of its lines. A draft the "
+                      "user doesn't confirm in Hestia is deleted after 14 days."),
          scope=mcp_oauth.SCOPE_RECEIPTS_READ, permission=RECEIPTS_VIEW, properties=receipt_mcp.STATUS_PROPERTIES,
          required=("receipt_id",), operation="receipts/status"),
     Tool(name="alarm_status", title="Away-alarm status",
@@ -333,7 +336,7 @@ def _valid(schema, value) -> bool:
         return value in schema["enum"]
     if "pattern" in schema:
         return re.fullmatch(schema["pattern"].strip("^$"), value, re.ASCII) is not None
-    return schema["minLength"] <= len(value) <= schema["maxLength"]
+    return schema["minLength"] <= len(value) <= schema["maxLength"] and _CONTROL.search(value) is None
 
 
 def _integer(value):
@@ -422,7 +425,11 @@ def _read_receipts(access, operation, pairs, secret) -> dict:
     owner = _budget_owner(access.username)
     with ingress_credential.bound(_credential(access, owner)):
         store = receipt_api._store(secret, actor=access.username, store_type=receipt_mcp.AssistantReceiptStore)
-        return read(store, owner, pairs)
+        result = read(store, owner, pairs)
+        if access.username != owner:
+            record_delegated_read(store.sessions, owner=owner, actor=access.username, operation=operation,
+                                  now=store._now(), permission=RECEIPTS_VIEW)
+        return result
 
 
 def _alarm_status(access, engine) -> dict:
