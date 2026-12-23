@@ -18,7 +18,8 @@ OAuth endpoints), `hestia/mcp_admin_api.py` (consent and administration), `hesti
 
 - **OAuth 2.1 authorization code flow with PKCE.** Only `response_type=code` and
   `code_challenge_method=S256` are accepted.
-- **Pre-registered confidential clients.** An administrator registers each client. There is no
+- **Pre-registered confidential clients.** An administrator registers clients for everybody, and a
+  member with the permission `mcp.connect` registers their own. There is no
   dynamic client registration: `/api/mcp/register` and the OpenID configuration paths return 404.
   Clients authenticate at the token and revocation endpoints with `client_secret_basic` or
   `client_secret_post`, whichever was registered (exactly one method per request).
@@ -128,6 +129,26 @@ lights and switches. This choice is also fixed when the client is registered; se
 
 Assistants usually request every scope the server advertises. A client that may not have one of them
 connects normally and is granted the rest.
+
+### Members connect their own assistant
+
+An administrator gives a member the permission `mcp.connect` (Users → **Permissions** → **Connected AI apps**).
+Then the member needs nobody else: account menu → **Connected AI apps** → **Connect an AI app** shows the MCP
+server URL, their own clients and the form. The client ID and the secret go into the assistant as described below.
+
+- **Only for that member.** Nobody else can approve such a client, administrators included. The consent page then
+  asks to sign in as the person who created it (`403 mcp_client_owner_only`). A client that an administrator creates
+  is for everybody, as before. The administrator's list says whose client is private, and can revoke it.
+- **Claude and ChatGPT only**, with the built-in callbacks. If the assistant shows another callback, an
+  administrator has to register a custom client.
+- **Receipts** only if the member may add them (`budget.receipts.add`). A member's client can't change automations.
+- **At most 5 active clients** (`409 mcp_client_limit`) **and 10 new ones in 24 hours** (`429 mcp_client_rate`).
+  Revoked ones count for the second limit.
+- **Taking the permission away ends them.** The member's clients are revoked with every connection
+  (`permission_removed`), and giving it back does not revive them. While an account is disabled, its clients do not
+  work.
+
+An assistant still reads only what the member may read. In the legacy policy phase there are no such clients.
 
 A read scope added in a later version, such as `hestia.receipts.read` or `hestia.automations.read`, needs no new
 client. Connections that already exist don't get it. Reconnect the assistant: the consent page then names the new
@@ -430,6 +451,7 @@ Revoking a grant revokes all its tokens immediately. The next MCP call gets 401.
   behind it (`client_revocation`). Expired or unknown tokens are answered `200 {}` without effect.
 - **On account changes:** a password change or reset, or disabling the user, revokes all of that
   user's grants (`account_credentials`). A disabled user's tokens are also refused at once.
+- **When a member loses `mcp.connect`:** their own clients and the grants of these clients (`permission_removed`).
 - **On client revoke:** AI connectors → **Revoke** on a client ("disconnect everyone using it")
   revokes the client and all its grants, for every user (`client_revoked`). A revoked client cannot
   be re-enabled.
@@ -544,6 +566,8 @@ revocation forms, 4 KiB for consent and administration requests.
   save a receipt twice. It also deletes pending authorization requests for `hestia.receipts.write` and
   removes that scope from registered clients, grants and issued tokens, which keep their read scopes.
   To add receipts after upgrading, register the client again and reconnect the assistant.
+- **Below migration `0063`:** the downgrade first revokes every client that belongs to a member, with its grants and
+  tokens, because without the column everybody could use it. The members register new ones after the upgrade.
 - **Below the automation tools:** no migration is involved. An older build ignores the two scopes, and they work
   again after the upgrade. A consent page that was open during the rollback has to be started again from the
   assistant.

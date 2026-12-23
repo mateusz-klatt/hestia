@@ -1889,7 +1889,9 @@ class AlarmEventRow(Base):
 
 
 class McpOAuthClient(Base):
-    """A pre-registered remote MCP connector client. Only the SHA-256 of its secret is stored."""
+    """A pre-registered remote MCP connector client. Only the SHA-256 of its secret is stored.
+
+    ``owner`` is the member who registered it and the only person who can use it; NULL means everybody."""
 
     __tablename__ = "mcp_oauth_clients"
     __table_args__ = (
@@ -1907,6 +1909,9 @@ class McpOAuthClient(Base):
     created_by: Mapped[str]
     created_at: Mapped[float]
     revoked_at: Mapped[float | None]
+    # Migration 0063 adds ON DELETE CASCADE. SQLite's dialect omits inline FK actions when reflecting the schema, so
+    # the model omits the action too.
+    owner: Mapped[str | None] = mapped_column(ForeignKey("users.username"))
 
 
 class McpOAuthRequest(Base):

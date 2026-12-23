@@ -190,6 +190,27 @@ describe("renderUsersPanel", () => {
     ]);
   });
 
+  it("offers the permission to connect own AI assistants", async () => {
+    const data = grantsFor("bob");
+    data.catalog.push({ permission_id: "mcp.connect", domain: "mcp", storage_scope: "installation", delegation: null,
+      requires: [], device_eligible: false, label: "Connect", protected: false });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const api = makeApi(USERS, "admin", { fetchUserGrants: vi.fn().mockResolvedValue(data) });
+    await renderUsersPanel(container, api).refresh();
+    q<HTMLButtonElement>(rowFor(container, "bob"), ".user-grants").click();
+    await flush();
+    const editor = q<HTMLElement>(rowFor(container, "bob"), ".grant-editor");
+    expect(q(editor, ".grant-domain-mcp legend").textContent).toBe("Connected AI apps");
+    q<HTMLInputElement>(editor, '[data-permission="mcp.connect"]').click();
+    editor.dispatchEvent(new Event("submit"));
+    await flush();
+    expect(api.saveUserGrants).toHaveBeenCalledWith("bob", [
+      { permission_id: "ioc.control", target_owner: null },
+      { permission_id: "mcp.connect", target_owner: null },
+    ]);
+  });
+
   it("withdraws grants that imply an unchecked permission and keeps unrelated and standalone grants", async () => {
     const data = grantsFor("bob");
     data.direct.push({ permission_id: "budget.receipts.add", target_owner: "admin" });

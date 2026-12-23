@@ -47,6 +47,7 @@ function domainLabel(value: string): string {
   if (value === "receipts") return t("grants.domain.receipts");
   if (value === "alarm") return t("grants.domain.alarm");
   if (value === "budget") return t("budget.main.title");
+  if (value === "mcp") return t("mcp.connectedApps");
   return t("audit.actor.system");
 }
 
@@ -119,7 +120,7 @@ export async function renderGrantEditor(
     }
   };
 
-  for (const name of ["ioc", "calendar", "alarm", "budget", "receipts", "system"]) {
+  for (const name of ["ioc", "calendar", "alarm", "budget", "receipts", "mcp", "system"]) {
     const specs = data.catalog.filter((spec) => domain(spec) === name);
     if (specs.length === 0) continue;
     const group = document.createElement("fieldset");

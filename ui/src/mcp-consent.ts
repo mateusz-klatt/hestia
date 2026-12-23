@@ -77,13 +77,13 @@ export function mountMcpConsent(
   }
 
   function showError(result: Extract<McpResult<unknown>, { ok: false }>, retryLoad = false): void {
-    if (result.error === "mcp_sign_in_again") {
+    if (result.error === "mcp_sign_in_again" || result.error === "mcp_client_owner_only") {
       const signInAgain = document.createElement("button");
       signInAgain.type = "button";
       signInAgain.textContent = t("mcp.consent.signInAgainAction");
       signInAgain.addEventListener("click", () => { void signOutAndShowLogin([signInAgain]); });
       content.replaceChildren(signInAgain);
-      status.textContent = t("mcp.consent.signInAgain");
+      status.textContent = t(result.error === "mcp_sign_in_again" ? "mcp.consent.signInAgain" : "mcp.consent.ownerOnly");
     } else if (result.status === 401) {
       showLogin();
     } else if (result.error === "mcp_request_not_found") {

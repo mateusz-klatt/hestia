@@ -56,6 +56,7 @@ class CatalogValidationTests(unittest.TestCase):
                 "presence.report",
                 "alarm.view",
                 "alarm.control",
+                "mcp.connect",
             },
         )
         self.assertEqual(
