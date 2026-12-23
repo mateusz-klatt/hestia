@@ -38,6 +38,7 @@ import type { PayslipProbe } from "./payslips_api";
 import { ReceiptsView } from "./receipts";
 import type { ReceiptsApi } from "./receipts_api";
 import { createPendingReceiptStore } from "./receipts_model";
+import { ViewBoundary } from "./view_boundary";
 import "./budget.css";
 import "./navigation.css";
 
@@ -951,6 +952,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           payslipsAllowed={payslipsAllowed} inboxAllowed={ownerPanels}
           moreOpen={moreOpen} onOpenChange={setMoreOpen} onSelectView={selectNavView} />
       ) : null}
+      <ViewBoundary attempt={`${shownView}:${String(revision)}`}>
       {shownView === "monthly_budget" ? (
         <>
         <MoneyPanel api={api} locale={locale} revision={revision} onAccessLoss={barrier} />
@@ -1112,6 +1114,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           )}
         </>
       )}
+      </ViewBoundary>
     </section>
   );
 }
