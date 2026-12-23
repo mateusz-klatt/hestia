@@ -142,6 +142,8 @@ At the end of a month its result is settled with savings: a month below zero is 
 
 **The result.** `amount` is `summary.remaining` of that month, and `move` is what still has to be moved. Only the month that ended last asks for a transfer. An older month that nobody marked as settled shows its result with a null `move`, because Hestia doesn't know whether it was dealt with at the time. The result is null without a configured budget, and for a month without income in this currency, because then nothing says how much it could spend.
 
+**How much can go now.** `move.amount` can be more than the accounts can spare: some of the money may have gone to savings before anybody marked the month as settled, or the running month needs more than its own income. `move.free_now` is the part of `amount` that is free on the current accounts now. It is never more than `forecast.savings.spare` and never below 0. A client that shows the suggestion shows `free_now` with it. To savings, only this much can go now. From savings, the accounts can cover this much themselves. It is null if the balances aren't known, and in a response without a forecast: a past month and the household view.
+
 The result is `final` once `waiting_for` is empty:
 
 | `waiting_for` | Meaning |

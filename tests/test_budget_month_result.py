@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from decimal import Decimal
 import json
 import os
 from pathlib import Path
@@ -73,6 +74,10 @@ def came(amount, day, account="daily", **changes):
     return row(f"came-{account}-{day}-{amount}", amount, day, account, credit=True, **changes)
 
 
+def moving(direction, amount, free_now=None):
+    return {"direction": direction, "amount": amount, "free_now": free_now}
+
+
 def pair(debit, credit, status="accepted"):
     """The owner's decision about two payments, as the projection shows it."""
     if status == "accepted":
@@ -124,8 +129,8 @@ class MonthResultTests(ResultCase):
         return found
 
     def test_below_above_and_at_zero(self):
-        for spent, amount, move in (("8350.10", "-350.1", {"direction": "from_savings", "amount": "350.1"}),
-                                    ("7800", "200", {"direction": "to_savings", "amount": "200"}),
+        for spent, amount, move in (("8350.10", "-350.1", moving("from_savings", "350.1")),
+                                    ("7800", "200", moving("to_savings", "200")),
                                     ("8000.00", "0", None)):
             with self.subTest(spent=spent):
                 self.assertEqual(self.result(salary("8000", "2026-12-01"), spend(spent, "2026-12-10")), {
@@ -190,10 +195,10 @@ class MonthResultTests(ResultCase):
     def test_after_the_mark_only_the_difference_has_to_be_moved(self):
         for settled, spent, amount, move in (
             ("-350", "8350", "-350", None),
-            ("-350", "8370", "-370", {"direction": "from_savings", "amount": "20"}),
-            ("-350", "8340", "-340", {"direction": "to_savings", "amount": "10"}),
-            ("200", "7820", "180", {"direction": "from_savings", "amount": "20"}),
-            ("0", "7990", "10", {"direction": "to_savings", "amount": "10"}),
+            ("-350", "8370", "-370", moving("from_savings", "20")),
+            ("-350", "8340", "-340", moving("to_savings", "10")),
+            ("200", "7820", "180", moving("from_savings", "20")),
+            ("0", "7990", "10", moving("to_savings", "10")),
         ):
             with self.subTest(settled=settled, spent=spent):
                 mark = {"on": "2027-01-03", "amount": settled}
@@ -207,7 +212,18 @@ class MonthResultTests(ResultCase):
             with self.subTest(today=today, settled=settled):
                 result = self.evaluate(*rows, today=today, period="2026-12", settled=settled)["month_result"]
                 self.assertEqual((result["amount"], result["move"]), (
-                    "-350", None if amount is None else {"direction": "from_savings", "amount": amount}))
+                    "-350", None if amount is None else moving("from_savings", amount)))
+
+    def test_the_part_that_is_free_on_the_accounts(self):
+        result = month_result.MonthResult(
+            owner="owner", period=None, currency="PLN", evaluated_at=at("2027-01-03"), settings=SETTINGS, accounts=(),
+            identities={}, transfers=(), savings_known=True, settled=None)
+        for spent, direction in (("1800", "to_savings"), ("2200", "from_savings")):
+            for spare, free_now in (("200.01", "200"), ("200", "200"), ("199.99", "199.99"), ("0", "0"), ("-0.01", "0"),
+                                    (None, None)):
+                with self.subTest(direction=direction, spare=spare):
+                    found = result.evaluate(start_budget="2000", spent=spent, to_review=False, read_times={}, spare=spare)
+                    self.assertEqual(found["move"], moving(direction, "200", free_now))
 
     def test_a_surplus_moved_during_the_month_changes_nothing(self):
         rows = (salary("8000", "2026-12-01"), spend("7800", "2026-12-10"))
@@ -408,7 +424,7 @@ class StoredResultTests(StoredCase):
         december, january = self.read("2026-12"), self.read()
         self.assertEqual(december["month_result"], january["month_result"])
         self.assertEqual(december["month_result"], {
-            "period": "2026-12", "amount": "-350", "move": {"direction": "from_savings", "amount": "350"},
+            "period": "2026-12", "amount": "-350", "move": moving("from_savings", "350"),
             "status": "provisional", "waiting_for": ["late_purchases"], "final_on": "2027-01-08", "settled": None})
         self.assertEqual(december["summary"]["remaining"], "-350")
         self.assertEqual(december["savings_transfers"], {
@@ -418,6 +434,24 @@ class StoredResultTests(StoredCase):
         plain = self.store.monthly_budget("owner", period="2026-12")
         self.assertEqual(december, plain | {name: december[name] for name in ("month_result", "savings_transfers")})
         self.assertNotIn("month_result", plain)
+
+    def test_the_suggestion_does_not_ask_for_money_that_the_accounts_need(self):
+        self.pay("salary", "6511", "2026-12-20", kind="income")
+        found = {}
+        for left_now in ("30000", "9000", "10"):
+            self.account("a", balances_json=json.dumps([balance("ITAV", left_now)]))
+            january, december = self.read(include_forecast=True), self.read("2026-12", include_forecast=True)
+            spare = january["forecast"]["savings"]["spare"]
+            self.assertEqual(december["month_result"]["move"], moving("to_savings", "6161"))
+            self.assertEqual(self.read()["month_result"]["move"], moving("to_savings", "6161"))
+            move = january["month_result"]["move"]
+            self.assertEqual((move["direction"], move["amount"]), ("to_savings", "6161"))
+            found[left_now] = (move["free_now"], spare)
+        self.assertEqual(found["30000"][0], "6161")
+        self.assertEqual(found["9000"][0], found["9000"][1])
+        self.assertTrue(0 < Decimal(found["9000"][0]) < 6161)
+        self.assertEqual(found["10"][0], "0")
+        self.assertLess(Decimal(found["10"][1]), 0)
 
     def test_a_closed_account_does_not_have_to_be_read(self):
         self.now = at("2027-01-09")
@@ -474,7 +508,7 @@ class SettledTests(StoredCase):
         self.pay("food", "20", "2026-12-30")
         result = self.read()["month_result"]
         self.assertEqual((result["amount"], result["move"], result["settled"]),
-                         ("-370", {"direction": "from_savings", "amount": "20"}, first))
+                         ("-370", moving("from_savings", "20"), first))
         second = {"on": "2027-01-04", "amount": "-370"}
         self.assertEqual(self.settle("-370")["settled"], second)
         result = self.read()["month_result"]

@@ -139,9 +139,12 @@ class MonthResult:
 
     # The result of the ended month
 
-    def evaluate(self, *, start_budget: str, spent: str, to_review: bool,
-                 read_times: Mapping[str, float | None]) -> dict | None:
-        """The result of the ended month, or ``None`` if it had no income: then nothing says what it could spend."""
+    def evaluate(self, *, start_budget: str, spent: str, to_review: bool, read_times: Mapping[str, float | None],
+                 spare: str | None = None) -> dict | None:
+        """The result of the ended month, or ``None`` if it had no income: then nothing says what it could spend.
+
+        ``spare`` is what the current accounts can spare in the month that is running, if the forecast knows it.
+        """
         if core.compare_money(start_budget, _ZERO) <= 0:
             return None
         amount = month._sub_money(start_budget, spent)
@@ -156,7 +159,7 @@ class MonthResult:
         return {
             "period": self.period,
             "amount": amount,
-            "move": self._move(amount),
+            "move": self._move(amount, spare),
             "status": "provisional" if waiting_for else "final",
             "waiting_for": waiting_for,
             "final_on": final_on,
@@ -168,7 +171,7 @@ class MonthResult:
         return (self._kinds[account_id] in (_CURRENT, _CARD, _UNCONFIRMED)
                 and (read_at is None or month.warsaw_date(read_at)[0] < final_on))
 
-    def _move(self, amount: str) -> dict | None:
+    def _move(self, amount: str, spare: str | None) -> dict | None:
         """What still has to be moved so that nothing of the ended month is left or missing.
 
         An older month that nobody marked asks for nothing: Hestia doesn't know whether it was settled at the time.
@@ -180,9 +183,20 @@ class MonthResult:
         sign = core.compare_money(amount, _ZERO)
         if sign == 0:
             return None
-        if sign > 0:
-            return {"direction": "to_savings", "amount": amount}
-        return {"direction": "from_savings", "amount": core.negate_money(amount)}
+        direction, amount = ("to_savings", amount) if sign > 0 else ("from_savings", core.negate_money(amount))
+        return {"direction": direction, "amount": amount, "free_now": self._free_part(amount, spare)}
+
+    @staticmethod
+    def _free_part(amount: str, spare: str | None) -> str | None:
+        """How much of ``amount`` is free on the current accounts, or ``None`` if nobody knows.
+
+        The money of the ended month may have gone to savings already, or the running month needs it.
+        """
+        if spare is None:
+            return None
+        if core.compare_money(spare, _ZERO) <= 0:
+            return _ZERO
+        return spare if core.compare_money(spare, amount) < 0 else amount
 
     # Transfers to and from savings
 
