@@ -402,7 +402,8 @@ _ROUTE_MIN_ROLE = {
     ("POST", "/api/users/role"): _ADMIN,
     ("POST", "/api/users/disabled"): _ADMIN,
     ("POST", "/api/users/reset-password"): _ADMIN,
-    # remote MCP connector: consent and own grants for any signed-in user, client registry for user admins
+    # remote MCP connector: consent and own grants for any signed-in user; clients for user admins, and in the catalog
+    # phases one's own also with mcp.connect
     ("GET", mcp_admin_api.PATH_CONSENT): _VIEWER,
     ("POST", mcp_admin_api.PATH_CONSENT_APPROVE): _VIEWER,
     ("POST", mcp_admin_api.PATH_CONSENT_DENY): _VIEWER,
@@ -455,7 +456,7 @@ _AUTHENTICATED_ROUTES = frozenset({
 })
 _USER_ADMIN_ROUTES = frozenset({
     (method, path) for (method, path) in _ROUTE_MIN_ROLE
-    if path == _PATH_USERS or path.startswith(_PATH_USERS + "/") or path.startswith(mcp_admin_api.PATH_CLIENTS)
+    if path == _PATH_USERS or path.startswith(_PATH_USERS + "/")
 })
 _OWNER_ONLY_ROUTES = frozenset({
     (method, path) for (method, path) in _ROUTE_MIN_ROLE
@@ -482,6 +483,17 @@ _OWNER_ONLY_ROUTES = frozenset({
 
 _ALARM_MANAGER_CONTROL = "alarm.control + system.manage_users"
 _EVENT_STREAM = "ioc.view or alarm.view"
+_MCP_CLIENTS = "system.manage_users or " + mcp_oauth.PERMISSION_CONNECT
+_ANY_OF = {
+    _EVENT_STREAM: ("ioc.view", alarm.PERMISSION_VIEW),
+    _MCP_CLIENTS: ("system.manage_users", mcp_oauth.PERMISSION_CONNECT),
+}
+_FIXED_REQUIREMENTS = {
+    ("GET", "/api/audit"): "system.audit.view",
+    ("GET", "/api/events"): _EVENT_STREAM,
+    **dict.fromkeys(_USER_ADMIN_ROUTES, "system.manage_users"),
+    **{route: _MCP_CLIENTS for route in _ROUTE_MIN_ROLE if route[1].startswith(mcp_admin_api.PATH_CLIENTS)},
+}
 
 
 def _operation_requirement(method: str, path: str, floor: str) -> str:
@@ -509,12 +521,8 @@ def _operation_requirement(method: str, path: str, floor: str) -> str:
         return "budget.view"
     if path.startswith("/api/budget/analytics/"):
         return "budget.view" if method == "GET" or path.endswith("/transactions-by-keys") else "budget.edit"
-    if route == ("GET", "/api/audit"):
-        return "system.audit.view"
-    if route == ("GET", "/api/events"):
-        return _EVENT_STREAM
-    if route in _USER_ADMIN_ROUTES:
-        return "system.manage_users"
+    if route in _FIXED_REQUIREMENTS:
+        return _FIXED_REQUIREMENTS[route]
     if path == "/api/calendars":
         return "calendar.view"
     if path == "/api/calendars/instances":
@@ -750,8 +758,8 @@ def _catalog_allows(session, actor: str, requirement: str) -> bool:
         return target is not None and authz.authorize(session, actor, requirement, owner=target)
     if requirement == _ALARM_MANAGER_CONTROL:
         return alarm.manager_permitted(session, actor, alarm.PERMISSION_CONTROL)
-    if requirement == _EVENT_STREAM:
-        return authz.authorize(session, actor, "ioc.view") or alarm.permitted(session, actor, alarm.PERMISSION_VIEW)
+    if requirement in _ANY_OF:
+        return any(_catalog_allows(session, actor, permission) for permission in _ANY_OF[requirement])
     if requirement in (alarm.PERMISSION_VIEW, alarm.PERMISSION_CONTROL, alarm.PERMISSION_REPORT):
         return alarm.permitted(session, actor, requirement)
     return authz.authorize(session, actor, requirement)

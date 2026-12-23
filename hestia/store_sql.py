@@ -1286,7 +1286,9 @@ def _validate_custom_roster(session: Session) -> None:
 
 
 def replace_user_grants(username: str, grants, *, actor: str, path=None) -> dict:
-    """Atomically replace direct grants, preserving unchanged row and household grant IDs."""
+    """Atomically replace direct grants, preserving unchanged row and household grant IDs.
+
+    What the user could do only with a lost permission ends here too: device tokens, and their own MCP clients."""
     engine = _immediate_engine(path)
     try:
         with Session(engine) as session, session.begin():
@@ -1310,6 +1312,7 @@ def replace_user_grants(username: str, grants, *, actor: str, path=None) -> dict
             if not grants_changed and not metadata_changed:
                 return {"ok": True, "phase": phase}
 
+            from . import mcp_oauth
             from .alarm import changing_quorum
 
             with changing_quorum(session):
@@ -1332,6 +1335,7 @@ def replace_user_grants(username: str, grants, *, actor: str, path=None) -> dict
                 _apply_household_metadata(session, username, metadata, current, selected)
                 if grants_changed:
                     _revoke_changed_grant_devices(session, username)
+                    mcp_oauth.revoke_lost_clients(session, username)
                 session.flush()
             return {"ok": True, "phase": phase}
     finally:
