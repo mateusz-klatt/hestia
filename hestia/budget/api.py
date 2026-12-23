@@ -19,7 +19,7 @@ from pydantic import ValidationError
 from .. import alarm as alarm_mod, auth, authz, store_sql
 from ..api_contract import (ACCOUNT_HOLDER_VERSION, BudgetAccountHolderRequest, BudgetBackgroundSelectionRequest,
                             BudgetConnectionStateRequest, BudgetCreditLimitRequest, BudgetKindRequest,
-                            BudgetRefreshRequest, BudgetSelectionRequest)
+                            BudgetRefreshRequest, BudgetSelectionRequest, RECEIPT_LINK_CHECK_VERSION)
 from ..db import init_db
 from . import device_token, jobs
 from .delegated_audit import record_delegated_read
@@ -202,7 +202,8 @@ def _store(secret):
     return BudgetHTTPStore(sessions, cursor_secret=secret)
 
 
-def _read(principal, operation, query, secret, service, consent=False, *, actor=None, device_id=None):
+def _read(principal, operation, query, secret, service, consent=False, *, actor=None, device_id=None,
+          receipt_link_check=False):
     store = _store(secret)
     actor = principal if actor is None else actor
     owner = store.bind_viewer(actor, device_id=device_id, owner=principal)
@@ -224,7 +225,10 @@ def _read(principal, operation, query, secret, service, consent=False, *, actor=
             "background_polling": service is not None and service.accepting and service.poller}
         if delegated:
             capabilities.update(dict.fromkeys(_DELEGATE_MASKED_CAPABILITIES, False))
-        return {"connections": result, "capabilities": capabilities}
+        result = {"connections": result, "capabilities": capabilities}
+        if receipt_link_check and not delegated:
+            result["receipt_link_check_failing"] = store.receipt_link_check_failing(owner)
+        return result
     return {operation: result} if operation in ("accounts", "status", "limits", "jobs") else result
 
 
@@ -330,9 +334,11 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                 query = _query(request, operation)
                 service = request.app[JOBS_KEY].service
                 actor, device_id = request_actor(request, owner)
+                receipt_link_check = (operation == "connections"
+                                      and analytics_api._requested_version(request) >= RECEIPT_LINK_CHECK_VERSION)
                 result = await asyncio.to_thread(
                     _read, owner, operation, query, secret, service, consent_api.enabled(request.app),
-                    actor=actor, device_id=device_id,
+                    actor=actor, device_id=device_id, receipt_link_check=receipt_link_check,
                 )
                 if not include_account_holder:
                     result["accounts"] = [_without_account_holder(account) for account in result["accounts"]]
