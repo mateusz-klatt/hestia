@@ -805,8 +805,11 @@ class RecordingTests(unittest.TestCase):
                         return self
                     async def __aexit__(self, *_exc):
                         return None
-                    async def serve_forever(self):
+                    async def start_serving(self):
                         raise asyncio.CancelledError
+                    def close(self):
+                        """Nothing is open."""
+                    abort_clients = close
                 return _Srv(), _Srv()
 
             async def fake_start_web(*_args):

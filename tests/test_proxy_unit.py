@@ -18,7 +18,7 @@ from unittest import mock
 
 from sqlalchemy.exc import OperationalError
 
-from hestia import commands, proxy, sensor433, server, store_sql
+from hestia import commands, proxy, sensor433, server, store_sql, web
 from hestia.automations import AutomationEngine, AutomationStore, Rule
 from hestia.protocol import Frame, build_frame, tlv
 
@@ -3696,6 +3696,44 @@ class TermHandlerTests(unittest.TestCase):
         loop.add_signal_handler.side_effect = NotImplementedError   # Windows / non-main thread
         self.assertFalse(proxy._install_term_handler(loop, task))
         task.cancel.assert_not_called()
+
+
+class StopWithOpenConnectionsTests(unittest.IsolatedAsyncioTestCase):
+    """The gateway never hangs up by itself, so the server ends its connections to be able to stop (#659)."""
+
+    async def test_the_server_stops_while_a_gateway_and_a_control_client_are_connected(self):
+        rt = proxy.ProxyRuntime()
+        config = proxy.ProxyConfig(listen_host="127.0.0.1", listen_port=0, control_host="127.0.0.1", control_port=0)
+        real_start, servers = proxy._start, []
+
+        async def start(*args):
+            servers.extend(await real_start(*args))
+            return tuple(servers)
+
+        with (mock.patch.object(proxy, "_start", side_effect=start),
+              mock.patch.object(web, "start_web", return_value="handle"),
+              mock.patch.object(web, "stop_web") as stop_web):
+            running = asyncio.create_task(proxy._serve(rt, config, server._standalone_session))
+            async with asyncio.timeout(10):
+                while not (len(servers) == 2 and all(srv.is_serving() for srv in servers)):
+                    await asyncio.sleep(0.01)
+                clients = [await asyncio.open_connection(*srv.sockets[0].getsockname()) for srv in servers]
+                while not rt.sessions:
+                    await asyncio.sleep(0.01)
+            running.cancel()
+            done, _waiting = await asyncio.wait({running}, timeout=10)
+            try:
+                self.assertEqual(done, {running}, "the server still waits for its open connections")
+                self.assertTrue(running.cancelled())
+                stop_web.assert_awaited_once_with("handle")
+                self.assertEqual([await reader.read() for reader, _writer in clients], [b"", b""])
+            finally:
+                for _reader, writer in clients:
+                    writer.close()
+                await asyncio.gather(running, return_exceptions=True)
+        async with asyncio.timeout(10):
+            while rt.sessions:                              # the session ends by itself once its connection is gone
+                await asyncio.sleep(0.01)
 
 
 if __name__ == "__main__":

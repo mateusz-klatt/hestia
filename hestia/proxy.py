@@ -1325,8 +1325,8 @@ def _install_term_handler(loop, task) -> bool:
     ``docker stop`` and ``systemctl stop`` send SIGTERM, whose default disposition
     terminates the process immediately — skipping the shutdown save (only the
     ~30 s autosave caps the loss, so a just-graduated mode or fresh rule edit can be
-    lost). Cancelling the main task delivers one ``CancelledError`` at the
-    ``serve_forever`` await, exactly the shape the SIGINT path already relies on.
+    lost). Cancelling the main task delivers one ``CancelledError`` where ``_serve``
+    waits, exactly the shape the SIGINT path already relies on.
     Best-effort and idempotent for a single TERM: returns ``False`` where a signal
     handler can't be installed (non-main thread, or a platform such as Windows
     without ``add_signal_handler``)."""
@@ -2242,7 +2242,15 @@ async def _serve(rt, config, session_factory=_proxy_session) -> None:
         device_srv, control_srv = await _start(rt, config, session_factory)
         async with device_srv, control_srv:
             web_handle = await start_web(rt, config.web_host, config.web_port)
-            await asyncio.gather(device_srv.serve_forever(), control_srv.serve_forever())
+            try:
+                await asyncio.gather(device_srv.start_serving(), control_srv.start_serving())
+                await asyncio.Event().wait()             # until the stop signal cancels this task
+            finally:
+                # Not serve_forever(): once cancelled, it waits for every open connection, and the gateway never
+                # hangs up by itself. Docker would kill the process before the last save (#659).
+                for srv in (device_srv, control_srv):
+                    srv.close()
+                    srv.abort_clients()
     finally:
         try:
             if web_handle is not None:
