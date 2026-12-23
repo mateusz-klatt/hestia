@@ -89,6 +89,9 @@ export type AnalyticsMonthlyBudgetSummary = Schemas["BudgetAnalyticsMonthlyBudge
 export type AnalyticsMonthlyBudgetExpectedIncome = Schemas["BudgetAnalyticsMonthlyBudgetExpectedIncome"];
 export type AnalyticsMonthlyBudgetExpectedIncomeItem = Schemas["BudgetAnalyticsMonthlyBudgetExpectedIncomeItem"];
 export type AnalyticsMonthlyBudgetPace = Schemas["BudgetAnalyticsMonthlyBudgetPace"];
+export type AnalyticsMonthForecast = Schemas["BudgetAnalyticsMonthForecast"];
+export type AnalyticsMonthForecastPayment = Schemas["BudgetAnalyticsMonthForecastPayment"];
+export type AnalyticsMonthForecastSavings = Schemas["BudgetAnalyticsMonthForecastSavings"];
 export type AnalyticsMonthlyBudgetRatio = Schemas["BudgetAnalyticsMonthlyBudgetRatio"];
 export type AnalyticsMonthlyBudgetCategorySpend = Schemas["BudgetAnalyticsMonthlyBudgetCategorySpend"];
 export type AnalyticsMonthlyBudgetCategoryLimit = Schemas["BudgetAnalyticsMonthlyBudgetCategoryLimit"];
@@ -733,6 +736,15 @@ export function isMonth(value: string): boolean {
 /** A decimal string equal to zero; a textual check, never a numeric conversion. */
 export function isZero(amount: string): boolean {
   return ZERO.test(amount);
+}
+
+/** A YYYY-MM-DD date as a short day and month, such as "5 Dec". Other text is returned unchanged. */
+export function formatShortDate(isoDate: string, locale: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (match === null) return isoDate;
+  const parsed = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  if (Number.isNaN(parsed.getTime())) return isoDate;
+  return new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", timeZone: "UTC" }).format(parsed);
 }
 
 /** The owner's current calendar month. */
