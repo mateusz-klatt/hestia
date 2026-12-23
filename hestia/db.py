@@ -743,6 +743,28 @@ class BudgetOwnerInboxState(Base):
     updated_at: Mapped[float]
 
 
+class BudgetMonthSettlement(Base):
+    """The mark that the result of one ended month is settled with savings, with the result at that time (#560)."""
+
+    __tablename__ = "budget_month_settlements"
+    __table_args__ = (
+        CheckConstraint(
+            "length(period) = 7 AND period GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]' "
+            "AND substr(period, 6, 2) BETWEEN '01' AND '12'",
+            name="ck_budget_month_settlements_period",
+        ),
+        CheckConstraint("length(currency) = 3 AND currency NOT GLOB '*[^A-Z]*'",
+                        name="ck_budget_month_settlements_currency"),
+        CheckConstraint("length(amount) BETWEEN 1 AND 192", name="ck_budget_month_settlements_amount"),
+        CheckConstraint("settled_at >= 0", name="ck_budget_month_settlements_settled_at"),
+    )
+    owner: Mapped[str] = mapped_column(ForeignKey("users.username"), primary_key=True)
+    period: Mapped[str] = mapped_column(primary_key=True)
+    currency: Mapped[str] = mapped_column(primary_key=True)
+    amount: Mapped[str]
+    settled_at: Mapped[float]
+
+
 class BudgetOwnerInboxRead(Base):
     """Durable per-owner read markers for live inbox alerts; never pruned automatically in v1."""
 

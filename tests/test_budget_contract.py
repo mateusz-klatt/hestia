@@ -299,7 +299,7 @@ class BudgetOpenApiTests(unittest.TestCase):
                             "translation-import", "annotation", "rule-preview",
                             "rule-save", "rule-batch-preview", "rule-batch-save",
                             "transfer-decision", "spending-limit-save", "mortgage-save", "mortgage-payment-set",
-                            "inbox-mark", "quarantine-dismiss", "quarantine-dismiss-batch"}
+                            "month-settled", "inbox-mark", "quarantine-dismiss", "quarantine-dismiss-batch"}
         self.assertEqual(set(analytics), {"/api/budget/analytics/" + name for name in analytics_reads | analytics_writes})
         for path, methods in analytics.items():
             method = "get" if path.removeprefix("/api/budget/analytics/") in analytics_reads else "post"
@@ -647,7 +647,7 @@ class BudgetOpenApiTests(unittest.TestCase):
 
     def test_monthly_budget_schemas_pin_wire_fields_and_bounds(self):
         schemas = contract.build_openapi()["components"]["schemas"]
-        optional_keys = {"": {"card_debt", "forecast"},
+        optional_keys = {"": {"card_debt", "forecast", "month_result", "savings_transfers"},
                          "Configuration": {"income_window"},
                          "Coverage": {"pending_row_keys", "pending_row_keys_truncated"},
                          "CategorySpend": {"one_off", "one_off_key", "display_name", "display_label", "color_hue"},
@@ -657,7 +657,7 @@ class BudgetOpenApiTests(unittest.TestCase):
             "": {"period", "start", "end", "cutoff", "current_month", "evaluated_at", "evaluation_date",
                  "evaluation_timezone", "currency", "available_currencies", "configuration", "coverage",
                  "summary", "expected_income", "pace", "category_spend", "pass_through", "card_exposure", "card_debt",
-                 "forecast"},
+                 "forecast", "month_result", "savings_transfers"},
             "Configuration": {"status", "source", "income_window"},
             "IncomeWindow": {"start", "end", "start_day"},
             "Coverage": {"ledger_as_of", "stale_selected_accounts", "purchase_date_fallback_count",
@@ -703,6 +703,24 @@ class BudgetOpenApiTests(unittest.TestCase):
                 schema = schemas["BudgetAnalyticsMonthForecast" + suffix]
                 self.assertEqual((set(schema["properties"]), set(schema["required"])), (keys, keys))
                 self.assertNotIn("additionalProperties", schema)
+        # The result of an ended month and the savings transfers (#560).
+        for name, keys in {
+            "MonthResult": {"period", "amount", "move", "status", "waiting_for", "final_on", "settled"},
+            "MonthResultMove": {"direction", "amount"},
+            "MonthSettled": {"on", "amount"},
+            "SavingsTransfers": {"status", "to_savings", "from_savings", "net", "unknown"},
+            "SavingsUnknown": {"outgoing", "incoming"},
+            "MonthSettlement": {"period", "currency", "settled", "changed"},
+            "MonthSettledResult": {"ok", "settlement"},
+            "MonthSettledRequest": {"period", "currency", "amount"},
+        }.items():
+            with self.subTest(month_result=name):
+                schema = schemas["BudgetAnalytics" + name]
+                self.assertEqual((set(schema["properties"]), set(schema["required"])), (keys, keys))
+        result = schemas["BudgetAnalyticsMonthResult"]["properties"]
+        self.assertEqual(result["waiting_for"]["items"]["enum"],
+                         ["late_purchases", "unread_accounts", "transfers_to_review"])
+        self.assertEqual(result["status"]["enum"], ["provisional", "final"])
         window = schemas["BudgetAnalyticsMonthlyBudgetIncomeWindow"]["properties"]
         self.assertEqual(window["start_day"]["type"], "integer")
         self.assertEqual((window["start_day"]["minimum"], window["start_day"]["maximum"]), (1, 28))
@@ -843,6 +861,7 @@ class BudgetOpenApiTests(unittest.TestCase):
                               "BudgetAnalyticsRuleBatchSaveRequest", "BudgetAnalyticsTransferDecisionRequest",
                               "BudgetAnalyticsLegRequest", "BudgetAnalyticsSpendingLimitSaveRequest",
                               "BudgetAnalyticsMortgageSaveRequest", "BudgetAnalyticsMortgagePaymentSetRequest",
+                              "BudgetAnalyticsMonthSettledRequest",
                               "BudgetAnalyticsInboxKeyRequest", "BudgetAnalyticsInboxMarkRequest",
                               "BudgetAnalyticsTransactionsByKeysRequest",
                               "BudgetAnalyticsQuarantineBatchRequest",

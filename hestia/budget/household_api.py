@@ -29,9 +29,10 @@ import os
 
 from aiohttp import web
 
-from .. import authz, store_sql
+from .. import api_contract, authz, store_sql
 from ..db import init_db
 from . import api
+from .analytics_api import _requested_version
 from .analytics_core import AnalyticsError
 from .config import BudgetConfigError
 from .household import HouseholdAuthError, valid_grant_id
@@ -115,8 +116,8 @@ def _reader(secret):
     return HouseholdReader(sessions, cursor_secret=secret)
 
 
-def _read(member, operation, query, header, secret):
-    return _reader(secret).read(member, operation, query, header)
+def _read(member, operation, query, header, secret, *, include_month_result=False):
+    return _reader(secret).read(member, operation, query, header, include_month_result=include_month_result)
 
 
 def _commit(member, owner, grant_id, header, view, secret):
@@ -139,7 +140,10 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
             member, header = _scope(request, auth_enabled, require_header=require_header)
             secret = api._secret(session_secret)
             query = _query(request, operation)
-            body, owner, grant_id = await asyncio.to_thread(_read, member, operation, query, header, secret)
+            include_month_result = (operation == "monthly-budget"
+                                    and _requested_version(request) >= api_contract.MONTH_RESULT_VERSION)
+            body, owner, grant_id = await asyncio.to_thread(
+                _read, member, operation, query, header, secret, include_month_result=include_month_result)
             before_grant_recheck()
             if len(body) > MAX_RESPONSE_BYTES:
                 body = None

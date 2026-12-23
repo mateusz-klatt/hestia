@@ -69,6 +69,7 @@ WRITES = {
     "spending-limit-save": (api_contract.BudgetAnalyticsSpendingLimitSaveRequest, "save_spending_limit", "limit"),
     "mortgage-save": (api_contract.BudgetAnalyticsMortgageSaveRequest, "save_mortgage_schedule", "schedule"),
     "mortgage-payment-set": (api_contract.BudgetAnalyticsMortgagePaymentSetRequest, "set_mortgage_payment", "payment"),
+    "month-settled": (api_contract.BudgetAnalyticsMonthSettledRequest, "settle_month", "settlement"),
     "inbox-mark": (api_contract.BudgetAnalyticsInboxMarkRequest, "mark_inbox", "inbox"),
     _QUARANTINE_DISMISS_OP: (api_contract.BudgetAnalyticsQuarantineImportKey, "dismiss_import_quarantine", "dismissal"),
     _QUARANTINE_DISMISS_BATCH_OP: (
@@ -434,6 +435,8 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                         query["include_expected_rent_pass_through"] = True
                     if version >= api_contract.MONTH_FORECAST_VERSION:
                         query["include_forecast"] = True
+                    if version >= api_contract.MONTH_RESULT_VERSION:
+                        query["include_month_result"] = True
                 elif operation in ("mortgages", "forecast"):
                     query = {**query, "include_match_references": version >= _MORTGAGE_REFERENCES_VERSION}
                     if operation == "mortgages":

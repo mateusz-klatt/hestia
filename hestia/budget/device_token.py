@@ -101,7 +101,7 @@ NATIVE_WRITE_ALLOWED = frozenset({("POST", "/api/budget/analytics/" + operation)
     "category-create", "category-update", "category-translation-set", "category-translation-delete",
     "label-translation-set", "label-translation-delete", "translation-import", "category-colors-spread",
     "annotation", "rule-preview", "rule-save", "rule-batch-preview", "rule-batch-save", "transfer-decision",
-    "spending-limit-save", "mortgage-save", "mortgage-payment-set", "quarantine-dismiss",
+    "spending-limit-save", "mortgage-save", "mortgage-payment-set", "month-settled", "quarantine-dismiss",
     "quarantine-dismiss-batch",
 )})
 
