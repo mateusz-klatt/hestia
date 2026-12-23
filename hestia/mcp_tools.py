@@ -190,8 +190,8 @@ TOOLS = {tool.name: tool for tool in (
                  "The month budget: planned versus actual spending and what remains. For the current month, forecast "
                  "says how the month will end and how much can go to savings (savings.spare). month_result is what an "
                  "ended month left over or was missing: the past month you ask for, otherwise the month before. Its "
-                 "move is the suggested transfer. It is already part of savings.spare, so don't add the two, and only "
-                 "free_now of it is free on the accounts now. savings_transfers is what went to and from savings. "
+                 "move is the suggested transfer, and amount_now is the part that has to be moved now. savings.spare "
+                 "already counts that money, so don't add the two. savings_transfers is what went to and from savings. "
                  "Hestia never moves money.",
                  "monthly-budget", {"period": _MONTH, "currency": _CURRENCY}),
     _budget_tool("budget_transactions", "Budget transactions",
