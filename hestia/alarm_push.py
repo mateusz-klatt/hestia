@@ -204,6 +204,7 @@ class _NoticeTry:
     since: float | None = None  # the first attempt
     reached: set[str] = field(default_factory=set)
     tried: float | None = None  # the last attempt of this process, on the monotonic clock
+    day_ends: float = 0.0  # the first day lasts at least until then on the monotonic clock: the other one can jump
     storing: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def due(self, now: float) -> bool:
@@ -683,13 +684,17 @@ class PushAlarmNotifier:
         if state is None or state.notice != notice:
             state = await self._load_notice_progress(engine, key, notice)
             self._notice_tries[key] = state
-        now = self._clock()
-        if not state.due(now):
+        now, moment = self._clock(), _monotonic()
+        due = state.due(now)
+        if not due and moment >= state.day_ends:
             return
         retry = state.since is not None
         if not retry:
             state.since = now
-        state.tried = _monotonic()
+        if state.tried is None:
+            state.day_ends = moment + _NOTICE_RETRY_S - max(now - state.since, 0)
+        if due:  # after a jump of the clock, the rest of the first day comes on top and moves no daily try
+            state.tried = moment
         delivered = False
         try:
             delivered = await self._deliver(
