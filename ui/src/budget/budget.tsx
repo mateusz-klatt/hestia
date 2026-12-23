@@ -955,7 +955,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       <ViewBoundary attempt={`${shownView}:${focusMonth ?? ""}:${String(revision)}`}>
       {shownView === "monthly_budget" ? (
         <MonthBudgetView key={focusMonth ?? "current"} initialMonth={focusMonth} api={api} accounts={accounts} locale={locale} revision={revision}
-          onAccessLoss={barrier} onOpenMonth={(month, serverCurrentMonth, options) => {
+          readOnly={!canEdit} onAccessLoss={barrier} onOpenMonth={(month, serverCurrentMonth, options) => {
             openAuthorizedView("month", () => {
               setFocusMonth(month);
               setFocusToday(() => serverMonthToToday(serverCurrentMonth));

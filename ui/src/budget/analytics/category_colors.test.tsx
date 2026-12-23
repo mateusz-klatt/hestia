@@ -803,6 +803,7 @@ describe("CategorySwatch and CategoryBadge render", () => {
           api={{
             monthlyBudgetCharts: vi.fn(() => Promise.resolve({ ok: true as const, data: charts })),
             categories: vi.fn(() => Promise.resolve({ ok: true as const, data: { categories } })),
+            settleMonth: vi.fn(),
           }}
           accounts={[account({ id: "acc-1" })]}
           locale="pl-PL"
