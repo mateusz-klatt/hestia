@@ -140,7 +140,7 @@ At the end of a month its result is settled with savings: a month below zero is 
 
 **Which month.** A past month shows its own result. The current month shows the result of the month before, so the first screen in January already tells how December ended. `savings_transfers` covers the month of the response, the current one up to today.
 
-**The result.** `amount` is `summary.remaining` of that month, and `move` is what still has to be moved. The result is null without a configured budget, and for a month without income in this currency, because then nothing says how much it could spend.
+**The result.** `amount` is `summary.remaining` of that month, and `move` is what still has to be moved. Only the month that ended last asks for a transfer. An older month that nobody marked as settled shows its result with a null `move`, because Hestia doesn't know whether it was dealt with at the time. The result is null without a configured budget, and for a month without income in this currency, because then nothing says how much it could spend.
 
 The result is `final` once `waiting_for` is empty:
 

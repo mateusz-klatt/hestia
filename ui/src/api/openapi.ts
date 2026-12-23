@@ -5421,7 +5421,7 @@ export interface components {
              * @description The first day on which no late purchases are expected any more.
              */
             final_on: string;
-            /** @description amount without what was already settled. Null if nothing is left to move. It is already part of forecast.savings.spare, so don't add the two. */
+            /** @description amount without what was already settled. Null if nothing is left to move, and for an older month that nobody marked as settled: it may have been dealt with at the time. It is already part of forecast.savings.spare, so don't add the two. */
             move: components["schemas"]["BudgetAnalyticsMonthResultMove"] | null;
             /**
              * Period
