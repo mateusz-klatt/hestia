@@ -119,9 +119,15 @@ class MortgageReferencesAPITests(unittest.IsolatedAsyncioTestCase):
                 for token in (_LOAN, _POLICY, _FOREIGN):
                     self.assertNotIn(token, json.dumps(body))
                 self.assertNotIn("utilities", json.dumps(body))
+        with self.sessions.begin() as session:
+            for row in session.scalars(select(db.BudgetTransaction).where(
+                    db.BudgetTransaction.payload_json.contains(_LOAN))):
+                payload = json.loads(row.payload_json)
+                payload["booking_date"] = payload["booking_date"].replace("2026-", "2025-")
+                row.payload_json = json.dumps(payload)
         with mock.patch.object(analytics_views, "MAX_RECURRING_HINTS", 1):
             capped = await self._success(await self.get(_CANDIDATES, headers=self._headers()))
-        self.assertEqual(len(capped["candidates"]), 1)
+        self.assertEqual([item["last4"] for item in capped["candidates"]], [_POLICY[-4:]])
 
     async def test_versioned_writes_preserve_links_and_clear_only_when_requested(self):
         references = [_reference(_LOAN), _reference(_POLICY)]

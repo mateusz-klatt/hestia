@@ -1222,7 +1222,21 @@ class RecurringProjectionTests(ProjectionCase):
 
         with mock.patch.object(views, "MAX_RECURRING_HINTS", 1):
             capped = self.store.recurring("owner")
-        self.assertEqual((capped["total_hints"], capped["truncated"], len(capped["hints"])), (2, True, 1))
+        self.assertEqual((capped["total_hints"], capped["truncated"], capped["hints"]), (2, True, [eur_hint]))
+
+    def test_a_long_history_leaves_out_the_series_that_ended_first(self):
+        for label, months in (("Alpha ended", (1, 2, 3)), ("Beta runs", (8, 9, 10)), ("Gamma ended", (4, 5, 6)),
+                              ("Omega runs", (8, 9, 10))):
+            for month in months:
+                self.add_transaction("a", f"{label}-{month}", amount="15", booking_date=f"2026-{month:02d}-15",
+                                     remittance_information=[label])
+        for cap, expected in ((4, ["Alpha ended", "Beta runs", "Gamma ended", "Omega runs"]),
+                              (3, ["Beta runs", "Gamma ended", "Omega runs"]), (2, ["Beta runs", "Omega runs"]),
+                              (1, ["Beta runs"])):
+            with self.subTest(cap=cap), mock.patch.object(views, "MAX_RECURRING_HINTS", cap):
+                listed = self.store.recurring("owner")
+                self.assertEqual([hint["label"] for hint in listed["hints"]], expected)
+                self.assertEqual((listed["total_hints"], listed["truncated"]), (4, cap < 4))
 
     def test_corrupt_long_creditor_name_fails_closed_in_recurring(self):
         self.add_transaction("a", "bad-meta", amount="10", booking_date="2026-11-10")

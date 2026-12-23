@@ -654,9 +654,19 @@ def _currency_recurring_hints(snapshot, currency):
     return hints if currency is None else tuple(hint for hint in hints if hint.currency == currency)
 
 
+def _latest(rows, last_date):
+    """At most :data:`MAX_RECURRING_HINTS` rows in their own order. The ones that ended first are left out."""
+    newest = sorted(range(len(rows)), key=lambda index: last_date(rows[index]), reverse=True)[:MAX_RECURRING_HINTS]
+    return [rows[index] for index in sorted(newest)]
+
+
+def _listed_recurring(hints):
+    return _latest(hints, lambda hint: hint.last_date)
+
+
 def _mortgage_debit_evidence(session, owner, snapshot, currency):
     _sync_receipt_merchants(session, owner, snapshot)
-    hints = _currency_recurring_hints(snapshot, currency)[:MAX_RECURRING_HINTS]
+    hints = _listed_recurring(_currency_recurring_hints(snapshot, currency))
     return {
         (hint.evidence[-1].account_id, hint.evidence[-1].entry_reference): key
         for hint in hints if (key := forecast_mod.recurring_evidence_key(hint)) is not None
@@ -1532,7 +1542,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         with _read_lock, self._read(owner) as session:
             snapshot = _merchant_snapshot(session, owner, self._projection(session, owner))
             hints = _currency_recurring_hints(snapshot, currency)
-            page = hints[:MAX_RECURRING_HINTS]
+            page = _listed_recurring(hints)
             report_rows = ({(row["account_id"], row["entry_reference"]): row for row in snapshot["transactions"]}
                            if include_report_dates else None)
             return {"snapshot_digest": snapshot["digest"], "rule_version": RULE_VERSION,
@@ -1545,17 +1555,15 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             secret, _key_id = self._rule_key_context()
             snapshot = self._projection(session, owner)
             _sync_receipt_merchants(session, owner, snapshot)
-            hints = _snapshot_recurring(snapshot)
-            candidates = {}
-            for hint in hints:
+            candidates, last_dates = {}, {}
+            for hint in _snapshot_recurring(snapshot):
                 if hint.receipt_label:
                     continue
                 for candidate in loan_reference_candidates(hint.label, owner=owner, secret=secret):
-                    candidate["label"] = candidate["label"][:256]
-                    candidates.setdefault(candidate["hash"], candidate)
-                    if len(candidates) == MAX_RECURRING_HINTS:
-                        return {"candidates": list(candidates.values())}
-            return {"candidates": list(candidates.values())}
+                    key = candidate["hash"]
+                    candidates.setdefault(key, {**candidate, "label": candidate["label"][:256]})
+                    last_dates[key] = max(last_dates.get(key, ""), hint.last_date)
+            return {"candidates": _latest(list(candidates.values()), lambda candidate: last_dates[candidate["hash"]])}
 
     def spending_limits(self, owner, period, *, currency=None):
         from .spending_limits import RULE_VERSION
