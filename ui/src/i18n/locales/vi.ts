@@ -112,6 +112,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.budget": "Đọc ngân sách của bạn, bao gồm giao dịch, khoản thanh toán định kỳ và dự báo.",
   "mcp.scope.home": "Đọc trạng thái báo động khi vắng nhà, bao gồm ai đang ở nhà và sự kiện gần nhất.",
   "mcp.scope.offline": "Duy trì kết nối mà không cần xin phép lại. Bạn có thể thu hồi quyền truy cập bất cứ lúc nào.",
+  "mcp.scope.receiptsRead": "Đọc biên lai và hóa đơn của bạn, bao gồm cửa hàng, ngày và số tiền, và tìm kiếm theo mặt hàng. Không bao gồm tài liệu được nhập từ Gmail.",
   "mcp.scope.receipts": "Ghi vào Hestia: thêm biên lai và hóa đơn vào ngân sách của bạn dưới dạng bản nháp. Bạn xác nhận từng mục trong Hestia. Ảnh hoặc PDF được gửi đến nhà cung cấp trợ lý, không bao giờ đến Hestia, nên hãy che số thẻ trước.",
   "mcp.secret": "Khóa bí mật của ứng dụng khách",
   "mcp.secretOnce": "Hãy lưu khóa bí mật này ngay. Khóa sẽ không được hiển thị lại.",

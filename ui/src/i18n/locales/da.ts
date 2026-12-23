@@ -112,6 +112,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.budget": "Læs dit budget, herunder transaktioner, faste betalinger og prognoser.",
   "mcp.scope.home": "Læs status for alarmen ved fravær, herunder tilstedeværelse i hjemmet og den seneste hændelse.",
   "mcp.scope.offline": "Bevar forbindelsen uden at spørge igen. Du kan til enhver tid tilbagekalde adgangen.",
+  "mcp.scope.receiptsRead": "Læs dine kvitteringer og fakturaer, herunder butik, dato og beløb, og søg i dem efter vare. Dokumenter importeret fra Gmail er ikke med.",
   "mcp.scope.receipts": "Skriv til Hestia: tilføj kvitteringer og fakturaer til dit budget som kladder. Du bekræfter hver enkelt i Hestia. Billedet eller PDF-filen sendes til assistentens udbyder, aldrig til Hestia, så dæk kortnumre først.",
   "mcp.secret": "Klienthemmelighed",
   "mcp.secretOnce": "Gem hemmeligheden nu. Den vises ikke igen.",

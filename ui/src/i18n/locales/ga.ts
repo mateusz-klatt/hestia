@@ -112,6 +112,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.budget": "Do bhuiséad a léamh, lena n-áirítear idirbhearta, íocaíochtaí athfhillteacha agus réamhaisnéisí.",
   "mcp.scope.home": "Stádas an aláraim as baile a léamh, lena n-áirítear cé atá sa bhaile agus an teagmhas is déanaí.",
   "mcp.scope.offline": "Fanacht nasctha gan cead a iarraidh arís. Is féidir leat rochtain a chúlghairm am ar bith.",
+  "mcp.scope.receiptsRead": "D’admhálacha agus do shonraisc a léamh, lena n-áirítear siopa, dáta agus méid, agus iad a chuardach de réir earra. Níl doiciméid a iompórtáladh ó Gmail san áireamh.",
   "mcp.scope.receipts": "Scríobh chuig Hestia: admhálacha agus sonraisc a chur le do bhuiséad mar dhréachtaí. Deimhníonn tú gach ceann in Hestia. Téann an grianghraf nó an PDF chuig soláthraí an chúntóra, ní chuig Hestia riamh, mar sin clúdaigh uimhreacha cártaí ar dtús.",
   "mcp.secret": "Rún an chliaint",
   "mcp.secretOnce": "Sábháil an rún seo anois. Ní thaispeánfar arís é.",

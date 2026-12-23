@@ -112,6 +112,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.budget": "讀取你的預算，包括交易、定期付款和預測。",
   "mcp.scope.home": "讀取外出警報的狀態，包括家中成員是否在家和最新事件。",
   "mcp.scope.offline": "無須再次詢問即可保持連線。你可隨時撤銷存取權限。",
+  "mcp.scope.receiptsRead": "讀取你的收據和發票，包括商店、日期和金額，並可按品項搜尋。不包括從 Gmail 匯入的文件。",
   "mcp.scope.receipts": "寫入 Hestia：將收據和發票以草稿形式加入你的預算。每一筆都由你在 Hestia 中確認。照片或 PDF 會傳送給助理的供應商，不會傳到 Hestia，請先遮住卡號。",
   "mcp.secret": "用戶端密鑰",
   "mcp.secretOnce": "請立即儲存此密鑰。它不會再次顯示。",

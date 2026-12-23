@@ -55,6 +55,21 @@ class ScopeTests(McpServiceBase):
         new_id, new_secret = self.new_client(allow_receipts=True)
         self.assertEqual(self.tokens(new_id, new_secret, scope=wide)[0]["scope"], wide)
 
+    def test_a_client_registered_before_the_read_scope_may_ask_for_it(self):
+        read = mcp_oauth.SCOPE_RECEIPTS_READ
+        client_id, secret = self.new_client()
+        with self.sessions.begin() as session:
+            session.get(db.McpOAuthClient, client_id).scopes = ALL_SCOPES
+        before, _ = self.tokens(client_id, secret)
+        wide = f"{ALL_SCOPES} {read}"
+        self.assertIn({"scope": read, "description": mcp_oauth.SCOPE_DESCRIPTIONS[read]},
+                      mcp_oauth.consent_view(self.pending(client_id, scope=wide))["scopes"])
+        self.assertEqual(self.tokens(client_id, secret, scope=wide)[0]["scope"], wide)
+        # The connection its user approved earlier doesn't get the new scope.
+        renewed = mcp_oauth.token({"grant_type": "refresh_token", "refresh_token": before["refresh_token"],
+                                   "resource": RESOURCE}, client_id=client_id, secret=secret, method="client_secret_post")
+        self.assertEqual(renewed["scope"], ALL_SCOPES)
+
     def test_writing_is_a_choice_at_registration(self):
         for allow in (False, True):
             client_id, _ = self.new_client(allow_receipts=allow)

@@ -112,6 +112,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.budget": "Lire votre budget, y compris les transactions, les paiements récurrents et les prévisions.",
   "mcp.scope.home": "Lire l’état de l’alarme d’absence, y compris la présence des membres du foyer et le dernier événement.",
   "mcp.scope.offline": "Rester connecté sans redemander votre accord. Vous pouvez révoquer l’accès à tout moment.",
+  "mcp.scope.receiptsRead": "Lire vos tickets et factures, y compris le magasin, la date et le montant, et les rechercher par article. Les documents importés depuis Gmail ne sont pas inclus.",
   "mcp.scope.receipts": "Écrire dans Hestia : ajouter des tickets et des factures à votre budget sous forme de brouillons. Vous confirmez chacun dans Hestia. La photo ou le PDF est envoyé au fournisseur de l’assistant, jamais à Hestia : masquez d’abord les numéros de carte.",
   "mcp.secret": "Secret du client",
   "mcp.secretOnce": "Enregistrez ce secret maintenant. Il ne sera plus affiché.",

@@ -112,6 +112,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.budget": "Kusoma bajeti yako, ikiwemo miamala, malipo ya mara kwa mara na makadirio.",
   "mcp.scope.home": "Kusoma hali ya kengele ya wakati hakuna mtu nyumbani, ikiwemo nani yuko nyumbani na tukio la hivi karibuni.",
   "mcp.scope.offline": "Kuendelea kuunganishwa bila kuomba ruhusa tena. Unaweza kubatilisha ufikiaji wakati wowote.",
+  "mcp.scope.receiptsRead": "Kusoma risiti na ankara zako, ikiwemo duka, tarehe na kiasi, na kuzitafuta kwa bidhaa. Hati zilizoingizwa kutoka Gmail hazijumuishwi.",
   "mcp.scope.receipts": "Kuandika kwenye Hestia: kuongeza risiti na ankara kwenye bajeti yako kama rasimu. Unathibitisha kila moja kwenye Hestia. Picha au PDF huenda kwa mtoa huduma wa msaidizi, kamwe si kwa Hestia, kwa hiyo funika kwanza nambari za kadi.",
   "mcp.secret": "Siri ya kiteja",
   "mcp.secretOnce": "Hifadhi siri hii sasa. Haitaonyeshwa tena.",

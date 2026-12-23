@@ -112,6 +112,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.budget": "Membaca anggaran Anda, termasuk transaksi, pembayaran rutin, dan prakiraan.",
   "mcp.scope.home": "Membaca status alarm saat rumah ditinggal, termasuk keberadaan penghuni dan kejadian terbaru.",
   "mcp.scope.offline": "Tetap terhubung tanpa meminta izin lagi. Anda dapat mencabut akses kapan saja.",
+  "mcp.scope.receiptsRead": "Membaca struk dan faktur Anda, termasuk toko, tanggal, dan jumlah, serta mencarinya menurut barang. Dokumen yang diimpor dari Gmail tidak termasuk.",
   "mcp.scope.receipts": "Menulis ke Hestia: menambahkan struk dan faktur ke anggaran Anda sebagai draf. Anda mengonfirmasi masing-masing di Hestia. Foto atau PDF dikirim ke penyedia asisten, tidak pernah ke Hestia, jadi tutupi dulu nomor kartu.",
   "mcp.secret": "Rahasia klien",
   "mcp.secretOnce": "Simpan rahasia ini sekarang. Rahasia tidak akan ditampilkan lagi.",

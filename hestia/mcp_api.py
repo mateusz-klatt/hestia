@@ -98,11 +98,11 @@ def _client_actor(client_id) -> str:
 # --- discovery -------------------------------------------------------------------------------------
 
 def _advertised_scopes() -> list:
-    """The supported scopes, without the one that writes while receipts are disabled."""
+    """The supported scopes, without those for receipts while receipts are disabled."""
     from .mcp_tools import receipts_available
 
-    return [scope for scope in mcp_oauth.SCOPES_SUPPORTED
-            if scope != mcp_oauth.SCOPE_RECEIPTS or receipts_available()]
+    hidden = () if receipts_available() else (mcp_oauth.SCOPE_RECEIPTS_READ, mcp_oauth.SCOPE_RECEIPTS)
+    return [scope for scope in mcp_oauth.SCOPES_SUPPORTED if scope not in hidden]
 
 
 async def _resource_metadata(_request):  # NOSONAR S7503: aiohttp route handlers must be coroutines

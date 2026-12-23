@@ -112,6 +112,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.budget": "Lesa fjárhagsáætlun þína, þ.m.t. færslur, reglulegar greiðslur og spár.",
   "mcp.scope.home": "Lesa stöðu fjarveruviðvörunar, þ.m.t. viðveru á heimilinu og nýjasta atvik.",
   "mcp.scope.offline": "Halda tengingu án þess að biðja aftur um leyfi. Þú getur afturkallað aðgang hvenær sem er.",
+  "mcp.scope.receiptsRead": "Lesa kvittanir þínar og reikninga, þ.m.t. verslun, dagsetningu og upphæð, og leita í þeim eftir vöru. Skjöl sem flutt voru inn úr Gmail eru ekki með.",
   "mcp.scope.receipts": "Skrifa í Hestia: bæta kvittunum og reikningum við fjárhagsáætlun þína sem drögum. Þú staðfestir hvert og eitt í Hestia. Myndin eða PDF-skjalið fer til þjónustuaðila gervigreindarinnar, aldrei til Hestia, svo hyldu kortanúmer fyrst.",
   "mcp.secret": "Leyndarmál biðlara",
   "mcp.secretOnce": "Vistaðu leyndarmálið núna. Það verður ekki sýnt aftur.",
