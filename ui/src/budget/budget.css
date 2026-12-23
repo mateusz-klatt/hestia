@@ -302,6 +302,14 @@
 .budget-month-dashboard .budget-totals { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
 .budget-total-detail { grid-column: 1 / -1; font-size: .8rem; color: var(--fg-soft); }
 
+/* The month at a glance: one large figure per tile, with what it is made of below. */
+.budget-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: .75rem; min-width: 0; }
+.budget-headline { margin: 0; font-size: 1.9rem; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.budget-summary p { margin: 0; }
+.budget-summary [data-alarm="true"] { color: var(--err); }
+.budget-holders { border-top: 1px solid var(--border); padding-block-start: .45rem; }
+.budget-holders small { display: block; }
+
 .budget-overview-top { border-top: 1px solid var(--border); padding-block-start: .45rem; }
 .budget-overview-top h5 { margin: 0; color: var(--fg-soft); font-size: .82rem; font-weight: 600; }
 .budget-overview-category-list { margin: .25rem 0 0; padding: 0; list-style: none; font-size: .875rem; }

@@ -4,16 +4,16 @@
 import { useId } from "react";
 import type { ReactNode } from "react";
 import { t, tPlural } from "../../i18n";
-import { formatAmount, formatEstimate } from "../model";
+import { formatAmount } from "../model";
 import { CategorySwatch } from "./category_badge";
 import { OTHER_CATEGORY_COLOR, buildCategoryColors, oneOffCategoryColor } from "./category_colors";
 import type { CategoryColorInput, CategoryColorOverrides } from "./category_colors";
 import { categoryParentMap, hasCategoryParents, rollupNetAmounts } from "./category_tree";
 import type { CategoryLink } from "./category_tree";
-import { formatRatioHalfEven, formatScaledBigInt, isZero, parseScaledInt } from "./model";
+import { formatScaledBigInt, isZero, parseScaledInt } from "./model";
 import type { AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetCategoryLabel, AnalyticsMonthlyBudgetDailyPoint,
   AnalyticsMonthlyBudgetSeries, AnalyticsMonthlyBudgetSeriesMonth } from "./model";
-import type { MonthPaceProjection, ScheduledPaceItem } from "./month_budget_pace";
+import { fixedPaymentLabel } from "./month_summary";
 
 const CHART_WIDTH = 360;
 const CHART_HEIGHT = 210;
@@ -104,16 +104,14 @@ function fullMonthLabel(period: string, locale: string): string {
   return new Intl.DateTimeFormat(locale, { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(year, month - 1, 15)));
 }
 
-function formatAxisLabel(value: bigint, scale: number, denom: bigint, locale: string): string {
+function formatAxisLabel(value: bigint, scale: number, locale: string): string {
   if (value === 0n) return "0";
-  const rounded = value / denom;
-  return formatTickDecimal(formatScaledBigInt(rounded, scale), locale);
+  return formatTickDecimal(formatScaledBigInt(value, scale), locale);
 }
 
-function YAxisGrid({ scaleObj, scale, denom, locale }: {
+function YAxisGrid({ scaleObj, scale, locale }: {
   scaleObj: YScale;
   scale: number;
-  denom: bigint;
   locale: string;
 }) {
   const zeroLabel = "0";
@@ -132,7 +130,7 @@ function YAxisGrid({ scaleObj, scale, denom, locale }: {
         <>
           <line x1={PLOT_LEFT} y1={maxY} x2={PLOT_RIGHT} y2={maxY} stroke="var(--border)" strokeWidth="1" />
           <text x={PLOT_LEFT - 5} y={maxY + 3} textAnchor="end" fontSize="9.5" fill="var(--fg-soft)">
-            {formatAxisLabel(scaleObj.max, scale, denom, locale)}
+            {formatAxisLabel(scaleObj.max, scale, locale)}
           </text>
         </>
       ) : null}
@@ -140,7 +138,7 @@ function YAxisGrid({ scaleObj, scale, denom, locale }: {
         <>
           <line x1={PLOT_LEFT} y1={minY} x2={PLOT_RIGHT} y2={minY} stroke="var(--border)" strokeWidth="1" />
           <text x={PLOT_LEFT - 5} y={minY + 3} textAnchor="end" fontSize="9.5" fill="var(--fg-soft)">
-            {formatAxisLabel(scaleObj.min, scale, denom, locale)}
+            {formatAxisLabel(scaleObj.min, scale, locale)}
           </text>
         </>
       ) : null}
@@ -171,69 +169,57 @@ function ChartDataTable({ ariaLabel, children }: { ariaLabel: string; children: 
 // Chart 1: Cumulative daily spend
 // ---------------------------------------------------------------------------
 
-function formatShortDate(isoDate: string, locale: string): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
-  if (match === null) return isoDate;
-  const parsed = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
-  if (Number.isNaN(parsed.getTime())) return isoDate;
-  return new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", timeZone: "UTC" }).format(parsed);
+const dayOfMonth = (isoDate: string) => Number(isoDate.slice(8, 10));
+
+/** The income still expected this month and the budget with it, or null if there is none. Without a forecast these are
+ *  the older figures, which also count expected rent. */
+function expectedThisMonth({ forecast, expected_income: income, pace }: AnalyticsMonthlyBudget) {
+  const expected = forecast
+    ? { income: forecast.expected_income, budget: forecast.budget }
+    : { income: income?.total ?? "0", budget: pace?.budget ?? "0" };
+  return isZero(expected.income) ? null : expected;
 }
 
-function scheduledItemLabel(
-  item: ScheduledPaceItem,
-  currency: string,
-  locale: string,
-): string {
-  const date = formatShortDate(item.expectedDate, locale);
-  const status = item.overdue ? t("budget.monthBudget.overdue") : t("budget.monthBudget.upcoming");
-  const formatted = item.estimated
-    ? formatEstimate(item.amount, currency, locale)
-    : formatAmount(item.amount, currency, locale);
-  const parts = [date, item.label, formatted];
-  if (item.approximate) parts.push(t("budget.monthBudget.approximate"));
-  parts.push(status);
-  return parts.join(" · ");
-}
-
-function CumulativeDailyChart({ budget, daily, paceProjection, schedulePending, scheduleError, locale }: {
+function CumulativeDailyChart({ budget, daily, locale }: {
   budget: AnalyticsMonthlyBudget;
   daily: readonly AnalyticsMonthlyBudgetDailyPoint[];
-  paceProjection: MonthPaceProjection | null;
-  schedulePending: boolean;
-  scheduleError: boolean;
   locale: string;
 }) {
   const id = useId();
   const currency = budget.currency;
   const money = (amount: string) => formatAmount(amount, currency, locale);
   const startBudget = budget.summary?.start_budget ?? "0";
-  const pace = budget.pace;
-  const activePace = budget.period === budget.current_month && pace !== null && pace.status !== "historical" ? pace : null;
-  const projection = activePace === null ? null : paceProjection;
-  const hasExpectedBudget = pace !== null && pace.basis === "received_plus_expected";
-  const expectedBudget = pace?.budget ?? startBudget;
-  const projected = projection?.projectedMonthSpend ?? null;
-  const exhaustionDay = projection?.exhaustionDay ?? null;
+  const forecast = budget.forecast ?? null;
+  const today = budget.evaluation_date;
+  const payments = forecast?.fixed.items ?? [];
+  const expected = expectedThisMonth(budget);
+  const hasExpectedBudget = expected !== null;
+  const expectedBudget = expected?.budget ?? startBudget;
+  const projected = forecast?.month_end.spent ?? null;
+  const runsOutOn = forecast?.runs_out_on ?? null;
   const cutoffDay = Number(budget.cutoff.slice(8, 10)) || daily.length;
   const daysInMonth = Math.max(daily.length, Number(budget.end.slice(8, 10)) || 30, cutoffDay);
   const lastPoint = daily.at(-1);
   const lastCumulative = lastPoint?.cumulative_spent ?? "0";
-  const projectionNumerators = projection?.points.flatMap((point) => [point.before.numerator, point.value.numerator]) ?? [];
+  // An overdue payment can come today at the earliest, so that is where the server adds it.
+  const points = (forecast?.days ?? []).map((point) => ({
+    ...point,
+    day: dayOfMonth(point.date),
+    items: payments.filter((item) => (item.overdue ? today : item.expected_date) === point.date),
+  }));
+  const projectedMoney = points.flatMap((point) => [point.before, point.after]);
 
   const rawMoney = [
     ...daily.map((point) => point.cumulative_spent),
     startBudget,
     ...(hasExpectedBudget ? [expectedBudget] : []),
-    ...projectionNumerators,
+    ...projectedMoney,
   ];
   const { scale, coeffs } = alignDecimals(rawMoney);
-  const denom = BigInt(projected?.denominator ?? 1);
-  const dailyCoeffs = coeffs.slice(0, daily.length).map((coeff) => coeff * denom);
-  const bookedCoeff = (coeffs[daily.length] ?? 0n) * denom;
-  const expectedIndex = daily.length + 1;
-  const expectedCoeff = hasExpectedBudget ? (coeffs[expectedIndex] ?? 0n) * denom : bookedCoeff;
-  const projectionIndex = daily.length + 1 + (hasExpectedBudget ? 1 : 0);
-  const projectionCoeffs = projectionNumerators.map((_, index) => coeffs[projectionIndex + index] ?? 0n);
+  const dailyCoeffs = coeffs.slice(0, daily.length);
+  const bookedCoeff = coeffs[daily.length] ?? 0n;
+  const expectedCoeff = hasExpectedBudget ? coeffs[daily.length + 1] ?? 0n : bookedCoeff;
+  const projectionCoeffs = coeffs.slice(daily.length + 1 + (hasExpectedBudget ? 1 : 0));
 
   const yScale = buildYScale([
     ...dailyCoeffs,
@@ -254,35 +240,20 @@ function CumulativeDailyChart({ budget, daily, paceProjection, schedulePending, 
   const cutoffY = yScale.toY(dailyCoeffs.at(-1) ?? 0n);
   const bookedY = yScale.toY(bookedCoeff);
   const expectedY = yScale.toY(expectedCoeff);
-  const showPaceExtension = projection !== null && projection.points.length > 0;
-  const pacePoints = projection?.points.flatMap((point, index) => {
-    const x = toX(point.day);
-    const before = projectionCoeffs[index * 2] ?? 0n;
-    const value = projectionCoeffs[index * 2 + 1] ?? 0n;
-    const points = [`${String(x)},${String(yScale.toY(before))}`];
-    if (before !== value) points.push(`${String(x)},${String(yScale.toY(value))}`);
-    return points;
-  }) ?? [];
+  const projectedCoords = points.flatMap((point, index) => projectionCoeffs.slice(index * 2, index * 2 + 2)
+    .map((coeff) => `${String(toX(point.day))},${String(yScale.toY(coeff))}`));
   const startCoord = `${String(cutoffX)},${String(cutoffY)}`;
-  const pacePolylineCoords = [startCoord, ...pacePoints];
-  const pacePolylinePoints = pacePolylineCoords.join(" ");
-  const hasPaceLine = showPaceExtension && pacePolylineCoords.some((coord) => coord !== startCoord);
-  const showProjectedSummary = showPaceExtension && (cutoffDay < daysInMonth || projection.scheduledItems.length > 0);
-  const exhaustionX = exhaustionDay !== null ? toX(exhaustionDay) : null;
-  const exhaustionY = exhaustionDay !== null
-    ? (projection?.status === "already_reached" ? cutoffY : expectedY)
-    : null;
+  const hasPaceLine = projectedCoords.some((coord) => coord !== startCoord);
+  const runsOutDay = runsOutOn === null ? null : dayOfMonth(runsOutOn);
   const dailyByDate = new Map(daily.map((point) => [point.date, point.cumulative_spent]));
-  const projectionByDate = new Map(projection?.points.map((point) => [point.date, point]) ?? []);
+  const projectionByDate = new Map(points.map((point) => [point.date, point]));
   const allDates = [...new Set([...dailyByDate.keys(), ...projectionByDate.keys()])].sort((a, b) => a.localeCompare(b));
-  const showProjectedColumn = showProjectedSummary && projected !== null;
-  const showStepsColumn = (projection?.scheduledItems.length ?? 0) > 0;
+  const showStepsColumn = payments.length > 0;
 
   const ticks = [...new Set([1, 10, 20, daysInMonth].filter((day) => day <= daysInMonth && (day === daysInMonth || daysInMonth - day >= 3)))];
   const chartAria = t("budget.monthBudget.chartDailyAria", { currency });
   const cumulativeLabel = t("budget.monthBudget.cumulativeSpentLabel");
   const paceLabel = t("budget.monthBudget.paceExtensionLine");
-  const withoutScheduledText = t("budget.monthBudget.withoutScheduledPayments");
   const noValueText = t("budget.monthBudget.noValue");
 
   return (
@@ -291,7 +262,7 @@ function CumulativeDailyChart({ budget, daily, paceProjection, schedulePending, 
       <svg role="img" aria-labelledby={`${id}-title ${id}-desc`} viewBox={`0 0 ${String(CHART_WIDTH)} ${String(CHART_HEIGHT)}`}>
         <title id={`${id}-title`}>{t("budget.monthBudget.chartDailySvgTitle", { currency })}</title>
         <desc id={`${id}-desc`}>{t("budget.monthBudget.chartDailyDesc", { currency, start: budget.start, cutoff: budget.cutoff })}</desc>
-        <YAxisGrid scaleObj={yScale} scale={scale} denom={denom} locale={locale} />
+        <YAxisGrid scaleObj={yScale} scale={scale} locale={locale} />
         <line className="budget-chart-booked-line" x1={PLOT_LEFT} y1={bookedY} x2={PLOT_RIGHT} y2={bookedY}
           stroke="var(--chart-budget)" strokeWidth="1.6" strokeDasharray="6 3" />
         {hasExpectedBudget ? (
@@ -305,16 +276,16 @@ function CumulativeDailyChart({ budget, daily, paceProjection, schedulePending, 
         <circle cx={cutoffX} cy={cutoffY} r="3" fill="var(--chart-spend)" />
         {hasPaceLine ? (
           <polyline className="budget-chart-pace-line" fill="none" stroke="var(--chart-spend)" strokeWidth="1.8"
-            strokeDasharray="2 4" strokeLinejoin="round" strokeLinecap="round" points={pacePolylinePoints} />
+            strokeDasharray="2 4" strokeLinejoin="round" strokeLinecap="round" points={[startCoord, ...projectedCoords].join(" ")} />
         ) : null}
-        {projection?.points.map((point, index) => {
+        {points.map((point, index) => {
           if (point.items.length === 0) return null;
           const isOverdue = point.items.some((item) => item.overdue);
           const sx = toX(point.day);
           const sy = yScale.toY(projectionCoeffs[index * 2 + 1] ?? 0n);
           return (
             <g key={point.date} className="budget-chart-scheduled-step" data-overdue={isOverdue}>
-              <title>{point.items.map((item) => scheduledItemLabel(item, currency, locale)).join("\n")}</title>
+              <title>{point.items.map((item) => fixedPaymentLabel(item, currency, locale)).join("\n")}</title>
               <circle cx={sx} cy={sy} r={isOverdue ? "5" : "4"} fill="var(--surface)"
                 stroke={isOverdue ? "var(--err)" : "var(--chart-expected)"}
                 strokeDasharray={isOverdue ? "2 1.5" : undefined} strokeWidth="2" />
@@ -325,16 +296,16 @@ function CumulativeDailyChart({ budget, daily, paceProjection, schedulePending, 
             </g>
           );
         })}
-        {exhaustionDay !== null && exhaustionX !== null && exhaustionY !== null ? (
+        {runsOutDay === null ? null : (
           <g className="budget-chart-exhaustion">
-            <line x1={exhaustionX} y1={PLOT_TOP} x2={exhaustionX} y2={PLOT_BOTTOM} stroke="var(--err)" strokeWidth="1.2" strokeDasharray="3 2" />
-            <circle cx={exhaustionX} cy={exhaustionY} r="3.5" fill="var(--surface)" stroke="var(--err)" strokeWidth="2" />
-            <text x={Math.min(PLOT_RIGHT - 4, exhaustionX + 4)} y={PLOT_TOP + 10}
-              textAnchor={exhaustionX > PLOT_RIGHT - 44 ? "end" : "start"} fontSize="9.5" fontWeight="600" fill="var(--err)">
-              {String(exhaustionDay)}
+            <line x1={toX(runsOutDay)} y1={PLOT_TOP} x2={toX(runsOutDay)} y2={PLOT_BOTTOM} stroke="var(--err)" strokeWidth="1.2" strokeDasharray="3 2" />
+            <circle cx={toX(runsOutDay)} cy={expectedY} r="3.5" fill="var(--surface)" stroke="var(--err)" strokeWidth="2" />
+            <text x={Math.min(PLOT_RIGHT - 4, toX(runsOutDay) + 4)} y={PLOT_TOP + 10}
+              textAnchor={toX(runsOutDay) > PLOT_RIGHT - 44 ? "end" : "start"} fontSize="9.5" fontWeight="600" fill="var(--err)">
+              {String(runsOutDay)}
             </text>
           </g>
-        ) : null}
+        )}
         <g aria-hidden="true">
           {ticks.map((day) => (
             <text key={day} x={toX(day)} y={PLOT_BOTTOM + 16} textAnchor="middle" fontSize="10" fill="var(--fg-soft)">
@@ -358,46 +329,33 @@ function CumulativeDailyChart({ budget, daily, paceProjection, schedulePending, 
             <span>{t("budget.monthBudget.expectedBudgetLine")}: <strong>{money(expectedBudget)}</strong></span>
           </li>
         ) : null}
-        {showProjectedSummary && projected !== null ? (
+        {projected === null ? null : (
           <li>
             <span className="budget-chart-line-swatch" style={{ color: "var(--chart-spend)", borderTopStyle: "dotted" }} aria-hidden="true" />
-            <span>
-              {paceLabel}: <strong>{formatRatioHalfEven(projected, currency, locale)}</strong>
-              {scheduleError ? ` (${withoutScheduledText})` : ""}
-            </span>
+            <span>{paceLabel}: <strong>{money(projected)}</strong></span>
           </li>
-        ) : null}
-        {schedulePending ? (
-          <li role="status">
-            <span>{t("budget.monthBudget.scheduledPaymentsLoading")}</span>
-          </li>
-        ) : null}
-        {scheduleError && (!showProjectedSummary || projected === null) ? (
-          <li className="budget-warn">
-            <span>{withoutScheduledText}</span>
-          </li>
-        ) : null}
-        {projection?.scheduledItems.map((item, index) => (
-          <li key={`${item.expectedDate}-${String(index)}`} className={item.overdue ? "budget-warn" : undefined}>
+        )}
+        {payments.map((item, index) => (
+          <li key={`${item.expected_date}-${String(index)}`} className={item.overdue ? "budget-warn" : undefined}>
             <span className="budget-chart-step-swatch" data-overdue={item.overdue}
               style={{ color: item.overdue ? "var(--err)" : "var(--chart-expected)" }} aria-hidden="true">
               {item.overdue ? "!" : null}
             </span>
-            <span>{scheduledItemLabel(item, currency, locale)}</span>
+            <span>{fixedPaymentLabel(item, currency, locale)}</span>
           </li>
         ))}
-        {exhaustionDay !== null ? (
+        {runsOutDay === null ? null : (
           <li className="budget-warn">
-            <span>{t("budget.monthBudget.exhaustionMarker", { day: exhaustionDay })}</span>
+            <span>{t("budget.monthBudget.exhaustionMarker", { day: runsOutDay })}</span>
           </li>
-        ) : null}
+        )}
       </ul>
       <ChartDataTable ariaLabel={chartAria}>
         <thead>
           <tr>
             <th scope="col">{t("budget.monthBudget.dateLabel")}</th>
             <th scope="col">{cumulativeLabel}</th>
-            {showProjectedColumn ? <th scope="col">{paceLabel}</th> : null}
+            {projected === null ? null : <th scope="col">{paceLabel}</th>}
             {showStepsColumn ? <th scope="col">{t("budget.monthBudget.scheduledStepsColumn")}</th> : null}
           </tr>
         </thead>
@@ -409,16 +367,14 @@ function CumulativeDailyChart({ budget, daily, paceProjection, schedulePending, 
               <tr key={date}>
                 <th scope="row">{date}</th>
                 <td>{actual !== undefined ? money(actual) : noValueText}</td>
-                {showProjectedColumn ? (
-                  <td>{projPoint !== undefined ? formatRatioHalfEven(projPoint.value, currency, locale) : noValueText}</td>
-                ) : null}
+                {projected === null ? null : <td>{projPoint === undefined ? noValueText : money(projPoint.after)}</td>}
                 {showStepsColumn ? (
                   <td>
                     {projPoint !== undefined && projPoint.items.length > 0 ? (
                       <div className="budget-month-steps-cell">
                         {projPoint.items.map((item, index) => (
-                          <div key={`${item.expectedDate}-${String(index)}`} className={item.overdue ? "budget-warn" : undefined}>
-                            {scheduledItemLabel(item, currency, locale)}
+                          <div key={`${item.expected_date}-${String(index)}`} className={item.overdue ? "budget-warn" : undefined}>
+                            {fixedPaymentLabel(item, currency, locale)}
                           </div>
                         ))}
                       </div>
@@ -776,7 +732,7 @@ function CategorySpendingChart({ series, currency, locale, categories }: {
             </pattern>
           ))}
         </defs>
-        <YAxisGrid scaleObj={yScale} scale={model.scale} denom={1n} locale={locale} />
+        <YAxisGrid scaleObj={yScale} scale={model.scale} locale={locale} />
         {model.stacks.map((stack, index) => {
           const cx = PLOT_LEFT + (index + 0.5) * colWidth;
           const x = Number((cx - barWidth / 2).toFixed(2));
@@ -894,12 +850,9 @@ function IncomeVsSpendChart({ budget, months, locale }: {
   const id = useId();
   const currency = budget.currency;
   const money = (amount: string) => formatAmount(amount, currency, locale);
-  const hasCurrentExpected = budget.expected_income !== null
-    && (budget.expected_income.status === "estimated" || budget.expected_income.status === "partial")
-    && budget.expected_income.total !== null
-    && !isZero(budget.expected_income.total);
-  const currentExpectedTotal = hasCurrentExpected ? budget.expected_income?.total ?? null : null;
-  const currentExpectedBudget = hasCurrentExpected ? budget.pace?.budget ?? null : null;
+  const expected = expectedThisMonth(budget);
+  const currentExpectedTotal = expected?.income ?? null;
+  const currentExpectedBudget = expected?.budget ?? null;
 
   const isGapMonth = (month: AnalyticsMonthlyBudgetSeriesMonth) =>
     !month.has_activity && isZero(month.start_budget) && isZero(month.spent);
@@ -962,7 +915,7 @@ function IncomeVsSpendChart({ budget, months, locale }: {
             <line x1="0" y1="0" x2="0" y2="4" stroke="var(--chart-expected)" strokeWidth="1.5" />
           </pattern>
         </defs>
-        <YAxisGrid scaleObj={yScale} scale={scale} denom={1n} locale={locale} />
+        <YAxisGrid scaleObj={yScale} scale={scale} locale={locale} />
         {monthBars.map((bar, index) => {
           const cx = PLOT_LEFT + (index + 0.5) * colWidth;
           const leftX = Number((cx - barW - 1).toFixed(2));
@@ -1079,20 +1032,16 @@ function IncomeVsSpendChart({ budget, months, locale }: {
 }
 
 export function MonthBudgetCharts({
-  budget, series, paceProjection, schedulePending = false, scheduleError = false, locale, categories,
+  budget, series, locale, categories,
 }: {
   budget: AnalyticsMonthlyBudget;
   series: AnalyticsMonthlyBudgetSeries;
-  paceProjection: MonthPaceProjection | null;
-  schedulePending?: boolean;
-  scheduleError?: boolean;
   locale: string;
   categories?: readonly CategoryLink[] | undefined;
 }) {
   return (
     <section className="budget-month-charts" aria-label={t("budget.monthBudget.chartsSectionTitle")}>
-      <CumulativeDailyChart budget={budget} daily={series.daily} paceProjection={paceProjection}
-        schedulePending={schedulePending} scheduleError={scheduleError} locale={locale} />
+      <CumulativeDailyChart budget={budget} daily={series.daily} locale={locale} />
       <CategorySpendingChart series={series} currency={budget.currency} locale={locale} categories={categories} />
       <IncomeVsSpendChart budget={budget} months={series.months} locale={locale} />
     </section>

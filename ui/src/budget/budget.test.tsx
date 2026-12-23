@@ -1509,9 +1509,9 @@ describe("analytics views", () => {
       expect(host.textContent).not.toContain(secret);
     }
     const scrollSpy = vi.spyOn(Element.prototype, "scrollIntoView");
-    const links = [...host.querySelectorAll("button")].filter((item) => item.textContent === "View transactions");
-    expect(links).toHaveLength(2);
-    await click(links[1] as HTMLButtonElement);
+    const links = () => [...host.querySelectorAll("button")].filter((item) => item.textContent === "View transactions");
+    expect(links()).toHaveLength(2);
+    await click(links()[0] as HTMLButtonElement);
 
     expect(button("Month").getAttribute("aria-pressed")).toBe("true");
     expect(api.rules).not.toHaveBeenCalled();
@@ -1549,8 +1549,7 @@ describe("analytics views", () => {
 
     // Returning to Monthly budget and opening the general View transactions link clears the provisional filter.
     await click(button("Monthly budget"));
-    const freshLinks = [...host.querySelectorAll("button")].filter((item) => item.textContent === "View transactions");
-    await click(freshLinks[0] as HTMLButtonElement);
+    await click(links()[1] as HTMLButtonElement);
     expect(host.querySelector<HTMLInputElement>('input[name="provisional"]')).toBeNull();
     expect(host.querySelectorAll(".budget-transaction-table tbody tr")).toHaveLength(6);
   });
@@ -1565,15 +1564,16 @@ describe("analytics views", () => {
     await click(button("Reload"));
     await click(moreToggle());
     expect(button("Mortgages").nextElementSibling).toBe(button("Forecast"));
-    expect(api.forecast).toHaveBeenCalledWith(2, "PLN");
+    // The month shows the server's own forecast, so it doesn't read this one.
+    expect(api.forecast).not.toHaveBeenCalled();
     await click(button("Forecast"));
     expect(button("Forecast").getAttribute("aria-pressed")).toBe("true");
-    expect(api.forecast).toHaveBeenCalledTimes(2);
+    expect(api.forecast).toHaveBeenCalledTimes(1);
 
     await click(button("Reload"));
     expect(host.textContent).not.toContain("Forecast");
     expect(host.textContent).toContain("Synthetic Current ••0001");
-    expect(api.forecast).toHaveBeenCalledTimes(2);
+    expect(api.forecast).toHaveBeenCalledTimes(1);
   });
 
   it("opens a transaction's opaque account key in the rule editor", async () => {
@@ -1675,7 +1675,7 @@ describe("analytics views", () => {
     expect(host.textContent).toContain("No categories yet.");
     api.recurring.mockImplementation(() => ok(recurringOf([recurringHint({ label: "Synthetic Fiber" })])));
     await openSecondaryView("Recurring");
-    expect(api.recurring).toHaveBeenCalledTimes(2);
+    expect(api.recurring).toHaveBeenCalledTimes(1);
     expect(host.textContent).toContain("Synthetic Fiber");
     expect(button("Recurring").getAttribute("aria-pressed")).toBe("true");
     api.spendingLimits.mockImplementation((period) => ok(spendingLimitsOf(
@@ -1688,7 +1688,7 @@ describe("analytics views", () => {
     expect(button("Categories and rules").getAttribute("aria-pressed")).toBe("true");
     api.mortgages.mockImplementation(() => ok(mortgagesOf([mortgageSchedule()], [mortgageReminder()])));
     await openSecondaryView("Mortgages");
-    expect(api.mortgages).toHaveBeenCalledTimes(2);
+    expect(api.mortgages).toHaveBeenCalledTimes(1);
     expect(host.textContent).toContain("Synthetic Home Loan");
     expect(button("Mortgages").getAttribute("aria-pressed")).toBe("true");
     api.inbox.mockImplementation(() => ok(inboxOf([inboxConsentItem()])));
@@ -1743,8 +1743,7 @@ describe("analytics views", () => {
   it("clears the whole budget when the mortgages read reports lost access", async () => {
     const api = fakeApi();
     api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: analysis }));
-    api.mortgages.mockImplementationOnce(() => ok(mortgagesOf()))
-      .mockImplementation(() => fail(403, "budget_forbidden"));
+    api.mortgages.mockImplementation(() => fail(403, "budget_forbidden"));
     await render(api);
     await openSecondaryView("Mortgages");
     expect(host.textContent).toContain("Only the budget's owner");
@@ -1770,7 +1769,7 @@ describe("analytics views", () => {
 
       api.forecast.mockImplementationOnce(() => fail(status, error));
       await click(button("Reload"));
-      expect(api.forecast).toHaveBeenCalledTimes(3);
+      expect(api.forecast).toHaveBeenCalledTimes(2);
       expect(host.textContent).toContain("Only the budget's owner");
       expect(host.textContent).not.toContain(label);
       expect(host.textContent).not.toContain(`${amount} PLN`);
@@ -1791,8 +1790,7 @@ describe("analytics views", () => {
   it("clears the whole budget when the recurring read reports lost access", async () => {
     const api = fakeApi();
     api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: analysis }));
-    api.recurring.mockImplementationOnce(() => ok(recurringOf()))
-      .mockImplementation(() => fail(403, "budget_forbidden"));
+    api.recurring.mockImplementation(() => fail(403, "budget_forbidden"));
     await render(api);
     await openSecondaryView("Recurring");
     expect(host.textContent).toContain("Only the budget's owner");

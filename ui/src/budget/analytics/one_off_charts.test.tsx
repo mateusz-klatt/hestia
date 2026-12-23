@@ -113,7 +113,7 @@ describe("one-off chart entries", () => {
     });
     await loadLocale("pl");
     await act(async () => {
-      root.render(<MonthBudgetCharts budget={monthlyBudgetOf()} series={series} paceProjection={null} locale="pl" />);
+      root.render(<MonthBudgetCharts budget={monthlyBudgetOf()} series={series} locale="pl" />);
       await Promise.resolve();
     });
     const legend = host.querySelector("li.budget-one-off");

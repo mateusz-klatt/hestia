@@ -32,16 +32,12 @@ import {
   decisionOf,
   entriesOf,
   entry,
-  forecastOf,
+  monthForecastOf,
   monthlyBudgetCategorySpend,
   monthlyBudgetChartsOf,
-  monthlyBudgetExpectedIncome,
   monthlyBudgetOf,
-  monthlyBudgetPace,
   monthlyBudgetSeriesOf,
-  mortgagesOf,
   overviewOf,
-  recurringOf,
 } from "./fixtures";
 import type { AnalyticsCategory } from "./model";
 import { MonthBudgetView } from "./month_budget";
@@ -658,7 +654,6 @@ describe("CategorySwatch and CategoryBadge render", () => {
         <MonthBudgetCharts
           budget={budget}
           series={series}
-          paceProjection={null}
           locale="en-US"
           categories={categories}
         />,
@@ -808,9 +803,6 @@ describe("CategorySwatch and CategoryBadge render", () => {
           api={{
             monthlyBudgetCharts: vi.fn(() => Promise.resolve({ ok: true as const, data: charts })),
             categories: vi.fn(() => Promise.resolve({ ok: true as const, data: { categories } })),
-            forecast: vi.fn(() => Promise.resolve({ ok: true as const, data: forecastOf() })),
-            mortgages: vi.fn(() => Promise.resolve({ ok: true as const, data: mortgagesOf() })),
-            recurring: vi.fn(() => Promise.resolve({ ok: true as const, data: recurringOf() })),
           }}
           accounts={[account({ id: "acc-1" })]}
           locale="pl-PL"
@@ -853,8 +845,7 @@ describe("CategorySwatch and CategoryBadge render", () => {
     const makeProps = (currency: string) => ({
       budget: monthlyBudgetOf({
         currency,
-        expected_income: monthlyBudgetExpectedIncome({ status: "estimated", total: "1000" }),
-        pace: monthlyBudgetPace({ basis: "received_plus_expected", budget: "6000" }),
+        forecast: monthForecastOf({ budget: "6000", expected_income: "1000" }),
       }),
       series: monthlyBudgetSeriesOf({
         months: [
@@ -877,14 +868,12 @@ describe("CategorySwatch and CategoryBadge render", () => {
           <MonthBudgetCharts
             budget={pln.budget}
             series={pln.series}
-            paceProjection={null}
             locale="en-US"
             categories={categories}
           />
           <MonthBudgetCharts
             budget={eur.budget}
             series={eur.series}
-            paceProjection={null}
             locale="en-US"
             categories={categories}
           />

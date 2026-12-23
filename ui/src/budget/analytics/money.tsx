@@ -3,7 +3,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import type { BudgetApi } from "../api";
 import { formatAmount, when } from "../model";
-import { isZero, monthLabel } from "./model";
+import { compareCurrencies, isZero, monthLabel } from "./model";
 import type { AnalyticsMoney, AnalyticsMoneyAccount, AnalyticsMoneyHolder, AnalyticsMoneyTotal } from "./model";
 
 type Shown = { state: "loading" | "error" | "unavailable" } | { state: "ready"; data: AnalyticsMoney };
@@ -14,6 +14,9 @@ export interface MoneyPanelProps {
   revision: number;
   onAccessLoss: (result: { ok: boolean; status?: number; error?: string }) => boolean;
 }
+
+const mainCurrencyFirst = (totals: readonly AnalyticsMoneyTotal[]) =>
+  [...totals].sort((a, b) => compareCurrencies(a.currency, b.currency));
 
 export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelProps) {
   const [shown, setShown] = useState<Shown>({ state: "loading" });
@@ -80,7 +83,7 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
             {t("budget.money.periodNote", { date: shown.data.evaluation_date, month: monthLabel(shown.data.period, locale) })}
           </p>
           <div className="budget-totals">
-            {shown.data.totals.map((total) => (
+            {mainCurrencyFirst(shown.data.totals).map((total) => (
               <TotalCard key={total.currency} total={total} locale={locale} balancesUsable={balancesUsable} />
             ))}
           </div>
@@ -135,7 +138,7 @@ function TotalCard({ total, locale, balancesUsable }: {
   );
 }
 
-function holderName(holder: AnalyticsMoneyHolder["holder"]): string {
+export function holderName(holder: AnalyticsMoneyHolder["holder"]): string {
   if (holder === null) return t("budget.money.holderUnset");
   if (holder.kind === "joint") return t("budget.money.joint");
   if (holder.kind === "person") return holder.name ?? t("budget.money.holderUnset");
@@ -146,7 +149,7 @@ function holderName(holder: AnalyticsMoneyHolder["holder"]): string {
 function HolderTable({ holders, locale, balancesUsable }: {
   holders: AnalyticsMoneyHolder[]; locale: string; balancesUsable: boolean;
 }) {
-  const rows = holders.flatMap(({ holder, totals }) => totals.map((total) => ({ holder, total })));
+  const rows = holders.flatMap(({ holder, totals }) => mainCurrencyFirst(totals).map((total) => ({ holder, total })));
   if (rows.length === 0) return null;
   const multiCurrency = new Set(rows.map(({ total }) => total.currency)).size > 1;
   const title = t("budget.money.byHolder");

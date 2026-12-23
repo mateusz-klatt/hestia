@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { loadLocale } from "../../i18n";
 import { CONSENT_STATUS_KEYS, RULE_FIELD_KEYS, accountName, annotationRequest, canPair, canonicalAmount, clampPercentString, counterparty, currentMonth,
-  counterpartyRuleCandidate, daysBetween, formatRatioHalfEven, formatScaledBigInt, hasAnalytics, isMonth, isPositiveDecimal, isZero, kindChoice,
+  counterpartyRuleCandidate, daysBetween, formatScaledBigInt, hasAnalytics, isMonth, isPositiveDecimal, isZero, kindChoice,
   kindChoicesFor, labelOf, legsMatch, limitCurrencies, manualPairRequest, monthLabel, monthlyBudgetCurrencies, mortgageCurrencies,
   pairCandidates, pairDate, pairPeriods, parseIntInRange, parseScaledInt, parseWarningPercent, pluralPl, ratioPercentFloor,
   recurringCurrencies, ruleCandidate, shiftMonth, transactionRowKey, transferActions, transferDecision, validCandidate,
@@ -339,23 +339,13 @@ describe("analytics decisions", () => {
     )).toEqual(["EUR", "PLN"]);
   });
 
-  it("evaluates decimal signs, BigInt half-even ratios, clamped percents and monthly budget currencies", () => {
+  it("evaluates decimal signs, clamped percents and monthly budget currencies", () => {
     expect(isPositiveDecimal("0.01")).toBe(true);
     expect(isPositiveDecimal("100")).toBe(true);
     expect(isPositiveDecimal("0")).toBe(false);
     expect(isPositiveDecimal("0.00")).toBe(false);
     expect(isPositiveDecimal("-5")).toBe(false);
     expect(isPositiveDecimal("bad")).toBe(false);
-
-    expect(formatRatioHalfEven({ numerator: "0.05", denominator: 2 }, "PLN", "en-US")).toBe("0.02 PLN");
-    expect(formatRatioHalfEven({ numerator: "0.07", denominator: 2 }, "PLN", "en-US")).toBe("0.04 PLN");
-    expect(formatRatioHalfEven({ numerator: "0.071", denominator: 2 }, "PLN", "en-US")).toBe("0.04 PLN");
-    expect(formatRatioHalfEven({ numerator: "0", denominator: 5 }, "PLN", "en-US")).toBe("0.00 PLN");
-    expect(formatRatioHalfEven({ numerator: "-10.05", denominator: 2 }, "EUR", "en-US")).toBe("−5.02 EUR");
-    expect(formatRatioHalfEven({ numerator: "12345678901234567890.05", denominator: 2 }, "PLN", "en-US"))
-      .toBe("6,172,839,450,617,283,945.02 PLN");
-    expect(formatRatioHalfEven({ numerator: "bad", denominator: 2 }, "PLN", "en-US")).toBe("bad PLN");
-    expect(formatRatioHalfEven({ numerator: "10", denominator: 0 }, "PLN", "en-US")).toBe("10 PLN");
 
     expect(ratioPercentFloor("250", "1000")).toBe("25");
     expect(ratioPercentFloor("1500", "1000")).toBe("150");
