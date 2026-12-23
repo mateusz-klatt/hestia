@@ -1335,7 +1335,7 @@ def replace_user_grants(username: str, grants, *, actor: str, path=None) -> dict
                 _apply_household_metadata(session, username, metadata, current, selected)
                 if grants_changed:
                     _revoke_changed_grant_devices(session, username)
-                    mcp_oauth.revoke_lost_clients(session, username)
+                    mcp_oauth.revoke_lost_clients(session, username, actor=actor)
                 session.flush()
             return {"ok": True, "phase": phase}
     finally:

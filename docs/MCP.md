@@ -138,7 +138,8 @@ server URL, their own clients and the form. The client ID and the secret go into
 
 - **Only for that member.** Nobody else can approve such a client, administrators included. The consent page then
   asks to sign in as the person who created it (`403 mcp_client_owner_only`). A client that an administrator creates
-  is for everybody, as before. The administrator's list says whose client is private, and can revoke it.
+  is for everybody, as before, and stays so when that person is no longer an administrator. They still know its secret,
+  so revoke it if nobody else uses it. The administrator's list says whose client is private, and can revoke it.
 - **Claude and ChatGPT only**, with the built-in callbacks. If the assistant shows another callback, an
   administrator has to register a custom client.
 - **Receipts** only if the member may add them (`budget.receipts.add`). A member's client can't change automations.
@@ -489,6 +490,9 @@ revocation forms, 4 KiB for consent and administration requests.
 - The audit log records, best-effort, `mcp_client_create`, `mcp_client_revoke`,
   `mcp_grant_approve`, `mcp_grant_deny`, `mcp_grant_revoke` (user, admin or `mcp-client:<id>`),
   `mcp_code_reuse` and `mcp_refresh_reuse`.
+- When a member loses `mcp.connect`, each of their clients gets an `mcp_client_revoke` row with the administrator as
+  the actor and the detail `permission_removed`, saved together with the change. `/api/audit` returns it to user
+  administrators only, like every change of permissions.
 - Every tool call within the rate limit is recorded as `mcp_tool_call` with the user, the grant, the client, the
   tool and the outcome, never with arguments or results.
 - Every `automation_update` call gets a second row with the client (`mcp-client:<id>`) as the actor. It names the

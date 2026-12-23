@@ -420,10 +420,12 @@ def revoke_user_grants(session, username) -> None:
     _revoke_grants(session, McpOAuthGrant.username == username, REASON_CREDENTIALS, _clock())
 
 
-def revoke_lost_clients(session, username) -> None:
-    """Inside the caller's transaction that changed the permissions of ``username``: without
-    ``mcp.connect`` their own clients end with every grant and token. Giving the permission back
-    revives nothing, because the clients stay revoked."""
+def revoke_lost_clients(session, username, *, actor) -> None:
+    """Inside the transaction in which ``actor`` changed the permissions of ``username``: without
+    ``mcp.connect`` their own clients end with every grant and token, and each leaves an audit row.
+    Giving the permission back revives nothing, because the clients stay revoked."""
+    from . import store_sql
+
     if may_connect(session, username):
         return
     now = _clock()
@@ -431,6 +433,8 @@ def revoke_lost_clients(session, username) -> None:
                                                             McpOAuthClient.revoked_at.is_(None))).all():
         row.revoked_at = now
         _revoke_grants(session, McpOAuthGrant.client_id == row.client_id, REASON_PERMISSION, now)
+        store_sql.append_audit_in_session(session, actor=actor, action="mcp_client_revoke", target=row.client_id,
+                                          detail=REASON_PERMISSION, result="ok", ts=now)
 
 
 def list_grants(username=None, *, browser=None) -> list:
