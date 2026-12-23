@@ -255,6 +255,12 @@ class TestGmailWorker(unittest.TestCase):
                 _add_pdf_page(writer, b"q Q", flate=flate)
                 self.assertEqual(worker._render(b"P" + _write_pdf(writer)), b"-stream_size")
 
+    def test_pdf_counts_a_stream_once_that_several_pages_share(self):
+        writer = _pdf_writer(b" " * worker.MAX_PDF_STREAM_BYTES, b"", b"", flate=True)
+        for page in writer.pages[1:]:
+            page[NameObject("/Contents")] = writer.pages[0].raw_get("/Contents")
+        self.assertEqual(worker._render(b"P" + _write_pdf(writer)), b"+")
+
     def test_pdf_rejects_filter_output_above_stream_limit(self):
         writer = _pdf_writer(b"\x00" * worker.MAX_PDF_STREAM_BYTES)
         contents = writer.pages[0]["/Contents"]

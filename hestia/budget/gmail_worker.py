@@ -416,6 +416,7 @@ def _pdf_text(payload: bytes) -> tuple[bytes, bool]:
     decompress = filters.decompress
     decode_ascii85 = filters.ASCII85Decode.decode
     total = 0
+    decoded = {}  # id of a stream: the stream, which keeps its id taken, and its data
 
     def remaining_stream_bytes() -> int:
         return min(MAX_PDF_STREAM_BYTES, MAX_PDF_DECOMPRESSED_BYTES - total)
@@ -434,7 +435,9 @@ def _pdf_text(payload: bytes) -> tuple[bytes, bool]:
         return initialize_stream(data)
 
     def read_filtered_stream(stream):
-        # EncodedStreamObject caches this result, so rereads do not spend budget.
+        # pypdf decodes a stream again each time it reads it. Only the first time costs budget and work.
+        if id(stream) in decoded:
+            return decoded[id(stream)][1]
         limit = max(1, remaining_stream_bytes())
         with apply_configuration(
             lzw_maximum_output_length=limit,
@@ -443,6 +446,7 @@ def _pdf_text(payload: bytes) -> tuple[bytes, bool]:
         ):
             data = decode_stream(stream)
         charge_stream(data)
+        decoded[id(stream)] = stream, data
         return data
 
     def strict_flate(data):
