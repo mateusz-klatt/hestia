@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { loadLocale } from "../../i18n";
 import { CONSENT_STATUS_KEYS, RULE_FIELD_KEYS, accountName, annotationRequest, canPair, canonicalAmount, clampPercentString, counterparty, currentMonth,
-  counterpartyRuleCandidate, daysBetween, formatScaledBigInt, hasAnalytics, isMonth, isPositiveDecimal, isZero, kindChoice,
+  counterpartyRuleCandidate, daysBetween, formatScaledBigInt, hasAnalytics, incomeMonthRequest, isMonth, isPositiveDecimal, isZero, kindChoice,
   kindChoicesFor, labelOf, legsMatch, limitCurrencies, manualPairRequest, monthLabel, monthlyBudgetCurrencies, mortgageCurrencies,
   pairCandidates, pairDate, pairPeriods, parseIntInRange, parseScaledInt, parseWarningPercent, pluralPl, ratioPercentFloor,
   recurringCurrencies, ruleCandidate, shiftMonth, transactionRowKey, transferActions, transferDecision, validCandidate,
   isScheduledForecastItem, validCurrency, validIsoDate, validLimitAmount, validMortgageLabel } from "./model";
 import type { AnalyticsRule, AnalyticsTransaction } from "./model";
-import { entry, leg, mortgageSchedule, pair, recurringHint, spendingLimit } from "./fixtures";
+import { entry, entryAnnotation, incomeEntry, incomeSuggestionOf, leg, mortgageSchedule, pair, recurringHint,
+  spendingLimit } from "./fixtures";
 import { account, connection } from "../fixtures";
 
 const capabilities = { stored_reads: true, account_controls: true, refresh: false, background_selection: true,
@@ -173,6 +174,26 @@ describe("analytics decisions", () => {
     expect(kindChoice("refund", "DBIT")).toBe("auto");
     expect(kindChoice("expense", "CRDT")).toBe("auto");
     expect(kindChoice("excluded", "CRDT")).toBe("excluded");
+  });
+
+  it("sends the month of an income only when one is given", () => {
+    const row = incomeEntry("salary");
+    expect(annotationRequest(row, { mode: "auto" }, "auto", "")).not.toHaveProperty("budget_period");
+    expect(annotationRequest(row, { mode: "auto" }, "auto", "", "2026-12")).toMatchObject({ mode: "auto", budget_period: "2026-12" });
+    expect(annotationRequest(row, { mode: "auto" }, "auto", "", null)).toMatchObject({ budget_period: null });
+  });
+
+  it("answers a suggestion with the annotation it came with and leaves the label out", () => {
+    expect(incomeMonthRequest(incomeSuggestionOf(), "2026-12")).toEqual({
+      account_id: "acc-1", entry_reference: "salary-2", mode: "auto", category_id: null, kind: "auto",
+      expected_fingerprint: "fp-salary-2", expected_version: 0, budget_period: "2026-12",
+    });
+    const annotation = entryAnnotation({ version: 4, mode: "manual", category_id: "cat-salary", kind: "income",
+      label: "Synthetic label" });
+    expect(incomeMonthRequest(incomeSuggestionOf({ annotation }), "2026-11")).toEqual({
+      account_id: "acc-1", entry_reference: "salary-2", mode: "manual", category_id: "cat-salary", kind: "income",
+      expected_fingerprint: "fp-salary-2", expected_version: 4, budget_period: "2026-11",
+    });
   });
 
   it("names the other party from the bank metadata by direction", () => {

@@ -10,8 +10,8 @@ import type { ReceiptsApi } from "./receipts_api";
 import type { ReceiptBulkPreviewRow } from "./receipts_model";
 import { account, componentLimit, connection, sharedLimit } from "./fixtures";
 import type { BudgetAccount, BudgetBalances, BudgetJob, BudgetTransaction, BudgetTransactions } from "./model";
-import { entriesOf, entry, forecastCurrencyTotal, forecastItem, forecastOf, inboxConsentItem, inboxMarkSaved,
-  inboxMortgageItem, inboxOf, inboxSpendingLimitItem, monthlyBudgetChartsOf, monthlyBudgetOf, mortgageReminder,
+import { annotationOf, entriesOf, entry, forecastCurrencyTotal, forecastItem, forecastOf, inboxConsentItem, inboxMarkSaved,
+  inboxMortgageItem, inboxOf, inboxSpendingLimitItem, incomeSuggestionOf, monthlyBudgetChartsOf, monthlyBudgetOf, mortgageReminder,
   mortgageSchedule, mortgagesOf, overviewOf, quarantineOf, recurringHint, recurringOf, spendingLimit,
   spendingLimitsOf, spendingLimitStatus, transfersOf } from "./analytics/fixtures";
 import type { AnalyticsMonthlyBudgetCharts } from "./analytics/model";
@@ -1432,6 +1432,22 @@ describe("analytics views", () => {
     await click(button("Reload"));
     await click(button("View transactions"));
     expect(button("Month").getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("asks about an income with the name of its bank, and reads the money again after the answer", async () => {
+    const api = fakeApi();
+    api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: analysis }));
+    api.monthlyBudgetCharts.mockImplementation(() => ok(monthlyBudgetChartsOf({
+      income_suggestions: [incomeSuggestionOf({ account_id: "local-a" })] })));
+    api.annotate.mockImplementation(() => ok({ annotation: annotationOf() }));
+    await render(api);
+    expect(host.querySelector(".budget-income-question")?.textContent).toContain("Synthetic Bank · Synthetic Current ••0001");
+    const reads = () => ({ money: api.money.mock.calls.length, month: api.monthlyBudgetCharts.mock.calls.length,
+      page: api.connections.mock.calls.length });
+    const before = reads();
+    await click(button("Leave as it is"));
+    // Only these two show the change, so the rest of the page isn't read again.
+    expect(reads()).toEqual({ money: before.money + 1, month: before.month + 1, page: before.page });
   });
 
   it("opens a closed month from Monthly budget with Next month enabled and without the in-progress notice", async () => {

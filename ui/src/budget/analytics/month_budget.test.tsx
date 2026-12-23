@@ -15,6 +15,7 @@ import { categoryList, monthForecastDays, monthForecastOf, monthForecastPayment,
 import { ANALYTICS_ERROR, MONTH_BUDGET_CARD_STATUS_KEYS, MONTH_BUDGET_LIMIT_STATUS_KEYS } from "./model";
 import type { AnalyticsCategory, AnalyticsMonthSettlement, AnalyticsMonthlyBudgetCharts } from "./model";
 import { MonthBudgetView } from "./month_budget";
+import type { MonthBudgetViewProps } from "./month_budget";
 import { alignDecimals, buildCategoryChartModel, buildYScale, formatTickDecimal } from "./month_budget_charts";
 
 const accounts = [account({
@@ -44,7 +45,8 @@ function fakeApi() {
       { id: "cat-lookup", name: "Synthetic Lookup", archived: false, version: 1, created_at: 1, updated_at: 1, parent_id: null },
     ] })),
     settleMonth: vi.fn<BudgetApi["settleMonth"]>(),
-  } satisfies Pick<BudgetApi, "monthlyBudgetCharts" | "categories" | "settleMonth">;
+    annotate: vi.fn<BudgetApi["annotate"]>(),
+  } satisfies MonthBudgetViewProps["api"];
 }
 
 let host: HTMLElement;
@@ -70,7 +72,7 @@ async function settle(): Promise<void> {
 }
 
 async function show(
-  api: Pick<BudgetApi, "monthlyBudgetCharts" | "categories" | "settleMonth">,
+  api: MonthBudgetViewProps["api"],
   options: {
     readOnly?: boolean;
     locale?: string;

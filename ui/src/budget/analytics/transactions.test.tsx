@@ -7,8 +7,8 @@ import { loadLocale, t, tPlural } from "../../i18n";
 import type { BudgetApi, BudgetResult } from "../api";
 import { account } from "../fixtures";
 import type { ReceiptSummary } from "../receipts_model";
-import { annotationOf, categoryList, decisionOf, entriesOf, entry } from "./fixtures";
-import type { AnalyticsTransaction, AnalyticsTransactions, AnnotationSaved, TransferDecisionResult } from "./model";
+import { annotationOf, categoryList, countsTowardsOf, decisionOf, entriesOf, entry, entryAnnotation, incomeEntry } from "./fixtures";
+import type { AnalyticsCategory, AnalyticsTransaction, AnalyticsTransactions, AnnotationSaved, TransferDecisionResult } from "./model";
 import { KIND_FILTER_EXCLUDE_SKIPPED, KIND_FILTER_STORAGE_KEY } from "./kind_filter";
 import { TRANSACTION_ROW_CAP, TransactionsPanel } from "./transactions";
 
@@ -1070,6 +1070,159 @@ describe("period entries", () => {
     await click(button(t("budget.transactions.pairConfirm")));
     expect(host.querySelector(".budget-pair-picker")).toBeNull();
     expect(listNames()).toEqual(["Synthetic shop low", "Synthetic shop mid", "Synthetic shop high"]);
+  });
+});
+
+describe("budget month of an income", () => {
+  const salary: AnalyticsCategory = { id: "cat-salary", name: "Synthetic Salary", archived: false, version: 1, created_at: 1,
+    updated_at: 1, parent_id: null };
+  const moved = { annotation: entryAnnotation({ version: 1, budget_period: "2026-12" }), counts_towards: countsTowardsOf({ period: "2026-12" }) };
+
+  async function edit(row: AnalyticsTransaction): Promise<ReturnType<typeof fakeApi>> {
+    const api = fakeApi([row]);
+    api.categories.mockImplementation(() => ok({ categories: [...categoryList, salary] }));
+    await show(api);
+    await editCategory();
+    return api;
+  }
+  function editor(): HTMLFormElement {
+    const found = transactionDrawer().querySelector<HTMLFormElement>(".budget-entry-editor");
+    if (found === null) throw new Error("editor missing");
+    return found;
+  }
+  function detail(name: string): string | undefined {
+    return [...transactionDrawer().querySelectorAll("dt")].find((item) => item.textContent === name)?.nextElementSibling?.textContent;
+  }
+  const offersMonth = () => editor().querySelector('select[name="budget_period"]') !== null;
+
+  it("offers the month of the date and the two next to it, and sends the chosen one", async () => {
+    const api = await edit(incomeEntry("salary"));
+    const month = select("Budget month", editor());
+    expect(month.value).toBe("2026-11");
+    expect([...month.options].map((option) => [option.value, option.textContent])).toEqual([
+      ["2026-10", "October 2026"], ["2026-11", "November 2026 (automatic)"], ["2026-12", "December 2026"]]);
+    expect(document.getElementById(month.getAttribute("aria-describedby") ?? "")?.textContent)
+      .toBe(t("budget.transactions.budgetMonthHint"));
+    await choose(month, "2026-12");
+    await submit(editor());
+    expect(api.annotate).toHaveBeenCalledWith({ account_id: "acc-1", entry_reference: "salary", mode: "auto", category_id: null,
+      kind: "auto", expected_fingerprint: "fp-salary", expected_version: 0, label: null, budget_period: "2026-12" });
+  });
+
+  it("leaves the month out when it stays, and sends null to return to the month of the date", async () => {
+    const api = await edit(incomeEntry("salary", moved));
+    expect(select("Budget month", editor()).value).toBe("2026-12");
+    await submit(editor());
+    expect(api.annotate.mock.calls[0]?.[0]).not.toHaveProperty("budget_period");
+
+    await editCategory();
+    await choose(select("Budget month", editor()), "2026-11");
+    await submit(editor());
+    expect(api.annotate).toHaveBeenLastCalledWith(expect.objectContaining({ expected_version: 1, budget_period: null }));
+  });
+
+  it("sends the shown month with every save after the bank has changed the entry", async () => {
+    // The earlier choice, December, has stopped counting, but it's still stored.
+    const api = await edit(incomeEntry("salary", {
+      annotation: entryAnnotation({ version: 3, stale: true, budget_period: "2026-12" }) }));
+    expect(select("Budget month", editor()).value).toBe("2026-11");
+    await submit(editor());
+    expect(api.annotate).toHaveBeenLastCalledWith(expect.objectContaining({ expected_version: 3, budget_period: null }));
+
+    await editCategory();
+    await choose(select("Budget month", editor()), "2026-12");
+    await submit(editor());
+    expect(api.annotate).toHaveBeenLastCalledWith(expect.objectContaining({ budget_period: "2026-12" }));
+  });
+
+  it("doesn't bring back such an earlier month with a category that has no month to choose", async () => {
+    const api = await edit(incomeEntry("salary", {
+      annotation: entryAnnotation({ version: 3, stale: true, budget_period: "2026-12" }) }));
+    await choose(select("Category", editor()), "cat:cat-food");
+    expect(offersMonth()).toBe(false);
+    await submit(editor());
+    expect(api.annotate).toHaveBeenLastCalledWith(expect.objectContaining({ category_id: "cat-food", budget_period: null }));
+  });
+
+  it("offers the month only while a rule's income surely stays one", async () => {
+    const api = await edit(incomeEntry("salary"));
+    await choose(select("Budget month", editor()), "2026-12");
+    await choose(select("Category", editor()), "cat:cat-food");
+    expect(offersMonth()).toBe(false);
+    await choose(select("Category", editor()), "auto");
+    expect(select("Budget month", editor()).value).toBe("2026-12");
+    // A manual type keeps the category that the entry has now.
+    await choose(select("Type", editor()), "income");
+    expect(select("Category", editor()).value).toBe("cat:cat-salary");
+    expect(offersMonth()).toBe(true);
+    await choose(select("Type", editor()), "refund");
+    expect(offersMonth()).toBe(false);
+    await submit(editor());
+    expect(api.annotate.mock.calls[0]?.[0]).toMatchObject({ mode: "manual", category_id: "cat-salary", kind: "refund" });
+    expect(api.annotate.mock.calls[0]?.[0]).not.toHaveProperty("budget_period");
+  });
+
+  it("offers the month for a manual income until the rules decide again", async () => {
+    const api = await edit(incomeEntry("salary", {
+      annotation: entryAnnotation({ version: 2, mode: "manual", category_id: "cat-salary", kind: "income" }),
+      effective: { kind: "income", category_id: "cat-salary", source: "manual", rule_id: null } }));
+    await choose(select("Budget month", editor()), "2026-10");
+    await submit(editor());
+    expect(api.annotate).toHaveBeenLastCalledWith(expect.objectContaining({
+      mode: "manual", category_id: "cat-salary", kind: "income", expected_version: 2, budget_period: "2026-10" }));
+
+    await editCategory();
+    await choose(select("Category", editor()), "auto");
+    expect(offersMonth()).toBe(false);
+  });
+
+  it("locks the month while a save is in flight", async () => {
+    const api = await edit(incomeEntry("salary"));
+    let saved: (value: BudgetResult<{ annotation: AnnotationSaved }>) => void = () => undefined;
+    api.annotate.mockImplementationOnce(() => new Promise((resolve) => { saved = resolve; }));
+    await submit(editor());
+    expect(select("Budget month", editor()).disabled).toBe(true);
+    await act(async () => { saved({ ok: true, data: { annotation: annotationOf() } }); await Promise.resolve(); });
+    await settle();
+  });
+
+  it("shows the month in the details of every income, and in the list only a chosen one", async () => {
+    await show(fakeApi([incomeEntry("usual"), incomeEntry("early", moved)]));
+    const [usual, early] = [...host.querySelectorAll<HTMLElement>(".budget-transaction-table tbody tr")];
+    const chips = (row: HTMLElement | undefined) =>
+      [...(row?.querySelectorAll(".budget-entry-facts .budget-chip") ?? [])].map((chip) => chip.textContent);
+    expect(chips(usual)).toEqual([]);
+    expect(chips(early)).toEqual(["Budget month: December 2026"]);
+
+    await click(rowDetailsButton(usual));
+    expect(detail("Budget month")).toBe("November 2026 (automatic)");
+    await pressEscape();
+    await click(rowDetailsButton(early));
+    expect(detail("Budget month")).toBe("December 2026");
+  });
+
+  it("names the months in the chosen language", async () => {
+    await show(fakeApi([incomeEntry("early", moved)]), { locale: "pl" });
+    expect(host.querySelector(".budget-entry-facts .budget-chip")?.textContent).toBe("Miesiąc budżetu: grudzień 2026");
+    await editCategory();
+    expect(detail("Miesiąc budżetu")).toBe("grudzień 2026");
+    expect([...select("Miesiąc budżetu", editor()).options].map((option) => option.textContent))
+      .toEqual(["październik 2026", "listopad 2026 (automatycznie)", "grudzień 2026"]);
+  });
+
+  it("has no month for other entries, nor on a server that doesn't know it", async () => {
+    const older = entry("older", { credit_debit_indicator: "CRDT",
+      effective: { kind: "income", category_id: "cat-salary", source: "rule", rule_id: "rule-1" } });
+    await show(fakeApi([entry("shop", { counts_towards: null }), older]));
+    const rows = [...host.querySelectorAll<HTMLElement>(".budget-transaction-table tbody tr")];
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      await editCategory(row);
+      expect(detail("Budget month")).toBeUndefined();
+      expect(offersMonth()).toBe(false);
+      await pressEscape();
+    }
+    expect(host.textContent).not.toContain("Budget month");
   });
 });
 

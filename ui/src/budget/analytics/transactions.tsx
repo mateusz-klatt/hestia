@@ -16,10 +16,10 @@ import { exportBasename } from "./export_rows";
 import { ANALYTICS_ERROR, EFFECTIVE_KINDS, NO_FILTER, RELOAD_ERRORS, TRANSACTION_KIND_KEYS,
   TRANSACTION_TRANSFER_STATUS_KEYS, UNCATEGORISED, annotationRequest, canPair, canonicalAmount, compareCanonical,
   counterparty, counterpartyRuleCandidate, accountName as nameOf, currentChoice, daysBetween, kindChoice, kindChoicesFor, labelOf, manualPairRequest,
-  pairCandidates, pairDate, pairPeriods, transactionRowKey } from "./model";
+  monthLabel, pairCandidates, pairDate, pairPeriods, transactionRowKey } from "./model";
 import { KIND_FILTER_EXCLUDE_SKIPPED, isSkipInBudgetKind, readKindFilterPreference, writeKindFilterPreference } from "./kind_filter";
-import type { AnalyticsCategory, AnalyticsTransaction, AnalyticsTransactionReceipt, AnalyticsTransactionsByKeysRequest, CategoryChoice, KindChoice,
-  RuleCandidate, TransactionFilter } from "./model";
+import type { AnalyticsCategory, AnalyticsCountsTowards, AnalyticsTransaction, AnalyticsTransactionReceipt,
+  AnalyticsTransactionsByKeysRequest, CategoryChoice, KindChoice, RuleCandidate, TransactionFilter } from "./model";
 import { useTransactionDocuments } from "./transaction_documents";
 import { EntryPayslip, canCarryPayslip } from "./transaction_payslip";
 import type { TransactionPayslips } from "./transaction_payslip";
@@ -446,11 +446,12 @@ export function TransactionsPanel({ api, receiptsList, payslips, period, currenc
     void loadPairs(row, pickerToken, generation.current);
   }, [loadPairs, shownRows]);
 
-  const save = useCallback(async (row: AnalyticsTransaction, category: CategoryChoice, kind: KindChoice, label: string) => {
+  const save = useCallback(async (row: AnalyticsTransaction, category: CategoryChoice, kind: KindChoice, label: string,
+    month: string | null | undefined) => {
     const token = generation.current;
     setBusy(rowKey(row));
     setNotice(null);
-    const result = await api.annotate(annotationRequest(row, category, kind, label));
+    const result = await api.annotate(annotationRequest(row, category, kind, label, month));
     // The access barrier runs first, so a lost session clears even when the list moved on meanwhile.
     const accessLost = onAccessLoss(result);
     if (!accessLost && result.ok) onChanged();
@@ -708,6 +709,7 @@ export function TransactionsPanel({ api, receiptsList, payslips, period, currenc
                         {row.receipt != null ? <TransactionReceiptLink receipt={row.receipt} locale={locale} /> : null}
                         {row.effective.kind === "expense" || row.effective.kind === "income" ? null
                           : <span className="budget-chip">{kindText(row.effective.kind)}</span>}
+                        <ChosenMonth months={row.counts_towards} locale={locale} />
                         {transfer === "" ? null : <span className="budget-chip">{transfer}</span>}
                         {row.transfer.ambiguous ? <span className="budget-warn">{t("budget.transactions.ambiguous")}</span> : null}
                         {oneOffLabel(row) === "" ? null : <span className="budget-chip budget-one-off">{oneOffLabel(row)}</span>}
@@ -752,6 +754,11 @@ export function TransactionsPanel({ api, receiptsList, payslips, period, currenc
             {selectedRow.effective.source === "rule" ? <span className="budget-muted"> {t("budget.transactions.rule")}</span> : null}
           </dd></div>
           <div><dt>{t("budget.transactions.kind")}</dt><dd>{kindText(selectedRow.effective.kind)}</dd></div>
+          {selectedRow.counts_towards == null ? null : (
+            <div><dt>{t("budget.transactions.budgetMonth")}</dt><dd>
+              {budgetMonthText(selectedRow.counts_towards.period, selectedRow.counts_towards, locale)}
+            </dd></div>
+          )}
           {transactionText(selectedRow) !== "" && transactionText(selectedRow) !== entryTitle(selectedRow) ? (
             <div><dt>{t("budget.recurring.sources.description")}</dt><dd>{transactionText(selectedRow)}</dd></div>
           ) : null}
@@ -775,9 +782,9 @@ export function TransactionsPanel({ api, receiptsList, payslips, period, currenc
           )}
         </div>
         {selectedEditing ? (
-          <Editor row={selectedRow} categories={categories} kindText={kindText} saving={busy === rowKey(selectedRow)}
-            onSave={(category, kind, label) => { void save(selectedRow, category, kind, label); }} onCancel={stopEditing}
-            onCreateRule={onCreateRule} />
+          <Editor row={selectedRow} categories={categories} kindText={kindText} locale={locale} saving={busy === rowKey(selectedRow)}
+            onSave={(category, kind, label, month) => { void save(selectedRow, category, kind, label, month); }}
+            onCancel={stopEditing} onCreateRule={onCreateRule} />
         ) : null}
         {selectedPairing ? (
           <PairPicker debit={selectedRow} page={pairPage} accounts={accounts} connections={connections} locale={locale}
@@ -791,6 +798,22 @@ export function TransactionsPanel({ api, receiptsList, payslips, period, currenc
 
 function isExpense(row: AnalyticsTransaction): boolean {
   return row.credit_debit_indicator === "DBIT" && row.effective.kind === "expense";
+}
+
+/** The month that the date gives is marked, so that a chosen one stands out. */
+function budgetMonthText(month: string, months: AnalyticsCountsTowards, locale: string): string {
+  const label = monthLabel(month, locale);
+  return month === months.automatic ? t("budget.transactions.budgetMonthAutomatic", { month: label }) : label;
+}
+
+/** In the list, only an income that counts towards another month than that of its date says so. */
+function ChosenMonth({ months, locale }: { months: AnalyticsCountsTowards | null | undefined; locale: string }) {
+  if (months == null || months.period === months.automatic) return null;
+  return (
+    <span className="budget-chip">
+      {t("budget.transactions.budgetMonthValue", { month: monthLabel(months.period, locale) })}
+    </span>
+  );
 }
 
 function entryTitle(row: AnalyticsTransaction): string {
@@ -1018,8 +1041,10 @@ interface EditorProps {
   row: AnalyticsTransaction;
   categories: readonly AnalyticsCategory[];
   kindText: (kind: string) => string;
+  locale: string;
   saving: boolean;
-  onSave: (category: CategoryChoice, kind: KindChoice, label: string) => void;
+  /** The month of an income: null returns to the month of its date, undefined changes nothing. */
+  onSave: (category: CategoryChoice, kind: KindChoice, label: string, month: string | null | undefined) => void;
   onCancel: () => void;
   onCreateRule?: ((candidate: RuleCandidate) => void) | undefined;
 }
@@ -1039,11 +1064,47 @@ function decode(value: string): CategoryChoice {
   return { mode: "manual", category_id: value.startsWith("cat:") ? value.slice(4) : null };
 }
 
-function Editor({ row, categories, kindText, saving, onSave, onCancel, onCreateRule }: EditorProps) {
+/** The months to choose from, or null when there is nothing to choose. Only the server knows which categories are income
+ *  of the budget. So they are offered while the entry surely stays such an income: the rules still decide about it, or it
+ *  keeps the category that it has now. */
+function offeredMonths(row: AnalyticsTransaction, choice: CategoryChoice, kind: KindChoice): AnalyticsCountsTowards | null {
+  const staysIncome = choice.mode === "auto" ? row.effective.source !== "manual"
+    : kind === "income" && choice.category_id === row.effective.category_id;
+  return staysIncome ? row.counts_towards ?? null : null;
+}
+
+/** What a save says about the month: null returns to the month of the date, undefined changes nothing. When the bank
+ *  changes an entry, a month chosen before stops counting, but a save that doesn't mention it would bring it back. */
+function monthToSend(row: AnalyticsTransaction, months: AnalyticsCountsTowards | null, month: string | undefined): string | null | undefined {
+  const { stale, budget_period: chosenBefore } = row.annotation;
+  if (months === null) return stale && chosenBefore != null ? null : undefined;
+  if (month === months.period && !stale) return undefined;
+  return month === months.automatic ? null : month;
+}
+
+function MonthField({ months, month, locale, disabled, onChange }: {
+  months: AnalyticsCountsTowards; month: string | undefined; locale: string; disabled: boolean; onChange: (month: string) => void;
+}) {
+  const hint = useId();
+  return (
+    <>
+      <label>{t("budget.transactions.budgetMonth")}
+        <select name="budget_period" value={month} disabled={disabled} aria-describedby={hint}
+          onChange={(event) => { onChange(event.currentTarget.value); }}>
+          {months.choices.map((item) => <option key={item} value={item}>{budgetMonthText(item, months, locale)}</option>)}
+        </select>
+      </label>
+      <p className="budget-muted" id={hint}>{t("budget.transactions.budgetMonthHint")}</p>
+    </>
+  );
+}
+
+function Editor({ row, categories, kindText, locale, saving, onSave, onCancel, onCreateRule }: EditorProps) {
   const [category, setCategory] = useState(encode(currentChoice(row)));
   const kinds = kindChoicesFor(row.credit_debit_indicator);
   const [kind, setKind] = useState<KindChoice>(row.annotation.mode === "manual"
     ? kindChoice(row.annotation.kind, row.credit_debit_indicator) : "auto");
+  const [month, setMonth] = useState(row.counts_towards?.period);
   const [label, setLabel] = useState(oneOffLabel(row));
   const accountCandidate = counterpartyRuleCandidate(row);
   // An archived category stays selectable only as this entry's current classification: the category it shows now,
@@ -1061,8 +1122,11 @@ function Editor({ row, categories, kindText, saving, onSave, onCancel, onCreateR
     setCategory(value);
     if (value === "auto") setKind("auto");
   };
+  const choice = decode(category);
+  const months = offeredMonths(row, choice, kind);
   return (
-    <form className="budget-entry-editor" onSubmit={(event) => { event.preventDefault(); onSave(decode(category), kind, label); }}>
+    <form className="budget-entry-editor"
+      onSubmit={(event) => { event.preventDefault(); onSave(choice, kind, label, monthToSend(row, months, month)); }}>
       <label>{t("budget.transactions.category")}
         <select name="category_id" value={category} disabled={saving} onChange={(event) => { chooseCategory(event.currentTarget.value); }}>
           <option value="auto">{t("budget.transactions.automatic")}</option>
@@ -1078,6 +1142,9 @@ function Editor({ row, categories, kindText, saving, onSave, onCancel, onCreateR
           {kinds.map((item) => <option key={item} value={item}>{kindText(item)}</option>)}
         </select>
       </label>
+      {months === null ? null : (
+        <MonthField months={months} month={month} locale={locale} disabled={saving} onChange={setMonth} />
+      )}
       <label>{t("budget.transactions.oneOffLabel")}
         <input name="one_off_label" type="text" maxLength={80} value={label} disabled={saving}
           onChange={(event) => { setLabel(event.currentTarget.value); }} />
