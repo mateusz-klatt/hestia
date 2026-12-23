@@ -717,6 +717,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "Ίδια ημέρα",
   "budget.receipts.candidateDays": "{days} ημ. διαφορά",
   "budget.receipts.candidateMerchantMatch": "Αντιστοιχία εμπόρου",
+  "budget.receipts.candidateOtherMerchant": "Μπορεί να είναι άλλος έμπορος",
   "budget.receipts.roundingNote": "στρογγυλοποίηση {amount}",
   "budget.receipts.similarAmountNote": "Παρόμοιο ποσό ({amount})",
   "budget.receipts.cashNoLinkNote": "Οι πληρωμές με μετρητά και οι μεικτές πληρωμές δεν μπορούν να παραμείνουν συνδεδεμένες με τραπεζική κίνηση.",

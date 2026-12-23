@@ -716,6 +716,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "نفس اليوم",
   "budget.receipts.candidateDays": "فارق {days} ي",
   "budget.receipts.candidateMerchantMatch": "التاجر متطابق",
+  "budget.receipts.candidateOtherMerchant": "قد يكون تاجرًا آخر",
   "budget.receipts.roundingNote": "تقريب {amount}",
   "budget.receipts.similarAmountNote": "مبلغ مماثل ({amount})",
   "budget.receipts.cashNoLinkNote": "لا يمكن أن تظل المدفوعات النقدية أو المختلطة مرتبطة بقيد بنكي.",

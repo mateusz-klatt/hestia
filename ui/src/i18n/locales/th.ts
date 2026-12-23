@@ -717,6 +717,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "วันเดียวกัน",
   "budget.receipts.candidateDays": "ต่างกัน {days} วัน",
   "budget.receipts.candidateMerchantMatch": "ร้านค้าตรงกัน",
+  "budget.receipts.candidateOtherMerchant": "อาจเป็นร้านค้าอื่น",
   "budget.receipts.roundingNote": "การปัดเศษ {amount}",
   "budget.receipts.similarAmountNote": "จำนวนเงินใกล้เคียง ({amount})",
   "budget.receipts.cashNoLinkNote": "การชำระด้วยเงินสดและการชำระแบบผสมไม่สามารถคงการเชื่อมโยงกับรายการธนาคารได้",

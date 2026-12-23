@@ -256,6 +256,7 @@ class CardPurchaseTests(AnalyticsCase):
         self.assertIsNone(self.match(replace(document, payment_method="mixed")))
         self.ledger("card-and-blik", lines=["Card purchase", "Płatność BLIK Arvid Books"])
         self.ledger("masked-card-and-blik", lines=["Płatność BLIK Arvid Books", "Visa ending in 0123"])
+        self.ledger("cash", lines=["Arvid Books", "BLIK WYPŁATA ATM KRAJOWY"])
         self.set_kind("d", "credit_card")
         self.ledger("credit-account", account="d", lines=["Płatność BLIK Arvid Books"])
         self.assertIsNone(self.match(document))

@@ -90,7 +90,9 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(json.loads(response.body), {"receipt": {"total_amount": "42.91"}})
 
 
-class ReceiptMatchTests(fixtures.AnalyticsCase):
+class ReceiptMatchCase(fixtures.AnalyticsCase):
+    """Receipts and card debits for tests of the suggestions."""
+
     def setUp(self):
         super().setUp()
         self.receipts = BudgetReceiptStore(self.sessions, clock=lambda: self.now, cursor_secret=b"synthetic-only",
@@ -128,6 +130,8 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
         link = {key: candidate[key] for key in ("account_id", "entry_reference", "candidate_token")}
         return fixtures.confirm_values({"draft": detail, "receipt_id": identifier, "version": detail["version"]}, link=link)
 
+
+class ReceiptMatchTests(ReceiptMatchCase):
     def test_fx_candidate_uses_the_regular_invoice_window(self):
         identifier = self.add_receipt(
             document_kind="invoice", invoice_number=_INVOICE_NUMBER, receipt_date=_INVOICE_DATE, due_date=_DUE_DATE,
@@ -360,21 +364,16 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
         exact, = self.candidates(integer)
         self.assertNotIn("match_rule", exact)
 
-    def test_ambiguous_exact_debits_block_round_up(self):
+    def test_equal_amounts_in_other_shops_leave_only_a_round_up_in_the_right_shop(self):
         identifier = self.add_receipt()
-        self.add_card()
+        self.add_card(day=_CARD_DATE)
+        self.assertEqual([item["match_strength"] for item in self.candidates(identifier)], ["strong"])
         self.add_card("exact-a", day=_CARD_DATE, title="Płatność kartą Fikcyjny Targ", amount="42.91")
         self.add_card("exact-b", account="b", day="2026-11-21", title="Płatność kartą Fikcyjna Apteka", amount="42.91")
+        rounded, = self.candidates(identifier)
+        self.assertEqual((rounded["match_rule"], rounded["match_strength"]), ("rounded_up", "medium"))
+        self.change_transaction("a", "card-charge", remittance_information=["Płatność kartą Fikcyjna Stacja"])
         self.assertEqual(self.candidates(identifier), [])
-
-    def test_sole_exact_debit_without_merchant_evidence_beats_round_up(self):
-        identifier = self.add_receipt()
-        self.add_card()
-        self.add_card("exact-charge", title="Płatność kartą Fikcyjny Targ", amount="42.91")
-        exact, = self.candidates(identifier)
-        self.assertEqual(exact["entry_reference"], fixtures.reference_digest("exact-charge"))
-        self.assertEqual(exact["match_strength"], "none")
-        self.assertNotIn("match_rule", exact)
 
     def test_round_up_requires_card_and_date_and_currency(self):
         identifier = self.add_receipt()
@@ -949,7 +948,7 @@ class ReceiptMatchTests(fixtures.AnalyticsCase):
         self.use_card_account()
         identifier = self.add_receipt()
         self.add_card(day=_CARD_DATE)
-        for descriptor in ("Bank transfer", "Cash withdrawal"):
+        for descriptor in ("Bank transfer", "Direct debit"):
             with self.subTest(descriptor=descriptor):
                 self.change_transaction("a", "card-charge", remittance_information=[descriptor])
                 with mock.patch.object(receipt_match_rules, "_uses_card", return_value=True):

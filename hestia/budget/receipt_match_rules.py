@@ -9,11 +9,15 @@ from sqlalchemy import and_, or_, select
 
 from ..db import BudgetReceipt as Receipt
 from .analytics_core import AnalyticsError, canonical_money, compare_money, financial_fingerprint, negate_money, sum_money
-from .receipt_parser import chain_for, fold_text, merchant_score_groups, normalize_shop_name
-from .receipt_reconcile import _bound_date, _json, entry_reference_digest, link_evidence, resolved_party_names_from_metadata
+from .receipt_parser import chain_for, fold_text, merchant_score_groups, merchant_word_tokens, normalize_shop_name
+from .receipt_reconcile import (_bound_date, _json, bank_category_code, entry_reference_digest, link_evidence,
+                                resolved_party_names_from_metadata)
 
 MIN_DOCUMENT_ID_LENGTH = 6
 _REMITTANCE_SECTION = re.compile(r"(?<=\s)[-–—](?=\s)|[;|]")
+# Card schemes' category codes for cash: 6011 is a cash machine, 6010 the counter of a bank.
+_CASH_CATEGORY_CODES = frozenset({"6010", "6011"})
+_CASH_WORDS = re.compile(r"\b(?:atm|blik|card|cash|bankoma\w*|gotowk\w*|kart\w*)\b")
 
 
 def invoice_number_pattern(invoice_number):
@@ -74,6 +78,21 @@ def _distinctive_merchant_hit(row, payload, creditor, debtor):
         chain=chain_for(row.raw_shop_name, row.raw_nip), groups=groups, generic_tokens=generic_tokens,
         is_gateway=False, id_hit=False,
     )["distinctive_score"] > 0
+
+
+def withdraws_cash(lines, category_code=None):
+    """True when a debit paid out cash. The bank's category code decides, or its text if there is no code."""
+    if category_code is not None:
+        return category_code in _CASH_CATEGORY_CODES
+    if not isinstance(lines, list):
+        return False
+    texts = [" ".join(merchant_word_tokens(line)) for line in lines]
+    if any(text.startswith(("zakup ", "platnosc ")) for text in texts):
+        return False  # A purchase can pay out cash as well.
+    text = " ".join(texts)
+    return "cash advance" in text or (
+        not {"wyplata", "withdrawal"}.isdisjoint(text.split()) and _CASH_WORDS.search(text) is not None
+    )
 
 
 def debit_in_round_up_window(payload, target):
@@ -253,6 +272,9 @@ def rounded_up_candidates(store, session, owner, row, total, scope_accounts, *, 
         except (AnalyticsError, ValueError, TypeError, KeyError, RecursionError, AttributeError):
             continue
         if match is None:
+            continue
+        payload, *_, fingerprint = match
+        if withdraws_cash(payload.get("remittance_information"), bank_category_code(metadata, owner, fingerprint)):
             continue
         if occupied or sole is not None:
             return []

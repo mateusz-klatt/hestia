@@ -51,7 +51,7 @@ from .receipt_fx import (accepted_fx_details, fx_candidate, fx_link_evidence, is
 from .receipt_group_solver import MAX_GROUP_POOL, MAX_GROUP_PROPOSALS, find_receipt_groups
 from .receipt_match_rules import (MIN_DOCUMENT_ID_LENGTH, debit_in_round_up_window, has_exact_debit_peer, invoice_number_pattern,
                                   remittance_has_invoice_number, round_up_card_debit, rounded_up_candidates, rounding_delta,
-                                  stored_rounding_delta)
+                                  stored_rounding_delta, withdraws_cash)
 from .receipt_parser import (GATEWAY_PHRASE_TOKENS, GATEWAY_TOKENS, _IBAN_COUNTRY_SPECS, _IBAN_MAX, _IBAN_MIN,
                              _REMOVED, _STOP_TOKENS,
                              CONFIRMED_TEXT_TTL_SECONDS, MAX_RECEIPT_LINES, PAYMENT_METHODS, RECEIPT_DRAFT_TTL_SECONDS,
@@ -60,7 +60,8 @@ from .receipt_parser import (GATEWAY_PHRASE_TOKENS, GATEWAY_TOKENS, _IBAN_COUNTR
                              merchant_tokens, merchant_word_tokens, normalize_shop_name, parse_receipt,
                              redact_digit_field, strip_legal_forms, valid_nip, validate_confirm,
                              validate_confirm_line_totals, validate_draft)
-from .receipt_reconcile import (_fingerprint, _payload_party_name, audit_payload, entry_reference_digest, evidence_json,
+from .receipt_reconcile import (_fingerprint, _payload_party_name, audit_payload, bank_category_code,
+                                entry_reference_digest, evidence_json,
                                 erase_receipt_audit, group_audit_payload, group_link_evidence, link_evidence,
                                 resolved_party_names, resolved_party_names_from_metadata, transaction_party_names,
                                 write_audit, write_group_audit)
@@ -1181,16 +1182,18 @@ def _related_evidence(source, target, payload, source_order, target_order, sourc
     return False
 
 
-def _exact_debit_payload(raw_payload, currency, total):
+def _exact_debit_payload(owner, transaction, metadata, currency, total):
     try:
-        payload = _json(raw_payload)
+        payload = _json(transaction.payload_json)
         if (not isinstance(payload, dict) or payload.get("status") != "BOOK"
                 or payload.get("currency") != currency
                 or payload.get("credit_debit_indicator") != "DBIT"
                 or canonical_money(payload.get("amount")) != total):
             return None
-        financial_fingerprint(payload)
+        fingerprint = financial_fingerprint(payload)
     except (AnalyticsError, ValueError, TypeError, RecursionError):
+        return None
+    if withdraws_cash(payload.get("remittance_information"), bank_category_code(metadata, owner, fingerprint)):
         return None
     return payload
 
@@ -1809,23 +1812,23 @@ class BudgetReceiptStore(BudgetHTTPStore):
         account_ids = _enabled_account_ids(session, owner, require_enabled_connection=False)
         linked_key = (getattr(row, "linked_account_id", None), getattr(row, "linked_entry_ref", None))
         exact_debits = {}
-        for tx, _ in self._candidate_rows(
-            session, owner, include_receipt_id=include_receipt_id,
+        for tx, _, metadata in self._candidate_rows(
+            session, owner, include_receipt_id=include_receipt_id, with_metadata=True,
             date_probe=_indexed_date_probe(account_ids, ranges),
         ):
             tx_key = (tx.account_id, tx.entry_reference)
             if tx_key in (debit_key, linked_key):
                 continue
-            payload = _exact_debit_payload(tx.payload_json, row.currency, total)
+            payload = _exact_debit_payload(owner, tx, metadata, row.currency, total)
             if payload is not None:
                 exact_debits[tx_key] = payload
         return exact_debits
 
     def _has_unlinked_exact_debit(self, session, owner, scoped, currency, total, start, end):
-        for tx, _ in self._candidate_rows(
-            session, owner, date_probe=_indexed_date_probe(scoped, [(start, end)]),
+        for tx, _, metadata in self._candidate_rows(
+            session, owner, with_metadata=True, date_probe=_indexed_date_probe(scoped, [(start, end)]),
         ):
-            payload = _exact_debit_payload(tx.payload_json, currency, total)
+            payload = _exact_debit_payload(owner, tx, metadata, currency, total)
             if payload is not None and any(
                 _valid_date(val) and start <= date.fromisoformat(val) <= end
                 for val in map(payload.get, _BANK_DATE_FIELDS)
@@ -2027,6 +2030,11 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 fingerprint = financial_fingerprint(payload)
             except AnalyticsError:
                 continue
+            # A person can still choose a withdrawal by hand, so a link to one stays visible.
+            if direction == "DBIT" and tx_key != linked_key and withdraws_cash(
+                payload.get("remittance_information"), bank_category_code(metadata, owner, fingerprint),
+            ):
+                continue
             exact_debit = not cross_currency and direction == "DBIT" and tx_amount == total and tx_key != linked_key
             if exact_debit and _in_exact_suggestion_window(row, bank_distance):
                 nearby_exact_count += 1
@@ -2108,6 +2116,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
                     weak_candidate = (tx_key, item, payload)
             else:
                 ranked.append(item)
+        has_evidence = bool(ranked)
         if weak_candidate is not None and nearby_exact_count == 1:
             tx_key, item, payload = weak_candidate
             if not self._sole_debit_for_another_receipt(
@@ -2121,11 +2130,14 @@ class BudgetReceiptStore(BudgetHTTPStore):
         # Rank across all matching rows before slicing MAX_CANDIDATES so hits and current link survive the cap.
         # Break equal-reference ties by account to match the default composite probe order.
         ranked.sort(key=lambda item: item[:-1])
-        # Ambiguous exact debits still take priority even when no suggestion is shown.
-        if not ranked and self._extended_matching and nearby_exact_count == 0:
-            candidates = rounded_up_candidates(self, session, owner, row, total, scope_accounts, now=cutoff)
-        else:
-            candidates = [item[-1] for item in ranked[:limit]]
+        candidates = [item[-1] for item in ranked[:limit]]
+        if not has_evidence and self._extended_matching:
+            rounded = rounded_up_candidates(self, session, owner, row, total, scope_accounts, now=cutoff)
+            if nearby_exact_count:
+                # The same amount elsewhere doesn't rule out a round-up in the right shop, but a person has to decide.
+                rounded = [{**candidate, "match_strength": "medium"} for candidate in rounded
+                           if candidate["merchant_token_hit"]]
+            candidates = rounded + candidates
         fx_ranked.sort(key=lambda item: item[:-1])
         remaining = len(fx_ranked) if limit is None else limit - len(candidates)
         self._mark_fx_ambiguity(session, owner, row, fx_ranked, limit=remaining, now=cutoff)
@@ -3194,6 +3206,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
                 if distance is None:
                     continue
                 fingerprint = financial_fingerprint(payload)
+                if direction == "DBIT" and withdraws_cash(
+                    payload.get("remittance_information"), bank_category_code(metadata, owner, fingerprint),
+                ):
+                    continue
                 creditor, debtor = resolved_party_names_from_metadata(owner, payload, fingerprint, metadata)
                 bank_ev = link_evidence(
                     owner, transaction.account_id, transaction.entry_reference, payload,

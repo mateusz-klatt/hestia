@@ -716,6 +716,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "Aceeași zi",
   "budget.receipts.candidateDays": "{days} z diferență",
   "budget.receipts.candidateMerchantMatch": "Comerciant potrivit",
+  "budget.receipts.candidateOtherMerchant": "Poate fi alt comerciant",
   "budget.receipts.roundingNote": "rotunjire {amount}",
   "budget.receipts.similarAmountNote": "Sumă similară ({amount})",
   "budget.receipts.cashNoLinkNote": "Plățile în numerar și mixte nu pot rămâne asociate unei tranzacții bancare.",

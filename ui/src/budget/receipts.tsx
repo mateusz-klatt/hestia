@@ -64,6 +64,7 @@ import {
   isUnparsedManualForwardStub,
   keepCandidateBinding,
   keepEvidenceMatches,
+  mayBeOtherMerchant,
   merchantBulkGroups,
   mergeReceiptRows,
   normalizeDecimalInput,
@@ -310,6 +311,12 @@ function candidateAmountNote(candidate: ReceiptCandidate, locale: string): strin
     return t("budget.receipts.similarAmountNote", { amount: `${sign}${amount}` });
   }
   return roundingNote(candidate.rounding_delta, candidate.currency, locale);
+}
+
+function OtherMerchantNote({ candidate }: { candidate: ReceiptCandidate }) {
+  return mayBeOtherMerchant(candidate)
+    ? <><br /><strong>{t("budget.receipts.candidateOtherMerchant")}</strong></>
+    : null;
 }
 
 function gatewayChips(receipt: Pick<ReceiptSummary, "gateway_status" | "has_document" | "payee_host">) {
@@ -3831,6 +3838,7 @@ function ReceiptDetailDrawer({
                         {accountText}
                         {` (${daysText})`}
                         {amountNote === null ? "" : ` · ${amountNote}`}
+                        <OtherMerchantNote candidate={candidate} />
                       </span>
                       <strong className={candidate.credit_debit_indicator === "DBIT" ? "is-debit" : "is-credit"}>
                         {amountText}
@@ -4511,6 +4519,7 @@ function ReceiptDetailDrawer({
                             {` (${daysText})`}
                             {candidate.merchant_token_hit ? ` · ${t("budget.receipts.candidateMerchantMatch")}` : ""}
                             {amountNote === null ? "" : ` · ${amountNote}`}
+                            <OtherMerchantNote candidate={candidate} />
                             {candidate.fx == null ? null : (
                               <ReceiptFxDetails fx={candidate.fx} ambiguous={candidate.match_strength === "ambiguous"} locale={locale} />
                             )}

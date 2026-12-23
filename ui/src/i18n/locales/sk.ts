@@ -716,6 +716,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "Rovnaký deň",
   "budget.receipts.candidateDays": "rozdiel {days} d",
   "budget.receipts.candidateMerchantMatch": "Obchodník súhlasí",
+  "budget.receipts.candidateOtherMerchant": "Môže ísť o iného obchodníka",
   "budget.receipts.roundingNote": "zaokrúhlenie {amount}",
   "budget.receipts.similarAmountNote": "Podobná suma ({amount})",
   "budget.receipts.cashNoLinkNote": "Platby v hotovosti a kombinované platby nemôžu zostať prepojené s bankovou transakciou.",

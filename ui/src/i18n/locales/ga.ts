@@ -717,6 +717,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "An lá céanna",
   "budget.receipts.candidateDays": "difríocht {days} l",
   "budget.receipts.candidateMerchantMatch": "Ceannaí comhoiriúnach",
+  "budget.receipts.candidateOtherMerchant": "D’fhéadfadh gur ceannaí eile é",
   "budget.receipts.roundingNote": "slánú {amount}",
   "budget.receipts.similarAmountNote": "Méid comhchosúil ({amount})",
   "budget.receipts.cashNoLinkNote": "Ní féidir le híocaíochtaí airgid thirim ná measctha fanacht nasctha le hiontráil bhainc.",

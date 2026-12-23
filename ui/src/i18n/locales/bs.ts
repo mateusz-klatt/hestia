@@ -716,6 +716,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "Isti dan",
   "budget.receipts.candidateDays": "{days} d razlike",
   "budget.receipts.candidateMerchantMatch": "Trgovac odgovara",
+  "budget.receipts.candidateOtherMerchant": "Možda je drugi trgovac",
   "budget.receipts.roundingNote": "zaokruživanje {amount}",
   "budget.receipts.similarAmountNote": "Sličan iznos ({amount})",
   "budget.receipts.cashNoLinkNote": "Gotovinska i mješovita plaćanja ne mogu ostati povezana s bankovnom transakcijom.",
