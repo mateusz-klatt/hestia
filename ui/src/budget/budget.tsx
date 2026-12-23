@@ -124,6 +124,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
   const [logoutFailed, setLogoutFailed] = useState(false);
   const [connections, setConnections] = useState<BudgetConnection[]>([]);
   const [capabilities, setCapabilities] = useState<BudgetCapabilities | null>(null);
+  const [linkCheckFailing, setLinkCheckFailing] = useState(false);
   const [authorization, setAuthorization] = useState<AuthorizationCapabilities | null>(null);
   const [authorizationLocked, setAuthorizationLocked] = useState(true);
   const authorizationLockedRef = useRef(true);
@@ -210,6 +211,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       setReceiptEpoch(receiptEpochRef.current);
       setCommittedPrincipal(principal);
       setConnections([]); setAccounts([]); setJobs([]); setDetail(null); setCapabilities(null); setBusy(new Set());
+      setLinkCheckFailing(false);
       api.setAuthorizationLocked(true);
       authorizationLockedRef.current = true;
       setAuthorization(null); setAuthorizationLocked(true);
@@ -266,6 +268,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     receiptUnavailableRef.current = false;
     setSessionEpoch((current) => current + 1);
     setConnections([]); setAccounts([]); setJobs([]); setDetail(null); setCapabilities(null); setBusy(new Set());
+    setLinkCheckFailing(false);
     setAuthLock(true);
     setAuthorization(null); setDeviceAccess(true); setDeviceUnavailable(false);
     setReceiptAccess(true); setReceiptUnavailable(false);
@@ -368,6 +371,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     }
     setConnections((current) => newer(current, connected.data.connections));
     setCapabilities(connected.data.capabilities);
+    setLinkCheckFailing(connected.data.receipt_link_check_failing === true);
     setAccounts((current) => newer(current, listed.data.accounts));
     if (queued === null) setJobs([]);
     else if (queued.ok) setJobs(queued.data.jobs);
@@ -1040,6 +1044,9 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
         <LoginQr key={`login-qr:${principal ?? ""}`} api={api} onAccessLoss={barrier} />
         {canManageDevices ? <ReceiptDevices key={principal ?? ""} api={api} locale={locale} revision={revision}
           onAccessLoss={deviceBarrier} focusRevision={devicesFocus} /> : null}
+        {linkCheckFailing ? (
+          <ul className="budget-facts"><li className="budget-warn">{t("budget.main.receiptLinksUnchecked")}</li></ul>
+        ) : null}
         {connections.length === 0 ? <p className="budget-status">{t("budget.main.empty")}</p> : null}
         {connections.map((connection) => {
           const job = latestJob(jobs, connection.id);

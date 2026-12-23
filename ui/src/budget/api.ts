@@ -86,6 +86,8 @@ const ACCOUNT_HOLDER_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: ACCOUNT_HOL
 /** Adds the month-end forecast to the current month (#561). */
 const MONTH_FORECAST_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.111.0" } as const;
 const MONTH_RESULT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.113.0" } as const;
+/** Adds whether the check of the links between receipts and payments keeps failing (#620). */
+const RECEIPT_LINK_CHECK_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.121.0" } as const;
 
 export interface ReceiptDevice {
   token_id: string;
@@ -144,7 +146,12 @@ async function request<T>(target: URL, init: RequestInit = {}): Promise<BudgetRe
   return parseErrorBody(response.status, body);
 }
 
-export interface ConnectionsData { connections: BudgetConnection[]; capabilities: BudgetCapabilities }
+export interface ConnectionsData {
+  connections: BudgetConnection[];
+  capabilities: BudgetCapabilities;
+  /** Missing for a delegate and on servers before 0.121.0. */
+  receipt_link_check_failing?: boolean;
+}
 
 export interface OwnBudgetAuthorization {
   permissions: string[]; can_view: boolean; can_use_receipts: boolean; can_manage_devices: boolean;
@@ -371,7 +378,7 @@ export function createBudgetApi(expectedActor: string | null = null) {
   issueQrLoginCode: (origin: string) => call<components["schemas"]["QrCodeResult"]>(apiUrl("auth/qr-code"), {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ origin }),
   }, true),
-  connections: () => call<ConnectionsData>(url("connections")),
+  connections: () => readVersionedAnalytics<ConnectionsData>(url("connections"), RECEIPT_LINK_CHECK_CONTRACT_HEADERS),
   accounts: (connectionId?: string) =>
     runGated<{ accounts: BudgetAccount[] }>(
       url("accounts", { connection_id: connectionId }),
