@@ -316,12 +316,19 @@ MONTH_RESULT_VERSION = tuple(int(part) for part in MONTH_RESULT_VERSION_LABEL.sp
 #          X-Hestia-Contract-Version. No migration.
 RECEIPT_CANDIDATE_TEXT_VERSION_LABEL = "0.114.0"
 RECEIPT_CANDIDATE_TEXT_VERSION = tuple(int(part) for part in RECEIPT_CANDIDATE_TEXT_VERSION_LABEL.split("."))
+# 0.115.0: POST /api/auth/device-token also accepts an ended or revoked prior_token. It says which phone is asking, so a
+#          phone that was taken out of the alarm can't come back by itself (#606). GET /api/auth/features adds
+#          device_token_renewal. Negotiated. No migration.
+PHONE_RENEWAL_VERSION_LABEL = "0.115.0"
+PHONE_RENEWAL_VERSION = tuple(int(part) for part in PHONE_RENEWAL_VERSION_LABEL.split("."))
 # 0.116.0: the month that an income counts towards (#562): ``budget_period`` on the annotation, ``counts_towards`` on
 #          the transactions and ``income_suggestions`` on the monthly budget, negotiated via X-Hestia-Contract-Version
 #          (migration 0062).
 INCOME_MONTH_VERSION_LABEL = "0.116.0"
 INCOME_MONTH_VERSION = tuple(int(part) for part in INCOME_MONTH_VERSION_LABEL.split("."))
 CONTRACT_VERSION = INCOME_MONTH_VERSION_LABEL
+_PHONE_RENEWAL_NOTE = f" From {PHONE_RENEWAL_VERSION_LABEL}, prior_token may have ended or been revoked."
+_PHONE_RENEWAL_FEATURE_NOTE = f" Request device_token_renewal from {PHONE_RENEWAL_VERSION_LABEL} in the same way."
 _MONTH_FORECAST_NOTE = (
     f" From {MONTH_FORECAST_VERSION_LABEL}, X-Hestia-Contract-Version adds forecast to the current month: what will be "
     "left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.")
@@ -1603,6 +1610,12 @@ class AuthFeatures(BaseModel):
         description="Whether native device tokens can carry budget.edit and call the analytics write routes "
                     "(except inbox-mark). Available from 0.95.0.",
     )] = False
+    device_token_renewal: Annotated[bool, Field(
+        default=False, json_schema_extra=_OMIT,
+        description="Whether a phone can send an ended or revoked prior_token to get a new device token. Available from "
+                    f"{PHONE_RENEWAL_VERSION_LABEL}. Check this before you send that version to the exchange: an older "
+                    "server doesn't know the version and answers 400 to presence_opt_in.",
+    )] = False
 
 
 class AuthErrorDetail(BaseModel):
@@ -1641,7 +1654,18 @@ class QrRedeemSuccess(BaseModel):
 class AuthDeviceTokenRequest(BaseModel):
     model_config = _STRICT
     device_name: Annotated[str, Field(min_length=1, max_length=64)]
-    prior_token: Annotated[str | None, Field(default=None, json_schema_extra=_OMIT)] = None
+    prior_token: Annotated[str | None, Field(default=None, json_schema_extra=_OMIT, description=(
+        "The last device token of this phone. A live one is rotated: token_id stays, and its permissions never grow. "
+        f"From {PHONE_RENEWAL_VERSION_LABEL} it may also have ended or been revoked. The answer is then a new token "
+        "with a new token_id, and the app replaces the old one with it. The new one has presence.report only if "
+        "presence_opt_in is true and the old one still had it when it ended. If the app asked for it and the answer "
+        "doesn't have it, this phone is out of the alarm: it was removed, its token was revoked (also by a new "
+        "password, a disabled account or a changed role), or an earlier answer to the same request got lost. The app "
+        "then tells the person and never asks for presence again by itself. Only the person turns it on again, with an "
+        "exchange that has presence_opt_in and no prior_token. If no permission is left, the answer is 403 "
+        "budget_forbidden. An unknown token, or one of another person or budget, gives 409 device_token_prior_invalid. "
+        f"So does an ended or revoked one before {PHONE_RENEWAL_VERSION_LABEL}. After this 409, leave out prior_token "
+        "and presence_opt_in, because the phone may have been removed from the alarm."))] = None
     presence_opt_in: Annotated[bool, Field(
         description="From 0.90.0, request presence.report and enroll the device when true. "
                     "Omit or send false to exchange without presence. A person may have several reporting "
@@ -1653,7 +1677,9 @@ class AuthDeviceTokenRequest(BaseModel):
 class AuthDeviceTokenResult(BaseModel):
     model_config = _READ
     token: str
-    token_id: str
+    token_id: Annotated[str, Field(
+        description="Stays the same if a live prior_token was rotated. Otherwise it is new, also after a prior_token "
+                    "that had ended or was revoked.")]
     scope: Literal["receipts", "device"]
     actor: str
     owner: str
@@ -6706,7 +6732,7 @@ def build_openapi() -> dict:
                                        "Request receipt_device_evidence from 0.74.0 with the same negotiation. "
                                        "Request receipt_device_group_detail from 0.81.0 with the same negotiation. "
                                        "Request budget_delegated_read from 0.87.0 with the same negotiation."
-                                       + _DELEGATED_EDIT_NOTES["features"],
+                                       + _DELEGATED_EDIT_NOTES["features"] + _PHONE_RENEWAL_FEATURE_NOTE,
                         "schema": contract_version_schema,
                     }],
                     "responses": {
@@ -6771,7 +6797,7 @@ def build_openapi() -> dict:
                         "description": "From 0.87.0, a delegate's token may also carry the delegated budget.view and "
                                        "budget.receipts.match. An omitted, invalid, or older version issues the "
                                        "pre-0.87.0 permissions, and rotation never widens."
-                                       + _DELEGATED_EDIT_NOTES["exchange"],
+                                       + _DELEGATED_EDIT_NOTES["exchange"] + _PHONE_RENEWAL_NOTE,
                         "schema": contract_version_schema,
                     }],
                     "requestBody": {"required": True,
