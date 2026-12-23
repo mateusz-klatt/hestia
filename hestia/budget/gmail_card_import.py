@@ -248,8 +248,6 @@ def _existing_document(session, owner, invoice, provenance):
 def _duplicate_rfc(store, session, owner, rfc_hmac):
     from .gmail_store import _linked_manual_forward
 
-    if rfc_hmac is None:
-        return False
     if store._duplicate(session, owner, rfc_hmac):
         return True
     return session.scalar(select(BudgetGmailMessage.gmail_id_hmac).where(
