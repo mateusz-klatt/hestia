@@ -31,14 +31,16 @@ _COMBINED_REPAYMENT_FEE = re.compile(
     rf"(?:{_REPAYMENT_TERM}|\b(?:MORTGAGE|LOAN)\b)[^/\n]{{0,40}}{_JOINER}[^/\n]{{0,40}}{_FEE.pattern}"
     rf"|{_FEE.pattern}[^/\n]{{0,40}}{_JOINER}[^/\n]{{0,40}}{_REPAYMENT_TERM}"
 )
-# Banks also list the commission as one part of an instalment. Such a debit isn't a fee when a Polish title names
-# the loan first ("SPLATA KREDYTU 123 PROWIZJA 0,00"), when it lists the principal, or when the fee is zero.
-# "KREDYT 123 PROWIZJA ZA ..." says what the bank charges for, so it stays a fee.
+# Banks also list the commission as one part of an instalment, often on a line of its own. Such a debit isn't a fee
+# when a Polish title starts with the instalment ("SPLATA KREDYTU 123 PROWIZJA 10,00") or the loan ("KREDYT 123
+# PROWIZJA 10,00"), when it lists the principal, or when the fee is zero. "KREDYT 123 PROWIZJA ZA ..." says what the
+# bank charges for, so it stays a fee.
 _FEE_AS_PART = re.compile(
-    r"\b(?:RAT[AY]|SPLAT[AY]|KREDYT[A-Z]*|POZYCZK[A-Z]*|LEASING[A-Z]*)\b.{0,160}"
+    rf"\b(?:RAT[AY]|SPLAT[AY])\b[\s\S]{{0,160}}{_FEE.pattern}"
+    r"|\b(?:KREDYT[A-Z]*|POZYCZK[A-Z]*|LEASING[A-Z]*)\b[\s\S]{0,160}"
     r"\b(?:PROWIZJ[A-Z]*|OPLAT[A-Z]*\s+(?:MANIPULACYJN[A-Z]*|KREDYTOW[A-Z]*|BANKOW[A-Z]*))\b(?!\s+(?:ZA|OD)\b)"
     r"|\b(?:KAPITAL[A-Z]*|PRINCIPAL)\b"
-    rf"|{_FEE.pattern}\W*(?:(?:PLN|EUR|GBP|USD|CHF)\W+)?0+(?:[.,]0+)?(?![.,]?[0-9])"
+    rf"|{_FEE.pattern}\W*(?:(?:PLN|EUR|GBP|USD|CHF)\W*)?0+(?:[.,]0+)?(?![.,]?[0-9])"
 )
 _INSURANCE = r"\b(?:U?BEZP(?:IECZENI[A-Z]*)?|INSURANCE)\b"
 _LOAN_INSURANCE_TERM = rf"(?:{_INSURANCE}|\bPOLIC(?:Y|IES)\b)"

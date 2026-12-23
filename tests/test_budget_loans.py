@@ -570,6 +570,8 @@ class LoansPureTests(unittest.TestCase):
     def test_an_instalment_that_lists_a_commission_is_paid_and_counted_once(self):
         for title in (
             "SPŁATA KREDYTU NR 1234567890 PROWIZJA 0,00",
+            "SPŁATA KREDYTU NR 1234567890\nPROWIZJA 10,00",
+            "SPŁATA KREDYTU NR 1234567890 OPŁATA ZA OBSŁUGĘ 5,00",
             "SPŁATA KREDYTU NR 1234567890 KAPITAŁ 890,00 ODSETKI 100,00 PROWIZJA 10,00",
             "RATA KREDYTU NR 1234567890, OPŁATA BANKOWA 0,00",
         ):
