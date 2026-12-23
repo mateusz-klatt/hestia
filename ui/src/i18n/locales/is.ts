@@ -468,6 +468,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Sjálfvirk uppfærsla",
   "budget.main.backgroundOff": "sjálfvirk uppfærsla er óvirk á þjóninum",
   "budget.main.attention": "Athugið: sjálfvirk uppfærsla stöðvaðist — uppfærðu handvirkt; hugsanlega þarf að tengjast aftur.",
+  "budget.main.receiptLinksUnchecked": "Hestia gat ekki athugað tengingar milli kvittana og greiðslna. Sumar þeirra gætu verið úreltar.",
   "budget.main.renewal": "Bankasamþykki rennur brátt út",
   "budget.main.validUntil": "Samþykki gildir til: {date}",
   "budget.main.lastSuccess": "Síðasta heildaruppfærsla: {when}",

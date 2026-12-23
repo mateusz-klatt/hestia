@@ -469,6 +469,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Αυτόματη ενημέρωση",
   "budget.main.backgroundOff": "η αυτόματη ενημέρωση είναι απενεργοποιημένη στον διακομιστή",
   "budget.main.attention": "Προσοχή: η αυτόματη ενημέρωση σταμάτησε — ενημερώστε χειροκίνητα· ίσως χρειαστεί επανασύνδεση.",
+  "budget.main.receiptLinksUnchecked": "Το Hestia δεν μπόρεσε να ελέγξει τις συνδέσεις μεταξύ αποδείξεων και πληρωμών. Ορισμένες από αυτές ενδέχεται να μην είναι ενημερωμένες.",
   "budget.main.renewal": "Η τραπεζική συγκατάθεση λήγει σύντομα",
   "budget.main.validUntil": "Η συγκατάθεση ισχύει έως: {date}",
   "budget.main.lastSuccess": "Τελευταία πλήρης ενημέρωση: {when}",

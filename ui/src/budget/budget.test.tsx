@@ -206,6 +206,25 @@ describe("budget view states", () => {
     expect(host.textContent).not.toContain("Synthetic Current");
   });
 
+  it("says once that receipt links may be out of date, only while their check keeps failing", async () => {
+    const api = fakeApi();
+    const answer = (state: { receipt_link_check_failing?: boolean }) => api.connections.mockImplementation(() =>
+      ok({ connections: [connection, { ...connection, id: "second" }], capabilities, ...state }));
+    const warnings = () => [...host.querySelectorAll(".budget-warn")].map((item) => item.textContent);
+    answer({});
+    await render(api);
+    expect(warnings()).toEqual([]);
+    for (const healthy of [{ receipt_link_check_failing: false }, {}]) {
+      answer({ receipt_link_check_failing: true });
+      await click(button("Reload"));
+      expect(warnings()).toEqual([
+        "Hestia couldn’t check the links between receipts and payments. Some of them may be out of date."]);
+      answer(healthy);
+      await click(button("Reload"));
+      expect(warnings()).toEqual([]);
+    }
+  });
+
   it("keeps the rest of the budget when a view can't be drawn, and tries again after a reload", async () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const api = fakeApi();

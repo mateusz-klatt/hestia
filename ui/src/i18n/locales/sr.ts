@@ -468,6 +468,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Аутоматско освежавање",
   "budget.main.backgroundOff": "аутоматско освежавање онемогућено је на серверу",
   "budget.main.attention": "Пажња: аутоматско освежавање је заустављено — освежите ручно; можда ће бити потребно поновно повезивање.",
+  "budget.main.receiptLinksUnchecked": "Hestia није могла да провери везе између фискалних рачуна и плаћања. Неке од њих можда нису ажурне.",
   "budget.main.renewal": "Сагласност банци ускоро истиче",
   "budget.main.validUntil": "Сагласност важи до: {date}",
   "budget.main.lastSuccess": "Последње потпуно освежавање: {when}",

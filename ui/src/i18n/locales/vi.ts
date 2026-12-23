@@ -469,6 +469,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Tự động cập nhật",
   "budget.main.backgroundOff": "chức năng tự động cập nhật đã bị tắt trên máy chủ",
   "budget.main.attention": "Lưu ý: cập nhật tự động đã dừng — hãy cập nhật thủ công; có thể cần kết nối lại.",
+  "budget.main.receiptLinksUnchecked": "Hestia không thể kiểm tra các liên kết giữa biên lai và khoản thanh toán. Một số liên kết có thể đã cũ.",
   "budget.main.renewal": "Chấp thuận ngân hàng sắp hết hạn",
   "budget.main.validUntil": "Chấp thuận có hiệu lực đến: {date}",
   "budget.main.lastSuccess": "Lần cập nhật đầy đủ gần nhất: {when}",

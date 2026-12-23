@@ -468,6 +468,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Actualizare automată",
   "budget.main.backgroundOff": "actualizarea automată este dezactivată pe server",
   "budget.main.attention": "Atenție: actualizarea automată s-a oprit — actualizați manual; poate fi necesară reconectarea.",
+  "budget.main.receiptLinksUnchecked": "Hestia nu a putut verifica asocierile dintre bonuri și plăți. Unele dintre ele pot fi învechite.",
   "budget.main.renewal": "Consimțământul bancar expiră în curând",
   "budget.main.validUntil": "Consimțământ valabil până la: {date}",
   "budget.main.lastSuccess": "Ultima actualizare completă: {when}",

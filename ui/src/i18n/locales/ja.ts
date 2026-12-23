@@ -469,6 +469,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "自動更新",
   "budget.main.backgroundOff": "サーバーで自動更新が無効になっています",
   "budget.main.attention": "注意：自動更新が停止しました — 手動で更新してください。再接続が必要な場合があります。",
+  "budget.main.receiptLinksUnchecked": "Hestiaはレシートと支払いのリンクを確認できませんでした。一部のリンクが古い可能性があります。",
   "budget.main.renewal": "銀行への同意がまもなく失効します",
   "budget.main.validUntil": "同意の有効期限：{date}",
   "budget.main.lastSuccess": "前回の完全な更新：{when}",

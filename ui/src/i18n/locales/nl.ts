@@ -467,6 +467,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Automatisch bijwerken",
   "budget.main.backgroundOff": "automatisch bijwerken is uitgeschakeld op de server",
   "budget.main.attention": "Let op: automatisch bijwerken is gestopt — werk handmatig bij; opnieuw verbinden kan nodig zijn.",
+  "budget.main.receiptLinksUnchecked": "Hestia kon de koppelingen tussen bonnen en betalingen niet controleren. Sommige kunnen verouderd zijn.",
   "budget.main.renewal": "Banktoestemming verloopt binnenkort",
   "budget.main.validUntil": "Toestemming geldig tot: {date}",
   "budget.main.lastSuccess": "Laatste volledige update: {when}",

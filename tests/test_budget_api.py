@@ -445,6 +445,37 @@ class BudgetAPITests(unittest.IsolatedAsyncioTestCase):
                     else:
                         self.assertNotIn("holder", payload)
 
+    async def test_a_failing_receipt_link_check_is_sent_to_clients_that_know_it(self):
+        async def read(version=api_contract.RECEIPT_LINK_CHECK_VERSION_LABEL, user="alice"):
+            headers = self.headers(user) | ({} if version is None else {"X-Hestia-Contract-Version": version})
+            response = await self.get("connections", headers=headers)
+            self.assertEqual(response.status, 200, await response.text())
+            body = await response.json()
+            api_contract.BudgetConnections.model_validate(body)
+            return body
+
+        def import_again():
+            self.store.commit_snapshot("bank", snapshot(transaction("alice-entry"), account_hash=PRIVATE_A,
+                                                        valid_until=web._now() + 31536000))
+
+        with mock.patch("hestia.budget.store.outdated_receipt_links", side_effect=ValueError), \
+                self.assertLogs("hestia.budget.store", "WARNING"):
+            import_again()
+            for seconds in (100, 1000):
+                self.assertIs((await read())["receipt_link_check_failing"], False)
+                BudgetStore(self.sessions, clock=lambda now=web._now() + seconds: now).check_receipt_links()
+        failing = await read()
+        self.assertIs(failing["receipt_link_check_failing"], True)
+        bank, = failing["connections"]
+        self.assertEqual((bank["last_error"], bank["attention"]), (None, None))
+        for older in (None, api_contract.MONTH_RESULT_VERSION_LABEL):
+            self.assertNotIn("receipt_link_check_failing", await read(older))
+        self.assertIs((await read(user="bob"))["receipt_link_check_failing"], False)
+        unknown = await self.get("connections", headers={**self.headers(), "X-Hestia-Contract-Version": "999.0.0"})
+        self.assertEqual(unknown.status, 400)
+        import_again()
+        self.assertIs((await read())["receipt_link_check_failing"], False)
+
     async def test_browser_mutations_reject_any_authorization_and_wrong_origin(self):
         account = await self.account()
         body = {"account_id": self.alice_id, "selected": False, "expected_version": account["control_version"]}

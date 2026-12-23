@@ -1476,6 +1476,15 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
                 for token in hidden:
                     self.assertNotIn(token, rendered, token)
 
+    async def test_a_delegate_does_not_see_the_owners_failing_receipt_link_check(self):
+        self.grant(*FULL)
+        with mock.patch.object(views, "link_check_failing", return_value=True):
+            for user, sees_it in (("owner", True), ("member", False)):
+                headers = self.cookie(user, version=api_contract.CONTRACT_VERSION)
+                response = await self.get(api.PREFIX + "/connections", headers)
+                self.assertEqual(response.status, 200, await response.text())
+                self.assertEqual("receipt_link_check_failing" in await response.json(), sees_it, user)
+
     async def test_delegated_reads_hide_rate_limit_and_consent_error_codes(self):
         self.grant(*FULL)
         store = BudgetStore(self.sessions)

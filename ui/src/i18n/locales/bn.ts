@@ -469,6 +469,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "স্বয়ংক্রিয় হালনাগাদ",
   "budget.main.backgroundOff": "সার্ভারে স্বয়ংক্রিয় হালনাগাদ বন্ধ আছে",
   "budget.main.attention": "সতর্কতা: স্বয়ংক্রিয় হালনাগাদ থেমেছে — নিজে হালনাগাদ করুন; আবার সংযোগ করতে হতে পারে।",
+  "budget.main.receiptLinksUnchecked": "Hestia রসিদ ও পেমেন্টের মধ্যকার লিঙ্কগুলো যাচাই করতে পারেনি। কিছু লিঙ্ক পুরোনো হতে পারে।",
   "budget.main.renewal": "ব্যাংকের সম্মতির মেয়াদ শীঘ্রই শেষ হবে",
   "budget.main.validUntil": "সম্মতির মেয়াদ: {date}",
   "budget.main.lastSuccess": "শেষ পূর্ণ হালনাগাদ: {when}",

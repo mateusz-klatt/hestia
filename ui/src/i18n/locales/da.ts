@@ -468,6 +468,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Automatisk opdatering",
   "budget.main.backgroundOff": "automatisk opdatering er deaktiveret på serveren",
   "budget.main.attention": "Bemærk: automatisk opdatering stoppet — opdater manuelt; det kan være nødvendigt at oprette forbindelsen igen.",
+  "budget.main.receiptLinksUnchecked": "Hestia kunne ikke kontrollere tilknytningerne mellem kvitteringer og betalinger. Nogle af dem kan være forældede.",
   "budget.main.renewal": "Banksamtykke udløber snart",
   "budget.main.validUntil": "Samtykke gyldigt indtil: {date}",
   "budget.main.lastSuccess": "Seneste fulde opdatering: {when}",

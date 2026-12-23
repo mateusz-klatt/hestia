@@ -11691,6 +11691,11 @@
             },
             "title": "Connections",
             "type": "array"
+          },
+          "receipt_link_check_failing": {
+            "description": "True while the check of the links between receipts and payments keeps failing after a bank import. Some links may then be out of date, but the bank data itself is fine. Omitted for a delegate, and before 0.121.0 in X-Hestia-Contract-Version.",
+            "title": "Receipt Link Check Failing",
+            "type": "boolean"
           }
         },
         "required": [
@@ -24463,7 +24468,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.119.0"
+    "version": "0.121.0"
   },
   "openapi": "3.1.0",
   "paths": {

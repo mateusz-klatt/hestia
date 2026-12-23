@@ -468,6 +468,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Автоматичне оновлення",
   "budget.main.backgroundOff": "автоматичне оновлення на сервері вимкнено",
   "budget.main.attention": "Увага: автоматичне оновлення зупинено — оновіть вручну; можливо, знадобиться повторне підключення.",
+  "budget.main.receiptLinksUnchecked": "Hestia не змогла перевірити зв’язки між чеками та платежами. Деякі з них можуть бути застарілими.",
   "budget.main.renewal": "Строк дії банківської згоди скоро спливає",
   "budget.main.validUntil": "Згода чинна до: {date}",
   "budget.main.lastSuccess": "Останнє повне оновлення: {when}",
