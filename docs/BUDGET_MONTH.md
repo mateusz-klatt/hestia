@@ -221,8 +221,8 @@ So nothing counts twice: a purchase with a credit card is listed on the card, an
 | `differs` | They don't, and `unexplained` is what is left. A payment is missing, or the bank booked it later. |
 | `not_possible` | There is no balance close to the start or to the end, or the account is a credit card, where banks report different things. |
 
-- A balance can be up to five days away from the start or the end, because an account isn't read every day. The payments in between are added or taken away. While the month is running, a balance from the last five days checks it.
-- A balance contains the payments of its own day or not, depending on the time. Some banks also name an earlier day for it. If one of these readings fits the payments, `check` is `matches`.
+- A balance can be up to five days away from the start or the end, because an account isn't read every day. The payments in between are added or taken away. While the month is running, one of its own balances from the last five days checks it.
+- A balance contains the payments of its own day or not, depending on the time. Some banks also name an earlier day for it. The balances of the days around it decide which reading is right. If several are still possible and one of them fits the payments, `check` is `matches`.
 - Without a balance close by, `opening` and `closing` are calculated from another balance, as far back as the payments are known. `known_from` is the first day with a payment, if earlier ones of the month can be missing.
 
 **Each holder.** `holders` takes the current accounts of one holder together. A transfer between two of them isn't listed if both sides are in the month. `month` and `year` say by how much the money on the current, savings and other accounts and the debt on the cards changed, in the month and since 1 January. If `complete` is false, payments since then can be missing. A joint account is its own group and is never split.

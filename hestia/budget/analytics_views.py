@@ -2121,6 +2121,8 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             raise AnalyticsError() from None
         except month_budget_mod.MonthLimitError:
             raise AnalyticsError(_LIMIT_ERROR, 413) from None
+        except month_budget_mod.MonthDataError:
+            raise AnalyticsError(_DATA_ERROR, 500) from None
         except AnalyticsError as exc:
             if exc.status == 400:
                 raise AnalyticsError(_DATA_ERROR, 500) from None

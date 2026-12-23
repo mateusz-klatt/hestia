@@ -66,8 +66,8 @@ class _Ledger:
         """
         day, named = row["day"], min(row["reference_date"] or row["day"], row["day"])
         amount = core.canonical_money(row["amount"])
-        return [month._sub_money(amount, self._before(start))
-                for start in dict.fromkeys((_shifted(day, _DAY), _shifted(named, _DAY), day, named))]
+        starts = _shifted(day, _DAY), _shifted(named, _DAY), day, named
+        return list(dict.fromkeys(month._sub_money(amount, self._before(start)) for start in starts))
 
     @property
     def first_day(self) -> str | None:
@@ -82,8 +82,14 @@ class _Ledger:
         return month._sub_money(self._before(after), self._before(start))
 
     def bases(self, days: Iterable[str]) -> list[str]:
-        """The bases of the balances of ``days``. The one on which most of them agree comes first."""
-        found = Counter(base for day in days for base in self._bases.get(day, ()))
+        """The bases of the balances of ``days``. The one on which most of them agree comes first.
+
+        If a balance can have several bases, the other balances decide. Otherwise a missing payment could stay hidden
+        behind an equal one that a balance contains or not.
+        """
+        reads = [self._bases[day] for day in days if day in self._bases]
+        votes = Counter(base for read in reads for base in read)
+        found = Counter(base for read in reads for base in read if votes[base] == max(votes[other] for other in read))
         return [base for base, _ in found.most_common()]
 
     def any_base(self, day: str) -> str | None:
@@ -108,7 +114,7 @@ class _Account:
     """One account in one currency, in the month from ``start`` to ``cutoff``.
 
     A balance from before the month and one from its last day or later check every payment in between. While the month
-    is running, the balances of the last days do: a bank can show a payment later than its balance.
+    is running, its balances of the last days do: a bank can show a payment later than its balance.
     """
 
     def __init__(self, row: Mapping, kind: str, currency: str | None, ledger: _Ledger, *, start: str, cutoff: str,
@@ -116,7 +122,9 @@ class _Account:
         self.row, self.kind, self.currency = row, kind, currency
         self.sides: list[Side] = []
         self._ledger, self._start, self._after = ledger, start, _shifted(cutoff, _DAY)
-        opening, closing = ledger.bases(self._before(start)), ledger.bases(_close_to(cutoff, later=not running))
+        # In the first days of a month, a balance from before it must not check itself.
+        last_days = [day for day in _close_to(cutoff, later=not running) if day >= start]
+        opening, closing = ledger.bases(self._before(start)), ledger.bases(last_days)
         if opening and closing:
             shared = next((base for base in opening if base in closing), None)
             self._base, last = (opening[0], closing[0]) if shared is None else (shared, shared)

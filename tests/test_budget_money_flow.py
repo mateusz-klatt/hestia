@@ -123,6 +123,34 @@ class BalanceTests(FlowCase):
                 self.assert_part(result, period="2026-12", start="2026-12-01", end="2026-12-31", cutoff="2026-12-15")
                 self.assert_part(self.account(result), money_out="1260.5", unexplained=missing)
 
+    def test_in_the_first_days_of_a_month_only_its_own_balances_check_it(self):
+        rows = spend("40", "2026-11-28"), salary("5000", "2026-12-01")
+        for label, reads, closing, check, missing in (
+                ("no balance of this month yet", (), "6000", "not_possible", None),
+                ("a payment of 2 December is missing", (told("2026-12-03", "5877"),), "5877", "differs", "-123"),
+                ("nothing is missing", (told("2026-12-01", "6000"),), "6000", "matches", "0")):
+            with self.subTest(label):
+                account = self.daily(*rows, period=None, today="2026-12-03",
+                                     balances=[told("2026-11-30", "1000"), *reads])
+                self.assert_part(account, opening="1000", closing=closing, check=check, unexplained=missing)
+
+    def test_the_other_balances_say_which_payments_one_contains(self):
+        # A standing order of 40 was paid on 28 November. The one of December is missing.
+        rows = spend("40", "2026-11-28"), salary("5000", "2026-12-01"), spend("1300", "2026-12-05")
+        account = self.daily(*rows, balances=[
+            *(told(day, "1000") for day in ("2026-11-28", "2026-11-29", "2026-11-30")),
+            *(told(day, "4660") for day in ("2026-12-31", "2027-01-01", "2027-01-02"))])
+        self.assert_part(account, opening="1000", closing="4660", check="differs", unexplained="-40")
+
+    def test_a_payment_that_is_missing_outside_the_month_does_not_count(self):
+        before = told("2026-11-30", "1000"), told("2026-11-29", "1000"), told("2026-11-28", "1007")
+        after = told("2026-12-31", "4700"), told("2027-01-01", "4693"), told("2027-01-02", "4683")
+        for label, balances in (("29 November", (*before, told("2027-01-02", "4690"))),
+                                ("1 January", (before[0], *after))):
+            with self.subTest(label):
+                self.assert_part(self.daily(*self.ROWS, balances=balances), opening="1000", closing="4700",
+                                 check="matches", unexplained="0")
+
     def test_without_a_balance_close_by_the_payments_give_it(self):
         account = self.daily(*self.ROWS, balances=[told("2026-12-15", "4799.5")])
         self.assert_part(account, opening="1000", closing="4700", check="not_possible", unexplained=None,
@@ -327,6 +355,7 @@ class StoredFlowTests(StoredCase):
         self.assert_invalid(lambda: self.store.money_flow("owner", period="2027-02"))
         self.assert_invalid(lambda: self.store.money_flow("owner", period="2026"))
         for error, code, status in ((month_budget.MonthLimitError(), "budget_analytics_limit", 413),
+                                    (month_budget.MonthDataError(), "budget_analytics_data_error", 500),
                                     (core.AnalyticsError(), "budget_analytics_data_error", 500),
                                     (core.AnalyticsError("budget_analytics_limit", 413), "budget_analytics_limit", 413)):
             with self.subTest(code=code), mock.patch.object(money_flow.MoneyFlow, "evaluate", side_effect=error):
