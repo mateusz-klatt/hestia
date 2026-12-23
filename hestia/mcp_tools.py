@@ -250,8 +250,9 @@ TOOLS = {tool.name: tool for tool in (
                  }, integers=("months",)),
     Tool(name=_SYNC_STATUS, title="Bank sync status",
          description=("When each bank connection and account was last read, what is stale, which days the stored "
-                      "transactions cover, and which bank consents must be renewed. Only the owner of the ledger sees "
-                      "errors; for anyone else their counts are null. Whether a total is complete: budget_accounts."),
+                      "transactions cover, and which bank consents must be renewed. The state deferred is no problem: "
+                      "the next read isn't due yet. Only the owner of the ledger sees errors; for anyone else their "
+                      "counts are null. Whether a total is complete: budget_accounts."),
          scope=mcp_oauth.SCOPE_BUDGET, permission=BUDGET_VIEW, properties={}, operation=_SYNC_STATUS),
     Tool(name="alarm_status", title="Away-alarm status",
          description=("The away-alarm mode, whether it is effectively armed, household presence, the members Auto mode "
