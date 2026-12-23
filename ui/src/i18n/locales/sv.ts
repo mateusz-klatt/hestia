@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "AI-anslutningar",
   "mcp.allowReceipts": "Låt den här appen lägga till kvitton som utkast",
+  "mcp.allowAutomations": "Låt den här appen ändra hemmets automatiseringar",
   "mcp.authMethod": "Autentisering vid tokenslutpunkten",
   "mcp.clientId": "Klient-ID",
   "mcp.clientName": "Klientnamn",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Förbli ansluten utan att fråga igen. Du kan när som helst återkalla åtkomsten.",
   "mcp.scope.receiptsRead": "Läsa dina kvitton och fakturor, inklusive butik, datum och belopp, och söka i dem efter vara. Dokument som importerats från Gmail ingår inte.",
   "mcp.scope.receipts": "Skriva till Hestia: lägga till kvitton och fakturor i din budget som utkast. Du bekräftar varje utkast i Hestia. Fotot eller PDF-filen går till assistentens leverantör, aldrig till Hestia, så täck över kortnummer först.",
+  "mcp.scope.automationsRead": "Läsa automatiseringarna i ditt hem: vad som startar dem, deras villkor och vad de gör. Omfattar namnen på dina enheter och rum.",
+  "mcp.scope.automationsWrite": "Skriva till Hestia: ändra automatiseringarna i ditt hem, som styr persienner, värme, lampor och brytare, eller slå på och av en automatisering. Ändringar gäller direkt. Automatiseringar kan inte läggas till eller tas bort.",
   "mcp.secret": "Klienthemlighet",
   "mcp.secretOnce": "Spara hemligheten nu. Den visas inte igen.",
   "mcp.serverUrl": "MCP-serverns URL",

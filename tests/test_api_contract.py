@@ -69,6 +69,16 @@ class OpenApiArtifactTests(unittest.TestCase):
             added = candidate["properties"].pop(field)
             self.assertIn(api_contract.RECEIPT_CANDIDATE_TEXT_VERSION_LABEL, added["description"])
             self.assertNotIn("default", added)
+        # 0.112.0 (#603): the optional opt-in to automations of a new MCP connector client.
+        created = schemas["McpClientCreateRequest"]
+        self.assertNotIn("allow_automations", created["required"])
+        added = created["properties"].pop("allow_automations")
+        self.assertNotIn("default", added)
+        self.assertEqual(added["type"], "boolean")
+        self.assertIn(api_contract.MCP_AUTOMATIONS_VERSION_LABEL, added["description"])
+        header, = paths["/api/mcp-oauth/clients"]["post"]["parameters"]
+        self.assertTrue(header["description"].endswith(api_contract._MCP_AUTOMATIONS_NOTE))
+        header["description"] = header["description"].removesuffix(api_contract._MCP_AUTOMATIONS_NOTE)
         # 0.113.0 (#560): the result of an ended month, the savings transfers and the mark that a month is settled.
         month = schemas["BudgetAnalyticsMonthlyBudget"]
         for name in ("month_result", "savings_transfers"):

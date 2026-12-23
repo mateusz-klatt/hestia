@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "Connecteurs IA",
   "mcp.allowReceipts": "Autoriser cette application à ajouter des tickets comme brouillons",
+  "mcp.allowAutomations": "Autoriser cette application à modifier les automatisations de la maison",
   "mcp.authMethod": "Authentification au point de terminaison des jetons",
   "mcp.clientId": "Identifiant client",
   "mcp.clientName": "Nom du client",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Rester connecté sans redemander votre accord. Vous pouvez révoquer l’accès à tout moment.",
   "mcp.scope.receiptsRead": "Lire vos tickets et factures, y compris le magasin, la date et le montant, et les rechercher par article. Les documents importés depuis Gmail ne sont pas inclus.",
   "mcp.scope.receipts": "Écrire dans Hestia : ajouter des tickets et des factures à votre budget sous forme de brouillons. Vous confirmez chacun dans Hestia. La photo ou le PDF est envoyé au fournisseur de l’assistant, jamais à Hestia : masquez d’abord les numéros de carte.",
+  "mcp.scope.automationsRead": "Lire les automatisations de votre maison : ce qui les déclenche, leurs conditions et ce qu’elles font. Comprend les noms de vos appareils et de vos pièces.",
+  "mcp.scope.automationsWrite": "Écrire dans Hestia : modifier les automatisations de votre maison, qui commandent les stores, le chauffage, les lumières et les interrupteurs, ou activer et désactiver une automatisation. Les changements s’appliquent immédiatement. Il n’est pas possible d’ajouter ni de supprimer des automatisations.",
   "mcp.secret": "Secret du client",
   "mcp.secretOnce": "Enregistrez ce secret maintenant. Il ne sera plus affiché.",
   "mcp.serverUrl": "URL du serveur MCP",

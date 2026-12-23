@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "AI-forbindelser",
   "mcp.allowReceipts": "Tillad denne app at tilføje kvitteringer som kladder",
+  "mcp.allowAutomations": "Tillad denne app at ændre hjemmets automatiseringer",
   "mcp.authMethod": "Godkendelse ved tokenendepunktet",
   "mcp.clientId": "Klient-id",
   "mcp.clientName": "Klientnavn",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Bevar forbindelsen uden at spørge igen. Du kan til enhver tid tilbagekalde adgangen.",
   "mcp.scope.receiptsRead": "Læs dine kvitteringer og fakturaer, herunder butik, dato og beløb, og søg i dem efter vare. Dokumenter importeret fra Gmail er ikke med.",
   "mcp.scope.receipts": "Skriv til Hestia: tilføj kvitteringer og fakturaer til dit budget som kladder. Du bekræfter hver enkelt i Hestia. Billedet eller PDF-filen sendes til assistentens udbyder, aldrig til Hestia, så dæk kortnumre først.",
+  "mcp.scope.automationsRead": "Læs dit hjems automatiseringer: hvad der starter dem, deres betingelser, og hvad de gør. Omfatter navnene på dine enheder og rum.",
+  "mcp.scope.automationsWrite": "Skriv til Hestia: ændr dit hjems automatiseringer, som styrer persienner, varme, lys og kontakter, eller slå en automatisering til eller fra. Ændringer gælder med det samme. Automatiseringer kan ikke tilføjes eller slettes.",
   "mcp.secret": "Klienthemmelighed",
   "mcp.secretOnce": "Gem hemmeligheden nu. Den vises ikke igen.",
   "mcp.serverUrl": "MCP-serverens URL",

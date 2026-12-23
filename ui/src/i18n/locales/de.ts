@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "KI-Konnektoren",
   "mcp.allowReceipts": "Dieser App erlauben, Belege als Entwürfe hinzuzufügen",
+  "mcp.allowAutomations": "Dieser App erlauben, die Automatisierungen deines Zuhauses zu ändern",
   "mcp.authMethod": "Authentifizierung am Token-Endpunkt",
   "mcp.clientId": "Client-ID",
   "mcp.clientName": "Clientname",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Ohne erneute Nachfrage verbunden bleiben. Du kannst den Zugriff jederzeit widerrufen.",
   "mcp.scope.receiptsRead": "Deine Belege und Rechnungen lesen, einschließlich Geschäft, Datum und Betrag, und sie nach Artikeln durchsuchen. Aus Gmail importierte Dokumente sind nicht enthalten.",
   "mcp.scope.receipts": "In Hestia schreiben: Belege und Rechnungen als Entwürfe zu deinem Budget hinzufügen. Du bestätigst jeden einzeln in Hestia. Das Foto oder PDF geht an den Anbieter des Assistenten, nie an Hestia. Verdecke deshalb vorher Kartennummern.",
+  "mcp.scope.automationsRead": "Die Automatisierungen deines Zuhauses lesen: was sie auslöst, ihre Bedingungen und was sie tun. Dazu gehören die Namen deiner Geräte und Räume.",
+  "mcp.scope.automationsWrite": "In Hestia schreiben: die Automatisierungen deines Zuhauses ändern, die Jalousien, Heizung, Licht und Schalter steuern, oder eine Automatisierung ein- oder ausschalten. Änderungen gelten sofort. Automatisierungen können weder hinzugefügt noch gelöscht werden.",
   "mcp.secret": "Clientgeheimnis",
   "mcp.secretOnce": "Speichere das Clientgeheimnis jetzt. Es wird nicht erneut angezeigt.",
   "mcp.serverUrl": "URL des MCP-Servers",

@@ -111,9 +111,11 @@ def register(app, read_json_body) -> None:
         user, parsed, refused = await session_body(request, api_contract.McpClientCreateRequest)
         if refused is not None:
             return refused
-        if ("allow_receipts" in parsed.model_fields_set
-                and contract_version(request) < api_contract.MCP_RECEIPTS_VERSION):
-            # Before the field existed the strict DTO refused it; an older client keeps that answer.
+        version = contract_version(request)
+        if any(name in parsed.model_fields_set and version < since for name, since in (
+                ("allow_receipts", api_contract.MCP_RECEIPTS_VERSION),
+                ("allow_automations", api_contract.MCP_AUTOMATIONS_VERSION))):
+            # Before a field existed the strict DTO refused it; an older client keeps that answer.
             return _fail(400, "mcp_invalid_request")
         try:
             client, secret = await asyncio.to_thread(
@@ -121,6 +123,7 @@ def register(app, read_json_body) -> None:
                                                 redirect_uris=parsed.redirect_uris or [],
                                                 auth_method=parsed.auth_method, actor=user,
                                                 allow_receipts=parsed.allow_receipts or False,
+                                                allow_automations=parsed.allow_automations or False,
                                                 browser=browser(request)))
         except OAuthError as exc:
             return _fail(exc.status, exc.code)

@@ -304,6 +304,10 @@ ACCOUNT_HOLDER_VERSION = tuple(int(part) for part in ACCOUNT_HOLDER_VERSION_LABE
 #          amount that can go to savings. Negotiated via X-Hestia-Contract-Version. No migration.
 MONTH_FORECAST_VERSION_LABEL = "0.111.0"
 MONTH_FORECAST_VERSION = tuple(int(part) for part in MONTH_FORECAST_VERSION_LABEL.split("."))
+# 0.112.0: optional allow_automations when registering an MCP connector client (#603): only such a client may be
+#          granted the hestia.automations.write scope. No migration.
+MCP_AUTOMATIONS_VERSION_LABEL = "0.112.0"
+MCP_AUTOMATIONS_VERSION = tuple(int(part) for part in MCP_AUTOMATIONS_VERSION_LABEL.split("."))
 # 0.113.0: ``month_result`` and ``savings_transfers`` on the monthly budget of the owner and the household (#560),
 #          negotiated via X-Hestia-Contract-Version, and POST /api/budget/analytics/month-settled (migration 0061).
 MONTH_RESULT_VERSION_LABEL = "0.113.0"
@@ -320,6 +324,7 @@ _MONTH_RESULT_NOTE = (
     f" From {MONTH_RESULT_VERSION_LABEL}, X-Hestia-Contract-Version adds month_result, which says how to settle an ended "
     "month with savings, and savings_transfers, which says what moved to and from savings. Neither changes "
     "summary.remaining.")
+_MCP_AUTOMATIONS_NOTE = f" Likewise for allow_automations: {MCP_AUTOMATIONS_VERSION_LABEL} or later."
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -1423,6 +1428,10 @@ class McpClientCreateRequest(BaseModel):
         default=None, json_schema_extra=_OMIT,
         description=f"From {MCP_RECEIPTS_VERSION_LABEL}: whether the client may be granted hestia.receipts.write. "
                     "Needs X-Hestia-Contract-Version. Omitted means no.")] = None
+    allow_automations: Annotated[bool, Field(
+        default=None, json_schema_extra=_OMIT,
+        description=f"From {MCP_AUTOMATIONS_VERSION_LABEL}: whether the client may be granted "
+                    "hestia.automations.write. Needs X-Hestia-Contract-Version. Omitted means no.")] = None
 
 
 class McpClient(BaseModel):
@@ -7097,7 +7106,8 @@ def _mcp_paths(err):
                                    "McpClientCreated", err, request="McpClientCreateRequest", parameters=[{
                                        "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
                                        "description": f"Required for allow_receipts: {MCP_RECEIPTS_VERSION_LABEL} "
-                                                      "or later. Otherwise that field is refused with 400.",
+                                                      "or later. Otherwise that field is refused with 400."
+                                                      + _MCP_AUTOMATIONS_NOTE,
                                        "schema": {"type": "string"},
                                    }]),
         },

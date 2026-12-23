@@ -1337,20 +1337,25 @@ def _install_term_handler(loop, task) -> bool:
         return False
 
 
-async def _commit_automation(rt, change):
+async def _commit_automation(rt, change, *, guard=None):
     """Durably create/replace/delete a rule, transactionally. Holding `save_lock` for
     the whole operation, we snapshot the *current* live rules (so concurrent commits can't
     lose each other's writes), apply `change(candidate) -> touched_id` to a copy, persist
-    that copy, and only then swap it into the live engine and reset that rule's loop-guard
-    state. A failed write therefore raises with the engine completely untouched — a rule
-    the client is told failed never went live, and no other rule's edge/debounce is
-    disturbed. The new rule is invisible to `on_event` until after the bytes are on disk,
-    so it cannot actuate during the write window. `change` returning ``None`` means "no
-    change" (e.g. deleting an absent id) — decided inside the lock so a concurrent
-    double-delete is linearizable, not a KeyError; we then write nothing and return
-    ``None``. Returns the touched id, or ``None`` for a no-op."""
+    that copy, and only then swap it into the live engine and settle that rule's loop-guard
+    state (`AutomationEngine.settle_runtime`). A failed write therefore raises with the
+    engine completely untouched — a rule the client is told failed never went live, and no
+    other rule's edge/debounce is disturbed. The new rule is invisible to `on_event` until
+    after the bytes are on disk, so it cannot actuate during the write window. `change`
+    returning ``None`` means "no change" (e.g. deleting an absent id) — decided inside the
+    lock so a concurrent double-delete is linearizable, not a KeyError; we then write
+    nothing and return ``None``. Returns the touched id, or ``None`` for a no-op.
+
+    ``guard`` is awaited first, under the lock, and what it raises aborts the commit: a caller
+    whose permission may end while it waits for the lock checks it there."""
     store = rt.engine.store
     async with rt.save_lock:
+        if guard is not None:
+            await guard()
         candidate = dict(store.rules)
         touched = change(candidate)
         if touched is None:              # nothing to do (decided under the lock)
@@ -1361,8 +1366,9 @@ async def _commit_automation(rt, change):
         # back so we still swap live state below — keeping disk and memory in agreement so
         # a *later* commit (which snapshots `store.rules`) can't clobber the durable change.
         cancelled = await _write_and_settle(store.write_payload, payload)
+        before = store.rules.get(touched)
         store.rules = candidate          # swap live only after the durable write (even on cancel)
-        rt.engine.reset_runtime(touched)
+        rt.engine.settle_runtime(touched, before)
         store.dirty = False              # live now equals what we just wrote
         if cancelled is not None:        # write landed + live state synced → now propagate the cancel
             raise cancelled
