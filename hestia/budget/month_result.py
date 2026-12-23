@@ -94,6 +94,7 @@ class MonthResult:
                  savings_known: bool, settled: Mapping[str, str] | None):
         self._today, current_month = month.warsaw_date(evaluated_at)
         self.period = ended_period(period, current_month)
+        self._is_last = self.period == ended_period(None, current_month)
         self._owner = owner
         self._currency = currency
         self._start, self._end = core.parse_period(period or current_month)
@@ -155,7 +156,7 @@ class MonthResult:
         return {
             "period": self.period,
             "amount": amount,
-            "move": self._move(amount if self._settled is None else month._sub_money(amount, self._settled["amount"])),
+            "move": self._move(amount),
             "status": "provisional" if waiting_for else "final",
             "waiting_for": waiting_for,
             "final_on": final_on,
@@ -167,9 +168,15 @@ class MonthResult:
         return (self._kinds[account_id] in (_CURRENT, _CARD, _UNCONFIRMED)
                 and (read_at is None or month.warsaw_date(read_at)[0] < final_on))
 
-    @staticmethod
-    def _move(amount: str) -> dict | None:
-        """What still has to be moved so that nothing of the ended month is left or missing."""
+    def _move(self, amount: str) -> dict | None:
+        """What still has to be moved so that nothing of the ended month is left or missing.
+
+        An older month that nobody marked asks for nothing: Hestia doesn't know whether it was settled at the time.
+        """
+        if self._settled is not None:
+            amount = month._sub_money(amount, self._settled["amount"])
+        elif not self._is_last:
+            return None
         sign = core.compare_money(amount, _ZERO)
         if sign == 0:
             return None

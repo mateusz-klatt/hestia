@@ -200,6 +200,15 @@ class MonthResultTests(ResultCase):
                 result = self.result(salary("8000", "2026-12-01"), spend(spent, "2026-12-10"), settled=mark)
                 self.assertEqual((result["amount"], result["move"], result["settled"]), (amount, move, mark))
 
+    def test_an_older_month_asks_for_a_transfer_only_if_it_was_marked(self):
+        rows = (salary("8000", "2026-12-01"), spend("8350", "2026-12-10"))
+        mark = {"on": "2027-01-03", "amount": "-330"}
+        for today, settled, amount in (("2027-01-31", None, "350"), ("2027-02-01", None, None), ("2027-02-01", mark, "20")):
+            with self.subTest(today=today, settled=settled):
+                result = self.evaluate(*rows, today=today, period="2026-12", settled=settled)["month_result"]
+                self.assertEqual((result["amount"], result["move"]), (
+                    "-350", None if amount is None else {"direction": "from_savings", "amount": amount}))
+
     def test_a_surplus_moved_during_the_month_changes_nothing(self):
         rows = (salary("8000", "2026-12-01"), spend("7800", "2026-12-10"))
         moved = (left("5000", "2026-12-15", names="savings"), came("5000", "2026-12-15", "savings", names="daily"))

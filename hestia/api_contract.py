@@ -4106,7 +4106,8 @@ class BudgetAnalyticsMonthResult(BaseModel):
     amount: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
         description="The same as summary.remaining of that month. Below 0: so much was missing.")]
     move: Annotated[BudgetAnalyticsMonthResultMove | None, Field(
-        description="amount without what was already settled. Null if nothing is left to move. It is already part of "
+        description="amount without what was already settled. Null if nothing is left to move, and for an older month "
+                    "that nobody marked as settled: it may have been dealt with at the time. It is already part of "
                     "forecast.savings.spare, so don't add the two.")]
     status: Annotated[Literal["provisional", "final"], Field(description="provisional: see waiting_for.")]
     waiting_for: Annotated[list[Literal["late_purchases", "unread_accounts", "transfers_to_review"]], Field(

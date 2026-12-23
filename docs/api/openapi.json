@@ -5493,7 +5493,7 @@
                 "type": "null"
               }
             ],
-            "description": "amount without what was already settled. Null if nothing is left to move. It is already part of forecast.savings.spare, so don't add the two."
+            "description": "amount without what was already settled. Null if nothing is left to move, and for an older month that nobody marked as settled: it may have been dealt with at the time. It is already part of forecast.savings.spare, so don't add the two."
           },
           "period": {
             "description": "The ended month (YYYY-MM): the response's own month, or the one before if that is still running.",
