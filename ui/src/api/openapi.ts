@@ -781,6 +781,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/budget/analytics/month-settled": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Save an owner-private local classification
+         * @description Requires budget.view and budget.edit on the ledger. The owner uses the browser cookie and configured HTTPS Origin. From 0.95.0, so may a delegate, who must send X-Hestia-Contract-Version 0.95.0 or later (otherwise 400 budget_analytics_contract_version_invalid) from a session that logout can revoke (otherwise 401 budget_browser_session_upgrade_required); and a modern device token that carries budget.edit needs no cookie or Origin. Version and source fingerprints prevent stale changes. No bank request is made.
+         */
+        post: operations["settleBudgetAnalyticsMonth"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/budget/analytics/monthly-budget": {
         parameters: {
             query?: never;
@@ -790,7 +810,7 @@ export interface paths {
         };
         /**
          * Read the owner-private monthly budget dashboard
-         * @description Pure read-only single-snapshot monthly budget dashboard evaluated in Europe/Warsaw from one UTC instant. Computes booked configured start budget, adjusted category spending and limits, rent/mortgage pass-through, unresolved transfer and repayment candidate provisional flags, previous-month expected income estimates (including cross-account salary matching), and spending pace. Legacy card_exposure stays unavailable for 0.47.0 compatibility; additive card_debt computes credit card debt as max(0, credit_limit - ITAV) in the budget currency from owner-set limits and fresh ITAV balances. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.
+         * @description Pure read-only single-snapshot monthly budget dashboard evaluated in Europe/Warsaw from one UTC instant. Computes booked configured start budget, adjusted category spending and limits, rent/mortgage pass-through, unresolved transfer and repayment candidate provisional flags, previous-month expected income estimates (including cross-account salary matching), and spending pace. Legacy card_exposure stays unavailable for 0.47.0 compatibility; additive card_debt computes credit card debt as max(0, credit_limit - ITAV) in the budget currency from owner-set limits and fresh ITAV balances. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients. From 0.113.0, X-Hestia-Contract-Version adds month_result, which says how to settle an ended month with savings, and savings_transfers, which says what moved to and from savings. Neither changes summary.remaining.
          */
         get: operations["getBudgetAnalyticsMonthlyBudget"];
         put?: never;
@@ -810,7 +830,7 @@ export interface paths {
         };
         /**
          * Read the owner-private monthly budget dashboard and chart series
-         * @description Pure read-only single-snapshot monthly budget dashboard and chart series evaluated in Europe/Warsaw from one UTC instant. Returns the MonthlyBudget dashboard alongside cumulative daily spending through cutoff and 6 or 12 historical monthly category/income buckets computed with each month's configured income window. Returns series=null when unconfigured. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.
+         * @description Pure read-only single-snapshot monthly budget dashboard and chart series evaluated in Europe/Warsaw from one UTC instant. Returns the MonthlyBudget dashboard alongside cumulative daily spending through cutoff and 6 or 12 historical monthly category/income buckets computed with each month's configured income window. Returns series=null when unconfigured. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients. From 0.113.0, X-Hestia-Contract-Version adds month_result, which says how to settle an ended month with savings, and savings_transfers, which says what moved to and from savings. Neither changes summary.remaining.
          */
         get: operations["getBudgetAnalyticsMonthlyBudgetCharts"];
         put?: never;
@@ -5387,6 +5407,112 @@ export interface components {
             complete: boolean;
         };
         /**
+         * BudgetAnalyticsMonthResult
+         * @description What was left of an ended month's budget, or what was missing.
+         */
+        BudgetAnalyticsMonthResult: {
+            /**
+             * Amount
+             * @description The same as summary.remaining of that month. Below 0: so much was missing.
+             */
+            amount: string;
+            /**
+             * Final On
+             * @description The first day on which no late purchases are expected any more.
+             */
+            final_on: string;
+            /** @description amount without what was already settled. Null if nothing is left to move, and for an older month that nobody marked as settled: it may have been dealt with at the time. It is already part of forecast.savings.spare, so don't add the two. */
+            move: components["schemas"]["BudgetAnalyticsMonthResultMove"] | null;
+            /**
+             * Period
+             * @description The ended month (YYYY-MM): the response's own month, or the one before if that is still running.
+             */
+            period: string;
+            settled: components["schemas"]["BudgetAnalyticsMonthSettled"] | null;
+            /**
+             * Status
+             * @description provisional: see waiting_for.
+             * @enum {string}
+             */
+            status: "provisional" | "final";
+            /**
+             * Waiting For
+             * @description Why the amount can still change. late_purchases: before final_on, banks may still book purchases of that month. unread_accounts: an account was not read since final_on. transfers_to_review: some payments of that month may be transfers.
+             */
+            waiting_for: ("late_purchases" | "unread_accounts" | "transfers_to_review")[];
+        };
+        /**
+         * BudgetAnalyticsMonthResultMove
+         * @description What still has to be moved so that nothing of the ended month is left or missing. Hestia moves no money.
+         */
+        BudgetAnalyticsMonthResultMove: {
+            /**
+             * Amount
+             * @description Always above 0.
+             */
+            amount: string;
+            /**
+             * Amount Now
+             * @description The part of amount that has to be moved now, from 0 to amount. Show it with amount. To savings: at most forecast.savings.spare, because the current accounts need the rest. From savings: at most what forecast.savings.spare is below 0, because the accounts have the rest already. Null if the balances aren't known or the response has no forecast.
+             */
+            amount_now: string | null;
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "to_savings" | "from_savings";
+        };
+        /**
+         * BudgetAnalyticsMonthSettled
+         * @description Somebody marked the month as settled with savings. Hestia never sets this mark itself.
+         */
+        BudgetAnalyticsMonthSettled: {
+            /**
+             * Amount
+             * @description The month's result on that day.
+             */
+            amount: string;
+            /**
+             * On
+             * @description The day of the mark.
+             */
+            on: string;
+        };
+        /**
+         * BudgetAnalyticsMonthSettledRequest
+         * @description Mark an ended month as settled with savings, or take the mark back. Hestia moves no money.
+         */
+        BudgetAnalyticsMonthSettledRequest: {
+            /**
+             * Amount
+             * @description month_result.amount as the person saw it. If it has changed since, the answer is 409 budget_analytics_conflict and nothing is saved. Null takes the mark back.
+             */
+            amount: string | null;
+            /** Currency */
+            currency: string;
+            /** Period */
+            period: string;
+        };
+        /** BudgetAnalyticsMonthSettledResult */
+        BudgetAnalyticsMonthSettledResult: {
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
+            settlement: components["schemas"]["BudgetAnalyticsMonthSettlement"];
+        };
+        /** BudgetAnalyticsMonthSettlement */
+        BudgetAnalyticsMonthSettlement: {
+            /** Changed */
+            changed: boolean;
+            /** Currency */
+            currency: string;
+            /** Period */
+            period: string;
+            settled: components["schemas"]["BudgetAnalyticsMonthSettled"] | null;
+        };
+        /**
          * BudgetAnalyticsMonthlyBudget
          * @description Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot.
          */
@@ -5419,10 +5545,14 @@ export interface components {
             expected_income: components["schemas"]["BudgetAnalyticsMonthlyBudgetExpectedIncome"] | null;
             /** @description The month-end forecast of the current month. Null for a past month, without a configured budget, and until there are 14 days of history. Omitted before 0.111.0. */
             forecast?: components["schemas"]["BudgetAnalyticsMonthForecast"] | null;
+            /** @description The result of the ended month. Null without a configured budget, or if that month had no income in this currency. Omitted before 0.113.0. */
+            month_result?: components["schemas"]["BudgetAnalyticsMonthResult"] | null;
             pace: components["schemas"]["BudgetAnalyticsMonthlyBudgetPace"] | null;
             pass_through: components["schemas"]["BudgetAnalyticsMonthlyBudgetPassThrough"] | null;
             /** Period */
             period: string;
+            /** @description Omitted before 0.113.0. */
+            savings_transfers?: components["schemas"]["BudgetAnalyticsSavingsTransfers"];
             /** Start */
             start: string;
             summary: components["schemas"]["BudgetAnalyticsMonthlyBudgetSummary"] | null;
@@ -6359,6 +6489,44 @@ export interface components {
         BudgetAnalyticsRules: {
             /** Rules */
             rules: components["schemas"]["BudgetAnalyticsRule"][];
+        };
+        /**
+         * BudgetAnalyticsSavingsTransfers
+         * @description What moved between savings and the other accounts in the response's month. It is never part of the spending.
+         */
+        BudgetAnalyticsSavingsTransfers: {
+            /**
+             * From Savings
+             * @description Null if unavailable.
+             */
+            from_savings: string | null;
+            /**
+             * Net
+             * @description to_savings minus from_savings. Null if unavailable.
+             */
+            net: string | null;
+            /**
+             * Status
+             * @description partial: unknown is not 0. unavailable: no savings account of this currency is known, or the transfers can't be told apart.
+             * @enum {string}
+             */
+            status: "available" | "partial" | "unavailable";
+            /**
+             * To Savings
+             * @description Null if unavailable.
+             */
+            to_savings: string | null;
+            unknown: components["schemas"]["BudgetAnalyticsSavingsUnknown"];
+        };
+        /**
+         * BudgetAnalyticsSavingsUnknown
+         * @description Transfers that may have been savings: the other account isn't in Hestia, or its kind isn't confirmed.
+         */
+        BudgetAnalyticsSavingsUnknown: {
+            /** Incoming */
+            incoming: string;
+            /** Outgoing */
+            outgoing: string;
         };
         /** BudgetAnalyticsScope */
         BudgetAnalyticsScope: {
@@ -14698,6 +14866,105 @@ export interface operations {
             };
         };
     };
+    settleBudgetAnalyticsMonth: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetAnalyticsMonthSettledRequest"];
+            };
+        };
+        responses: {
+            /** @description owner-scoped stored state; no bank request */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetAnalyticsMonthSettledResult"];
+                };
+            };
+            /** @description invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description session required; middleware may return an empty body */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description admin owner or browser-origin requirement failed; middleware may return an empty body */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description unknown, disabled or foreign resource */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Version, financial source, reserved transfer leg, preview or cursor changed; reload and review. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description Explicit analytics processing or owner configuration limit; no partial totals. */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description internal error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+            /** @description budget configuration unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetError"];
+                };
+            };
+        };
+    };
     getBudgetAnalyticsMonthlyBudget: {
         parameters: {
             query?: {
@@ -18406,6 +18673,8 @@ export interface operations {
             header: {
                 /** @description Exactly one household grant id, as returned by discovery. A missing, duplicate or different value is rejected. */
                 "X-Budget-Grant": string;
+                /** @description From 0.113.0, budget adds month_result and savings_transfers, the same as for the owner. */
+                "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
             cookie?: never;

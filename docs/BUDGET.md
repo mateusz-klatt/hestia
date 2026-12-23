@@ -298,10 +298,11 @@ replaces the one before. The same transaction therefore also keeps the last bala
 every day in `budget_balance_days`: account, day, balance type, currency, amount, the
 bank's reference date and the time of the read. The day is the date of the read in
 Europe/Warsaw. A failed read writes nothing. If one answer has two balances of the same
-type and currency, neither is kept, because nothing says which one is right. Migration
-0060 takes the first rows from the balances stored at that moment. Balances of offline
-imports stay with their batch. The rows are deleted with their account. No route returns
-them yet, and nothing is calculated from them.
+type and currency, neither is kept, because nothing says which one is right. An earlier
+value of that day then stays, with its own time. Migration 0060 takes the first rows from
+the balances stored at that moment and skips an account whose stored balances are damaged.
+Balances of offline imports stay with their batch. The rows are deleted with their account.
+No route returns them yet, and nothing is calculated from them.
 
 The default requested window covers 365 calendar dates through today, with boundaries
 explicitly calculated in UTC (matching the provider API). Connections for banks whose

@@ -427,7 +427,7 @@ class HouseholdEdgeTests(unittest.TestCase):
                 body["_series_daily"] = [{"date": "2026-11-01", "cumulative_spent": "10.00"}]
             return body
 
-        reader._evaluate = lambda session, snapshot, owner, period, currency, *, include_series: budget(
+        reader._evaluate = lambda session, snapshot, owner, period, currency, *, include_series, **_options: budget(
             include_series=include_series)
         monthly = reader._monthly(None, None, "alice", {"period": PERIOD, "currency": "PLN"}, book, GRANT)
         self.assertEqual(monthly["budget"]["card_exposure"],

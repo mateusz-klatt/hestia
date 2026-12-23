@@ -42,6 +42,7 @@ from . import loans as loans_mod
 from . import money as money_mod
 from . import month_budget as month_budget_mod
 from . import month_forecast as month_forecast_mod
+from . import month_result as month_result_mod
 from . import owner_inbox as inbox_mod
 from . import quarantine as quarantine_mod
 from . import uncategorised as uncategorised_mod
@@ -53,7 +54,7 @@ from .client import _reject_constant, _unique_error_fields
 from .loan_references import bank_loan_debit_kind, loan_debit_kind, loan_reference_candidates, normalized_loan_label
 from .mortgage_reminders import MAX_PAID_MONTHS, MAX_SCHEDULES, MortgageInputError, MortgageSchedule
 from .receipt_parser import redact_digit_field
-from .store import BudgetStoreError, load_credit_limits, load_ledger_coverages
+from .store import BudgetStoreError, load_credit_limits, load_ledger_coverages, observed_balance_currencies
 from .views import BudgetAccessDenied, BudgetHTTPStore, BudgetUsersBackendRequired
 
 MAX_ROWS = 100_000
@@ -1158,6 +1159,10 @@ def _monthly_budget_charts_query(period=None, currency=None, history=None):
         raise AnalyticsError() from None
 
 
+def _settled_mark(row):
+    return None if row is None else {"on": month_budget_mod.warsaw_date(row.settled_at)[0], "amount": row.amount}
+
+
 def _projection_revision(session, owner):
     revision = db.BudgetProjectionRevision
     return session.execute(
@@ -1846,8 +1851,33 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             reference_secret=None if key_context is None else key_context[0],
         )
 
+    @staticmethod
+    def _knows_savings(session, account_ids, currency):
+        """Whether one of the accounts is for savings in ``currency``. An unknown currency can be this one."""
+        account, display = db.BudgetAccount, db.BudgetAccountDisplay
+        rows = session.execute(
+            select(account.balances_json, display.currency).outerjoin(display, display.account_id == account.id)
+            .where(account.id.in_(account_ids), account.kind == "savings", account.kind_confirmed_at.is_not(None)))
+        try:
+            currencies = [{row.currency, *observed_balance_currencies(row)} - {None} for row in rows]
+        except (KeyError, TypeError, ValueError):
+            raise AnalyticsError(_DATA_ERROR, 500) from None
+        return any(currency in known or not known for known in currencies)
+
+    def _month_result(self, session, owner, snapshot, *, period, currency, evaluated_at, settings, selected_only=False):
+        """``selected_only`` leaves out the accounts that the owner hasn't selected, for a view that isn't the owner's."""
+        currency = month_budget_mod.validate_monthly_budget_query(None, currency)[1]
+        ended = month_result_mod.ended_period(period, month_budget_mod.warsaw_date(evaluated_at)[1])
+        accounts = [row for row in snapshot["accounts"] if row["enabled"] or not selected_only]
+        return month_result_mod.MonthResult(
+            owner=owner, period=period, currency=currency, evaluated_at=evaluated_at, settings=settings,
+            accounts=accounts, identities=snapshot["identities"], transfers=snapshot["_transfers"],
+            savings_known=self._knows_savings(session, [row["id"] for row in accounts], currency),
+            settled=_settled_mark(session.get(db.BudgetMonthSettlement, (owner, ended, currency))))
+
     def _evaluate_monthly_budget_snapshot(self, owner, *, period, currency, evaluator, include_pass_through_evidence,
-                                          include_expected_rent_pass_through=False, include_forecast=False):
+                                          include_expected_rent_pass_through=False, include_forecast=False,
+                                          include_month_result=False):
         key_context = self._rule_key_context(required=False) if include_forecast else None
         try:
             with _read_lock, self._read(owner) as session:
@@ -1874,6 +1904,9 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     forecast = self._month_forecast(
                         session, owner, snapshot, settings=settings, evaluated_at=evaluated_at, currency=currency,
                         key_context=key_context)
+                month_result = None if not include_month_result else self._month_result(
+                    session, owner, snapshot, period=period, currency=currency, evaluated_at=evaluated_at,
+                    settings=settings)
                 result = evaluator(
                     owner=owner, period=period, currency=currency, evaluated_at=evaluated_at,
                     transactions=snapshot["transactions"], transfers=snapshot["_transfers"],
@@ -1885,6 +1918,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     mortgage_debit_evidence=evidence,
                     include_expected_rent_pass_through=include_expected_rent_pass_through,
                     closed_accounts=self._closed_accounts(session, owner), forecast=forecast,
+                    month_result=month_result,
                 )
                 if include_forecast:
                     result.get("budget", result).setdefault("forecast", None)
@@ -1901,17 +1935,19 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             raise
 
     def monthly_budget(self, owner, *, period=None, currency=None, include_pass_through_evidence=False,
-                       include_expected_rent_pass_through=False, include_forecast=False):
+                       include_expected_rent_pass_through=False, include_forecast=False, include_month_result=False):
         """Evaluate owner-private monthly budget dashboard in one read-only SQLite snapshot."""
         period, currency = _monthly_budget_query(period, currency)
         return self._evaluate_monthly_budget_snapshot(
             owner, period=period, currency=currency, evaluator=month_budget_mod.evaluate_monthly_budget,
             include_pass_through_evidence=include_pass_through_evidence,
             include_expected_rent_pass_through=include_expected_rent_pass_through, include_forecast=include_forecast,
+            include_month_result=include_month_result,
         )
 
     def monthly_budget_charts(self, owner, *, period=None, currency=None, history=None, include_pass_through_evidence=False,
-                              include_expected_rent_pass_through=False, include_forecast=False):
+                              include_expected_rent_pass_through=False, include_forecast=False,
+                              include_month_result=False):
         """Evaluate owner-private monthly budget dashboard and chart series in one read-only SQLite snapshot."""
         period, currency, history_months = _monthly_budget_charts_query(period, currency, history)
         return self._evaluate_monthly_budget_snapshot(
@@ -1921,7 +1957,43 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             evaluator=lambda **kwargs: month_budget_mod.evaluate_monthly_budget_charts(**kwargs, history=history_months),
             include_pass_through_evidence=include_pass_through_evidence,
             include_expected_rent_pass_through=include_expected_rent_pass_through, include_forecast=include_forecast,
+            include_month_result=include_month_result,
         )
+
+    def settle_month(self, owner, *, period, currency, amount):
+        """Mark an ended month as settled with savings, or take the mark back if ``amount`` is ``None``.
+
+        ``amount`` is the result that the person saw. The mark is refused if the result has changed since then.
+        """
+        period, currency = _monthly_budget_query(period, currency)
+        now = float(self._now())
+        if period >= month_budget_mod.warsaw_date(now)[1]:
+            raise AnalyticsError()
+        revision = None
+        if amount is not None:
+            amount = core.canonical_money(amount)
+            with self._read(owner) as session:
+                revision = _projection_revision(session, owner)
+            result = self.monthly_budget(owner, period=period, currency=currency, include_month_result=True)["month_result"]
+        with self.transaction(owner, "budget.edit") as session:
+            self._owner(session, owner)
+            # An unchanged revision means that the result, evaluated in between, still belongs to this ledger.
+            if amount is not None and (_projection_revision(session, owner) != revision or result is None
+                                       or result["amount"] != amount):
+                raise AnalyticsError("budget_analytics_conflict", 409)
+            row = session.get(db.BudgetMonthSettlement, (owner, period, currency))
+            before = _settled_mark(row)
+            changed = amount != (None if row is None else row.amount)
+            if changed and amount is None:
+                session.delete(row)
+                row = None
+            elif changed:
+                row = session.merge(db.BudgetMonthSettlement(
+                    owner=owner, period=period, currency=currency, amount=amount, settled_at=now))
+            if changed:
+                self._analytics_audit(session, owner, "month_settlement", f"{period}:{currency}",
+                                      "undo" if amount is None else "settle", before, _settled_mark(row))
+            return {"period": period, "currency": currency, "settled": _settled_mark(row), "changed": changed}
 
     @staticmethod
     def _money_accounts(session, owner):

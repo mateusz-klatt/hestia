@@ -106,6 +106,7 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
                                   "enabled": True, "expected_version": 0},
                 "mortgage-payment-set": {"schedule_id": "unknown", "month": "2026-01", "paid": True,
                                          "expected_version": 1},
+                "month-settled": {"period": "2026-01", "currency": "PLN", "amount": "100"},
                 "inbox-mark": {"items": [{"kind": "consent_renewal", "subject_id": "a" * 64, "milestone": "g0:exp0:expired"}],
                                "read": True, "expected_reads_version": "0" * 64},
                 "transactions-by-keys": {"row_keys": [f"{self.alice_id}/{self.debit['entry_reference']}"]}}
@@ -711,14 +712,19 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: cfg}), \
                 mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=now):
             for operation in ("monthly-budget", "monthly-budget/charts"):
-                for version, present in ((None, False), ("0.89.0", False), ("0.110.0", False),
-                                         (api_contract.MONTH_FORECAST_VERSION_LABEL, True)):
+                for version, present, with_result in (
+                    (None, False, False), ("0.89.0", False, False), ("0.110.0", False, False),
+                    (api_contract.MONTH_FORECAST_VERSION_LABEL, True, False),
+                    (api_contract.MONTH_RESULT_VERSION_LABEL, True, True),
+                ):
                     with self.subTest(operation=operation, version=version):
                         negotiated = {} if version is None else {header: version}
                         response = await self.get(operation, headers=self.headers() | negotiated)
                         data = await response.json()
                         budget = data.get("budget", data)
                         self.assertEqual("forecast" in budget, present)
+                        self.assertEqual({"month_result", "savings_transfers"} & set(budget),
+                                         {"month_result", "savings_transfers"} if with_result else set())
                         if present:
                             self.assertEqual(budget["forecast"]["everyday"]["end"], "2026-11-14")
                             self.assertEqual(budget["forecast"]["spent"], budget["summary"]["spent"])

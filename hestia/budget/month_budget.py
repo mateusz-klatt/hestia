@@ -324,21 +324,27 @@ def _validate_timestamp(value: object) -> float:
     return float(value)
 
 
-def _compute_ledger_freshness(
+def _account_read_times(
     account_component_timestamps: Mapping[str, int | float | None],
     tx_latest_by_account: Mapping[str, float],
     evaluated_at: float,
-) -> tuple[float | None, int]:
-    ledger_as_of: float | None = None
-    stale_count = 0
+) -> dict[str, float | None]:
+    """When each selected account was last read: its last fetch or its latest observed row. ``None`` means never."""
+    read_times: dict[str, float | None] = {}
     for account_id, comp_raw in account_component_timestamps.items():
         comp_ts = None if comp_raw is None else _validate_timestamp(comp_raw)
-        tx_ts = tx_latest_by_account.get(account_id)
-        if comp_ts is None and tx_ts is None:
+        latest = max((ts for ts in (comp_ts, tx_latest_by_account.get(account_id)) if ts is not None), default=None)
+        read_times[account_id] = None if latest is None else min(latest, evaluated_at)
+    return read_times
+
+
+def _compute_ledger_freshness(read_times: Mapping[str, float | None], evaluated_at: float) -> tuple[float | None, int]:
+    ledger_as_of: float | None = None
+    stale_count = 0
+    for acct_ts in read_times.values():
+        if acct_ts is None:
             stale_count += 1
             continue
-        latest = max(ts for ts in (comp_ts, tx_ts) if ts is not None)
-        acct_ts = min(latest, evaluated_at)
         if evaluated_at - acct_ts >= STALE_AFTER_SECONDS:
             stale_count += 1
         ledger_as_of = acct_ts if ledger_as_of is None else max(ledger_as_of, acct_ts)
@@ -885,6 +891,10 @@ class _BucketAccum:
     one_offs: dict[tuple[str, str | None], dict[str, list]] = field(default_factory=dict)
     observed_spend_categories: set[str | None] = field(default_factory=set)
 
+    def is_provisional(self, scan_limited: bool) -> bool:
+        """Some of the month's payments may be transfers."""
+        return self.pending_transfer_rows > 0 or bool(scan_limited and self.has_affecting_unexcluded)
+
     def record_pending(self, row_key: str) -> None:
         self.pending_transfer_rows += 1
         if len(self.pending_row_keys) < MAX_PENDING_ROW_KEYS:
@@ -1103,6 +1113,7 @@ def _evaluate_monthly_budget_core(
     include_expected_rent_pass_through: bool = False,
     closed_accounts: frozenset[str] = frozenset(),
     forecast=None,
+    month_result=None,
 ) -> tuple[dict, dict | None]:
     requested_period, target_currency = validate_monthly_budget_query(period, currency)
     evaluation_date, current_month = warsaw_date(evaluated_at)
@@ -1147,7 +1158,7 @@ def _evaluate_monthly_budget_core(
     track_selected_daily = include_series or (household_daily and configured)
     window_periods = _chart_periods(effective_period, history) if include_series else [effective_period]
     buckets: dict[str, _BucketAccum] = {}
-    for p in window_periods:
+    for p in window_periods if month_result is None else [*window_periods, month_result.period]:
         p_start, p_end = core.parse_period(p)
         p_cutoff = evaluation_date if p == current_month else p_end
         buckets[p] = _BucketAccum(p, p_start, p_cutoff)
@@ -1160,6 +1171,7 @@ def _evaluate_monthly_budget_core(
     tx_latest_by_account: dict[str, float] = {}
     purchase_date_fallback_count = 0
     ordinary_by_date: dict[str, list[str]] = defaultdict(list)
+    observers = [observer for observer in (forecast, month_result) if observer is not None]
     prior_income_by_cat: dict[str, list[_IncomeCredit]] = defaultdict(list)
     current_income_by_cat: dict[str, list[_IncomeCredit]] = defaultdict(list)
     prior_rent_credits: list[tuple[str, int]] = []
@@ -1209,8 +1221,8 @@ def _evaluate_monthly_budget_core(
                 kind = "transfer"
             else:
                 unresolved_bank_repayment = True
-        if forecast is not None:
-            forecast.observe(row, direction=direction, kind=kind, category_id=cat_id, amount=amount,
+        for observer in observers:
+            observer.observe(row, direction=direction, kind=kind, category_id=cat_id, amount=amount,
                              report_date=report_date)
 
         cal_period = report_date[:7]
@@ -1301,11 +1313,10 @@ def _evaluate_monthly_budget_core(
             prior_rent_credits.append((amount, date.fromisoformat(posting_date).day))
 
     selected_bucket = buckets[effective_period]
-    ledger_as_of, stale_selected_accounts = _compute_ledger_freshness(
-        account_component_timestamps, tx_latest_by_account, float(evaluated_at),
-    )
+    read_times = _account_read_times(account_component_timestamps, tx_latest_by_account, float(evaluated_at))
+    ledger_as_of, stale_selected_accounts = _compute_ledger_freshness(read_times, float(evaluated_at))
     transfer_scan_limited = bool(scan_limited and selected_bucket.has_affecting_unexcluded)
-    provisional = selected_bucket.pending_transfer_rows > 0 or transfer_scan_limited
+    provisional = selected_bucket.is_provisional(scan_limited)
     available_currencies = sorted(observed_currencies, key=lambda code: (code != "PLN", code != "EUR", code))
 
     coverage = {
@@ -1345,6 +1356,8 @@ def _evaluate_monthly_budget_core(
         "card_exposure": card_exposure,
         "card_debt": card_debt,
     }
+    if month_result is not None:
+        envelope.update(month_result=None, savings_transfers=month_result.savings_transfers())
 
     if not configured:
         unconfigured = {
@@ -1448,6 +1461,13 @@ def _evaluate_monthly_budget_core(
     }
     if forecast is not None:
         budget_wire["forecast"] = forecast.evaluate(budget_wire)
+    if month_result is not None:
+        ended = buckets[month_result.period]
+        _, _, _, _, ended_budget, ended_spent = _bucket_category_totals(ended, pass_through_cfg)
+        savings = (budget_wire.get("forecast") or {}).get("savings") or {}
+        budget_wire["month_result"] = month_result.evaluate(
+            start_budget=ended_budget, spent=ended_spent, to_review=ended.is_provisional(scan_limited),
+            read_times=read_times, spare=savings.get("spare"))
     if household_daily:
         points = _build_daily_series(start, cutoff, ordinary_by_date, adj_exp_dates, adj_ref_dates)
         if points[-1]["cumulative_spent"] != spent:
@@ -1472,7 +1492,7 @@ def _evaluate_monthly_budget_core(
         else:
             _, _, _, b_rows, b_start_budget, b_spent = _bucket_category_totals(bucket, pass_through_cfg)
             b_categories = _series_categories(b_rows, bucket.one_offs, one_off_secret=one_off_secret)
-            b_provisional = bucket.pending_transfer_rows > 0 or bool(scan_limited and bucket.has_affecting_unexcluded)
+            b_provisional = bucket.is_provisional(scan_limited)
             b_partial = False
         for item in b_categories:
             if item["category_id"] is not None:
@@ -1519,12 +1539,14 @@ def evaluate_monthly_budget(
     include_expected_rent_pass_through: bool = False,
     closed_accounts: frozenset[str] = frozenset(),
     forecast=None,
+    month_result=None,
 ) -> dict:
     """Pure single-snapshot evaluation for ``GET /api/budget/analytics/monthly-budget``.
 
     ``include_series`` attaches a private ``_series_daily`` list for the household
     serializer. The owner response omits it. The flag does not change any public field.
     ``forecast`` is a :class:`month_forecast.MonthForecast`. It adds the month-end forecast of the current month.
+    ``month_result`` is a :class:`month_result.MonthResult`. It adds the ended month's result and the savings transfers.
     """
     budget, _ = _evaluate_monthly_budget_core(
         period=period, currency=currency, evaluated_at=evaluated_at, transactions=transactions,
@@ -1536,7 +1558,7 @@ def evaluate_monthly_budget(
         household_daily=include_series,
         mortgage_debit_evidence=mortgage_debit_evidence,
         include_expected_rent_pass_through=include_expected_rent_pass_through,
-        closed_accounts=closed_accounts, forecast=forecast,
+        closed_accounts=closed_accounts, forecast=forecast, month_result=month_result,
     )
     return budget
 
@@ -1566,6 +1588,7 @@ def evaluate_monthly_budget_charts(
     include_expected_rent_pass_through: bool = False,
     closed_accounts: frozenset[str] = frozenset(),
     forecast=None,
+    month_result=None,
 ) -> dict:
     """Pure single-snapshot evaluation for ``GET /api/budget/analytics/monthly-budget/charts``."""
     if type(history) is not int or history not in ALLOWED_HISTORY_MONTHS:
@@ -1579,6 +1602,6 @@ def evaluate_monthly_budget_charts(
         account_balance_timestamps=account_balance_timestamps, one_off_secret=one_off_secret,
         mortgage_debit_evidence=mortgage_debit_evidence,
         include_expected_rent_pass_through=include_expected_rent_pass_through,
-        closed_accounts=closed_accounts, forecast=forecast,
+        closed_accounts=closed_accounts, forecast=forecast, month_result=month_result,
     )
     return {"budget": budget, "series": series}

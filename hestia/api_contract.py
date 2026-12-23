@@ -304,10 +304,18 @@ ACCOUNT_HOLDER_VERSION = tuple(int(part) for part in ACCOUNT_HOLDER_VERSION_LABE
 #          amount that can go to savings. Negotiated via X-Hestia-Contract-Version. No migration.
 MONTH_FORECAST_VERSION_LABEL = "0.111.0"
 MONTH_FORECAST_VERSION = tuple(int(part) for part in MONTH_FORECAST_VERSION_LABEL.split("."))
-CONTRACT_VERSION = MONTH_FORECAST_VERSION_LABEL
+# 0.113.0: ``month_result`` and ``savings_transfers`` on the monthly budget of the owner and the household (#560),
+#          negotiated via X-Hestia-Contract-Version, and POST /api/budget/analytics/month-settled (migration 0061).
+MONTH_RESULT_VERSION_LABEL = "0.113.0"
+MONTH_RESULT_VERSION = tuple(int(part) for part in MONTH_RESULT_VERSION_LABEL.split("."))
+CONTRACT_VERSION = MONTH_RESULT_VERSION_LABEL
 _MONTH_FORECAST_NOTE = (
     f" From {MONTH_FORECAST_VERSION_LABEL}, X-Hestia-Contract-Version adds forecast to the current month: what will be "
     "left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.")
+_MONTH_RESULT_NOTE = (
+    f" From {MONTH_RESULT_VERSION_LABEL}, X-Hestia-Contract-Version adds month_result, which says how to settle an ended "
+    "month with savings, and savings_transfers, which says what moved to and from savings. Neither changes "
+    "summary.remaining.")
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -3328,6 +3336,16 @@ class BudgetAnalyticsMortgagePaymentSetRequest(BaseModel):
     expected_version: Annotated[int, Field(ge=0)]
 
 
+class BudgetAnalyticsMonthSettledRequest(BaseModel):
+    """Mark an ended month as settled with savings, or take the mark back. Hestia moves no money."""
+    model_config = _STRICT
+    period: Annotated[str, Field(pattern=r"^[0-9]{4}-[0-9]{2}$")]
+    currency: Annotated[str, Field(pattern="^[A-Z]{3}$")]
+    amount: Annotated[Annotated[str, Field(min_length=1, max_length=192)] | None, Field(
+        description="month_result.amount as the person saw it. If it has changed since, the answer is 409 "
+                    "budget_analytics_conflict and nothing is saved. Null takes the mark back.")]
+
+
 class BudgetAnalyticsMortgageSchedule(BaseModel):
     model_config = _READ
     id: str
@@ -4066,6 +4084,65 @@ class BudgetAnalyticsMonthForecast(BaseModel):
         description="Null if no selected account has this currency.")]
 
 
+class BudgetAnalyticsMonthResultMove(BaseModel):
+    """What still has to be moved so that nothing of the ended month is left or missing. Hestia moves no money."""
+    model_config = _READ
+    direction: Literal["to_savings", "from_savings"]
+    amount: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(description="Always above 0.")]
+    amount_now: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="The part of amount that has to be moved now, from 0 to amount. Show it with amount. To savings: at "
+                    "most forecast.savings.spare, because the current accounts need the rest. From savings: at most what "
+                    "forecast.savings.spare is below 0, because the accounts have the rest already. Null if the balances "
+                    "aren't known or the response has no forecast.")]
+
+
+class BudgetAnalyticsMonthSettled(BaseModel):
+    """Somebody marked the month as settled with savings. Hestia never sets this mark itself."""
+    model_config = _READ
+    on: Annotated[str, Field(description="The day of the mark.")]
+    amount: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(description="The month's result on that day.")]
+
+
+class BudgetAnalyticsMonthResult(BaseModel):
+    """What was left of an ended month's budget, or what was missing."""
+    model_config = _READ
+    period: Annotated[str, Field(
+        description="The ended month (YYYY-MM): the response's own month, or the one before if that is still running.")]
+    amount: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        description="The same as summary.remaining of that month. Below 0: so much was missing.")]
+    move: Annotated[BudgetAnalyticsMonthResultMove | None, Field(
+        description="amount without what was already settled. Null if nothing is left to move, and for an older month "
+                    "that nobody marked as settled: it may have been dealt with at the time. It is already part of "
+                    "forecast.savings.spare, so don't add the two.")]
+    status: Annotated[Literal["provisional", "final"], Field(description="provisional: see waiting_for.")]
+    waiting_for: Annotated[list[Literal["late_purchases", "unread_accounts", "transfers_to_review"]], Field(
+        description="Why the amount can still change. late_purchases: before final_on, banks may still book purchases "
+                    "of that month. unread_accounts: an account was not read since final_on. "
+                    "transfers_to_review: some payments of that month may be transfers.")]
+    final_on: Annotated[str, Field(description="The first day on which no late purchases are expected any more.")]
+    settled: BudgetAnalyticsMonthSettled | None
+
+
+class BudgetAnalyticsSavingsUnknown(BaseModel):
+    """Transfers that may have been savings: the other account isn't in Hestia, or its kind isn't confirmed."""
+    model_config = _READ
+    outgoing: BudgetAnalyticsMonthlyBudgetMoney
+    incoming: BudgetAnalyticsMonthlyBudgetMoney
+
+
+class BudgetAnalyticsSavingsTransfers(BaseModel):
+    """What moved between savings and the other accounts in the response's month. It is never part of the spending."""
+    model_config = _READ
+    status: Annotated[Literal["available", "partial", "unavailable"], Field(
+        description="partial: unknown is not 0. unavailable: no savings account of this currency is known, or the "
+                    "transfers can't be told apart.")]
+    to_savings: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(description="Null if unavailable.")]
+    from_savings: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(description="Null if unavailable.")]
+    net: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="to_savings minus from_savings. Null if unavailable.")]
+    unknown: BudgetAnalyticsSavingsUnknown
+
+
 class BudgetAnalyticsMonthlyBudget(BaseModel):
     """Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot."""
     model_config = _READ
@@ -4094,6 +4171,26 @@ class BudgetAnalyticsMonthlyBudget(BaseModel):
     forecast: Annotated[BudgetAnalyticsMonthForecast | None, Field(default=None, json_schema_extra=_OMIT, description=(
         "The month-end forecast of the current month. Null for a past month, without a configured budget, and until "
         f"there are 14 days of history. Omitted before {MONTH_FORECAST_VERSION_LABEL}."))] = None
+    month_result: Annotated[BudgetAnalyticsMonthResult | None, Field(
+        default=None, json_schema_extra=_OMIT, description=(
+            "The result of the ended month. Null without a configured budget, or if that month had no income in this "
+            f"currency. Omitted before {MONTH_RESULT_VERSION_LABEL}."))] = None
+    savings_transfers: Annotated[BudgetAnalyticsSavingsTransfers, Field(
+        default=None, json_schema_extra=_OMIT, description=f"Omitted before {MONTH_RESULT_VERSION_LABEL}.")] = None
+
+
+class BudgetAnalyticsMonthSettlement(BaseModel):
+    model_config = _READ
+    period: str
+    currency: str
+    settled: BudgetAnalyticsMonthSettled | None
+    changed: bool
+
+
+class BudgetAnalyticsMonthSettledResult(BaseModel):
+    model_config = _READ
+    ok: Literal[True]
+    settlement: BudgetAnalyticsMonthSettlement
 
 
 class BudgetAnalyticsMoneyIncome(BaseModel):
@@ -5586,7 +5683,8 @@ _ANALYTICS_MODELS = (BudgetAnalyticsCategoryCreateRequest, BudgetAnalyticsCatego
                      BudgetAnalyticsDecisionResult, BudgetAnalyticsRecurring,
                      BudgetAnalyticsSpendingLimits, BudgetAnalyticsSpendingLimitResult,
                      BudgetAnalyticsMortgages, BudgetAnalyticsMortgageScheduleResult, BudgetAnalyticsMortgageReferenceCandidates,
-                     BudgetAnalyticsMortgagePaymentResult, BudgetAnalyticsInbox,
+                     BudgetAnalyticsMortgagePaymentResult, BudgetAnalyticsMonthSettledRequest,
+                     BudgetAnalyticsMonthSettledResult, BudgetAnalyticsInbox,
                      BudgetAnalyticsInboxMarkResult, BudgetAnalyticsQuarantine, BudgetAnalyticsForecast,
                      BudgetAnalyticsQuarantineBatchRequest, BudgetAnalyticsQuarantineImportKey,
                      BudgetAnalyticsQuarantineDismissResult,
@@ -5672,6 +5770,7 @@ _PATH_ROLES = {
     ("POST", "/api/budget/analytics/spending-limit-save"): "admin",
     ("POST", "/api/budget/analytics/mortgage-save"): "admin",
     ("POST", "/api/budget/analytics/mortgage-payment-set"): "admin",
+    ("POST", "/api/budget/analytics/month-settled"): "admin",
     ("POST", "/api/budget/analytics/inbox-mark"): "admin",
     ("POST", "/api/budget/analytics/quarantine-dismiss"): "admin",
     ("POST", "/api/budget/analytics/quarantine-dismiss-batch"): "admin",
@@ -7661,12 +7760,18 @@ def _household_paths():
         ["expense", "income", "refund", "excluded", "unclassified_credit", "transfer"]})
     status = _budget_query("status", schema={"type": "string", "enum":
         ["suggested", "accepted", "review", "boundary", "rejected", "undone"], "default": "suggested"})
+    month_version = {
+        "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
+        "description": f"From {MONTH_RESULT_VERSION_LABEL}, budget adds month_result and savings_transfers, the same as "
+                       "for the owner.",
+        "schema": {"type": "string", "pattern": r"^0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$"},
+    }
     reads = (
         ("access", "getBudgetHouseholdAccess", "Discover the caller's household grant id", "BudgetHouseholdAccess", []),
         ("report-accounts", "getBudgetHouseholdReportAccounts", "Selected accounts as grant-scoped aliases and ordinals",
          "BudgetHouseholdAccounts", []),
         ("monthly-budget", "getBudgetHouseholdMonthlyBudget", "Household monthly budget and series",
-         "BudgetHouseholdMonthlyBudget", [month_optional, month_currency]),
+         "BudgetHouseholdMonthlyBudget", [month_version, month_optional, month_currency]),
         ("overview", "getBudgetHouseholdOverview", "Household selected-account totals",
          "BudgetHouseholdOverview", [period, currency]),
         ("transactions", "getBudgetHouseholdTransactions", "Household transactions without bank text",
@@ -7858,7 +7963,7 @@ def _analytics_paths():
             "(including cross-account salary matching), and spending pace. Legacy card_exposure stays unavailable "
             "for 0.47.0 compatibility; additive card_debt computes credit card debt as max(0, credit_limit - ITAV) "
             "in the budget currency from owner-set limits and fresh ITAV balances. "
-            "Makes no bank requests and no database writes." + _MONTH_FORECAST_NOTE
+            "Makes no bank requests and no database writes." + _MONTH_FORECAST_NOTE + _MONTH_RESULT_NOTE
         )),
         "money": ("Read the money on the selected accounts", (
             f"Available from {MONEY_VERSION_LABEL}. Returns each selected account with its available and booked "
@@ -7872,7 +7977,7 @@ def _analytics_paths():
             "from one UTC instant. Returns the MonthlyBudget dashboard alongside cumulative daily spending through "
             "cutoff and 6 or 12 historical monthly category/income buckets computed with each month's configured income "
             "window. Returns series=null when unconfigured. Makes no bank requests and no database writes."
-            + _MONTH_FORECAST_NOTE
+            + _MONTH_FORECAST_NOTE + _MONTH_RESULT_NOTE
         )),
     }
     for path, (summary, description) in read_overrides.items():
@@ -7950,6 +8055,7 @@ def _analytics_paths():
         ("spending-limit-save", "saveBudgetAnalyticsSpendingLimit", "BudgetAnalyticsSpendingLimitSaveRequest", "BudgetAnalyticsSpendingLimitResult"),
         ("mortgage-save", "saveBudgetAnalyticsMortgage", "BudgetAnalyticsMortgageSaveRequest", "BudgetAnalyticsMortgageScheduleResult"),
         ("mortgage-payment-set", "setBudgetAnalyticsMortgagePayment", "BudgetAnalyticsMortgagePaymentSetRequest", "BudgetAnalyticsMortgagePaymentResult"),
+        ("month-settled", "settleBudgetAnalyticsMonth", "BudgetAnalyticsMonthSettledRequest", "BudgetAnalyticsMonthSettledResult"),
         ("inbox-mark", "markBudgetAnalyticsInbox", "BudgetAnalyticsInboxMarkRequest", "BudgetAnalyticsInboxMarkResult"),
     )
     for path, operation, request, model in writes:

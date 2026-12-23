@@ -21,10 +21,10 @@ def _key(balance: Mapping) -> tuple[str, str]:
 
 
 def record_day(session, account_id: str, balances: Sequence[Mapping], fetched_at: float) -> None:
-    """Keep the normalized ``balances`` of one read, instead of what an earlier read on that day in Warsaw said.
+    """Keep the normalized ``balances`` of one read: the last clear value of the day in Warsaw, by type and currency.
 
     Two balances of the same type and currency are left out, because nothing says which one is right. For the same
-    reason the account overview shows no amount then.
+    reason the account overview shows no amount then. What an earlier read on that day said stays, with its own time.
     """
     day = datetime.fromtimestamp(fetched_at, _WARSAW).date().isoformat()
     seen = Counter(map(_key, balances))

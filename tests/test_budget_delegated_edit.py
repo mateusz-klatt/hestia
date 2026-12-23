@@ -6,9 +6,11 @@ Synthetic accounts only: ``owner`` (provisioned budget owner), ``member`` (the d
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import os
 import sqlite3
 import threading
 import unittest
@@ -17,7 +19,9 @@ from unittest import mock
 from sqlalchemy import func, select
 
 from hestia import api_contract, auth, authz, db, mcp_api, store_sql, web
-from hestia.budget import analytics_api, analytics_store, analytics_views, device_token, ingress_credential, views
+from hestia.budget import (
+    analytics_api, analytics_store, analytics_views, device_token, ingress_credential, month_budget, views,
+)
 from hestia.budget.analytics_core import financial_fingerprint
 from hestia.budget.normalize import AccountSnapshot, Snapshot
 from hestia.budget.store import BudgetStore
@@ -65,6 +69,7 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
         tables = (db.BudgetCategory, db.BudgetCategoryTranslation, db.BudgetAnnotation,
                   db.BudgetAnnotationLabelTranslation, db.BudgetRule, db.BudgetRulePreview,
                   db.BudgetCategoryLimit, db.BudgetMortgageSchedule, db.BudgetMortgagePayment,
+                  db.BudgetMonthSettlement,
                   db.BudgetTransferDecision, db.BudgetAnalyticsAudit)
         with self.sessions() as session:
             return {table.__tablename__: session.scalar(select(func.count()).select_from(table)) for table in tables}
@@ -100,6 +105,7 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
                               "expected_version": 0},
             "mortgage-payment-set": {"schedule_id": schedule_id, "month": "2026-01", "paid": True,
                                      "expected_version": 1},
+            "month-settled": {"period": "2026-01", "currency": "PLN", "amount": None},
             "quarantine-dismiss": {"batch_id": "unknown", "ordinal": 0},
             "quarantine-dismiss-batch": {"batch_id": "unknown"},
         }
@@ -110,7 +116,7 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
                 "value": value, "category_id": None, "kind": "expense", "priority": 10, "enabled": True}
 
     async def run_every_write(self, headers):
-        """Drive all 19 delegable writes; return the operations that committed (the rest find nothing)."""
+        """Drive all 20 delegable writes; return the operations that committed (the rest find nothing)."""
         committed = []
 
         async def ok(operation, body):
@@ -131,6 +137,7 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
         schedule = (await ok("mortgage-save", bodies["mortgage-save"]))["schedule"]
         await ok("mortgage-payment-set", self.bodies(schedule_id=schedule["id"])["mortgage-payment-set"]
                  | {"expected_version": schedule["version"]})
+        await ok("month-settled", bodies["month-settled"])
         pair = await self.transfer_pair()
         decision = (await ok("transfer-decision", pair))["decision"]
         self.assertEqual(decision["status"], "accepted")
@@ -183,7 +190,7 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
         spec = authz.CATALOG["budget.edit"]
         self.assertEqual((spec.delegation, spec.device_eligible, spec.requires), ("delegable", True, ("budget.view",)))
         self.assertIn("budget.edit", authz.DEVICE_ELIGIBLE_PERMISSIONS)
-        self.assertEqual(len(DELEGABLE_WRITES), 19)
+        self.assertEqual(len(DELEGABLE_WRITES), 20)
         self.assertEqual(device_token.NATIVE_WRITE_ALLOWED,
                          {("POST", analytics_api.PREFIX + "/" + operation) for operation in DELEGABLE_WRITES})
         for route in device_token.NATIVE_WRITE_ALLOWED:
@@ -201,7 +208,7 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_owner_writes_stay_unattributed_and_unchanged(self):
         committed = await self.run_every_write(self.cookie("owner", origin=True))
-        self.assertEqual(len(committed), 19)
+        self.assertEqual(len(committed), 20)
         self.assertEqual(self.audit_rows(WRITE), [])
         with self.sessions() as session:
             stored = [json.loads(row.candidate_json) for row in session.scalars(select(db.BudgetRulePreview))]
@@ -224,6 +231,37 @@ class DelegatedEditHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(owners, {"owner"})  # the member's writes land on the owner's ledger only
         categories = await (await self.get(analytics_api.PREFIX + "/categories", self.cookie("owner"))).json()
         self.assertEqual([item["name"] for item in categories["categories"]], ["Synthetic food"])
+
+    async def test_a_month_that_the_delegate_marks_is_settled_for_both(self):
+        self.grant(*EDIT)
+        member, owner = self.cookie("member", origin=True), self.cookie("owner", origin=True)
+        salary = (await self.write("category-create", {"name": "Synthetic salary"}, owner))["category"]["id"]
+        BudgetStore(self.sessions).commit_snapshot("bank", base.snapshot(
+            transaction("owner-salary", amount="500", credit_debit_indicator="CRDT", booking_date="2026-11-03"),
+            account_hash=base.OWNER_HASH, valid_until=web._now() + 31536000))
+        await self.write("annotation", {
+            "account_id": self.owner_account, "entry_reference": "owner-salary", "mode": "manual", "category_id": salary,
+            "kind": "income", "expected_version": 0, "expected_fingerprint": self.fingerprint("owner-salary")}, owner)
+
+        async def result(headers):
+            response = await self.get(analytics_api.PREFIX + "/monthly-budget", headers | NEGOTIATED)
+            self.assertEqual(response.status, 200, await response.text())
+            return (await response.json())["month_result"]
+
+        now = datetime(2026, 12, 3, 12, tzinfo=timezone.utc).timestamp()
+        config = json.dumps({"owner": {"income_category_ids": [salary]}})
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: config}), \
+                mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=now):
+            before = await result(member)
+            self.assertEqual((before["period"], before["amount"], before["settled"]), (base.PERIOD, "360", None))
+            self.assertEqual((before["move"]["direction"], before["move"]["amount"]), ("to_savings", "360"))
+            saved = await self.write("month-settled", {"period": base.PERIOD, "currency": "PLN", "amount": "360"}, member)
+            mark = {"on": "2026-12-03", "amount": "360"}
+            self.assertEqual(saved["settlement"], {
+                "period": base.PERIOD, "currency": "PLN", "changed": True, "settled": mark})
+            for reader in (member, owner):
+                self.assertEqual(await result(reader), before | {"move": None, "settled": mark})
+        self.assertEqual([row[:3] for row in self.audit_rows(WRITE)], [("owner", "member", "month-settled")])
 
     async def test_delegate_without_edit_gets_403_on_every_write_and_nothing_changes(self):
         self.grant(*FULL, "household.view")

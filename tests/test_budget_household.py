@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from hestia import auth, db, store_sql, web
 from hestia.budget import analytics_api, device_token, household, household_api, household_views, month_budget
 from hestia.proxy import EventBus
-from hestia.budget.analytics_core import AnalyticsError, counterparty_rule_value
+from hestia.budget.analytics_core import AnalyticsError, counterparty_rule_value, financial_fingerprint
 from hestia.budget.analytics_store import BudgetAnalyticsStore
 from hestia.budget.household import (
     HouseholdAuthError, entity_alias, require_household_data_grant, run_household_command,
@@ -539,6 +539,86 @@ class HouseholdAPITests(unittest.IsolatedAsyncioTestCase):
             "status": "unavailable", "amount": None, "currency": "PLN", "as_of_date": None,
         })
         self.assertEqual(closed_spouse["budget"]["summary"], spouse_month["budget"]["summary"])
+
+    async def test_spouse_gets_the_owners_month_result_from_the_newer_contract(self):
+        from datetime import datetime, timezone
+        from hestia import api_contract
+        from hestia.budget import analytics_views
+
+        header, new = "X-Hestia-Contract-Version", {"month_result", "savings_transfers"}
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetTransaction, (self.alice_id, "alice-entry"))
+            salary = json.loads(row.payload_json) | {
+                "entry_reference": "alice-salary", "amount": "100", "credit_debit_indicator": "CRDT"}
+            session.add(db.BudgetTransaction(
+                account_id=self.alice_id, entry_reference="alice-salary", payload_json=json.dumps(salary),
+                observed_at=row.observed_at, uncertain=False, source=row.source, api_observed_at=row.api_observed_at))
+        BudgetAnalyticsStore(self.sessions, cursor_secret=SECRET).annotate(
+            "alice", self.alice_id, "alice-salary", mode="manual", category_id=self.salary["id"], kind="income",
+            expected_version=0, expected_fingerprint=financial_fingerprint(salary))
+        config = json.dumps({"alice": {"income_category_ids": [self.salary["id"]]}})
+        now = datetime(2026, 12, 3, 12, tzinfo=timezone.utc).timestamp()
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: config}), \
+                mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=now):
+            for older in ({}, {header: api_contract.MONTH_FORECAST_VERSION_LABEL}):
+                response = await self.fetch("monthly-budget", headers=self.grant_headers(extra=older))
+                self.assertFalse(new & set((await response.json())["budget"]))
+            newer = {header: api_contract.MONTH_RESULT_VERSION_LABEL}
+            for params in ({}, {"period": PERIOD}):
+                with self.subTest(params=params):
+                    owner = await (await self.client.get("/api/budget/analytics/monthly-budget", params=params,
+                                                         headers=self.headers("alice") | newer)).json()
+                    response = await self.fetch("monthly-budget", params=params, headers=self.grant_headers(extra=newer))
+                    self.assertEqual(response.status, 200, await response.text())
+                    spouse = await response.json()
+                    api_contract.BudgetHouseholdMonthlyBudget.model_validate(spouse)
+                    missing = None if params else owner["forecast"]["savings"]["spare"].removeprefix("-")
+                    self.assertEqual(owner["month_result"]["move"]["amount_now"], missing)
+                    owner["month_result"]["move"]["amount_now"] = None  # Balances are not for the household view.
+                    self.assertEqual({name: spouse["budget"][name] for name in new}, {name: owner[name] for name in new})
+                    self.assertEqual(owner["month_result"]["period"], PERIOD)
+                    self.assertEqual(owner["month_result"]["move"]["direction"], "from_savings")
+            refused = await self.fetch("monthly-budget", headers=self.grant_headers(extra={header: "0.999.0"}))
+            self.assertEqual((refused.status, (await refused.json())["error"]),
+                             (400, "budget_analytics_contract_version_invalid"))
+
+    async def test_spouse_does_not_learn_of_savings_that_the_owner_has_not_selected(self):
+        from hestia import api_contract
+
+        savings = {"scheme": "IBAN", "identification": "SYNTHETIC-HIDDEN-SAVINGS"}
+        with self.sessions.begin() as session:
+            daily = session.get(db.BudgetAccount, self.alice_id)
+            daily.kind, daily.kind_confirmed_at = "current", 1.0
+            hidden = {column.key: getattr(daily, column.key) for column in db.BudgetAccount.__table__.columns}
+            session.add(db.BudgetAccount(**hidden | {
+                "id": "hidden-savings", "identification_hash": "hidden-savings", "enabled": False, "kind": "savings",
+                "kind_confirmed_at": 1.0}))
+            row = session.get(db.BudgetTransaction, (self.alice_id, "alice-entry"))
+            moved = json.loads(row.payload_json) | {"entry_reference": "alice-saved", "amount": "700"}
+            session.add(db.BudgetTransaction(
+                account_id=self.alice_id, entry_reference="alice-saved", payload_json=json.dumps(moved),
+                observed_at=row.observed_at, uncertain=False, source=row.source, api_observed_at=row.api_observed_at))
+            session.flush()
+            session.add_all([
+                db.BudgetAccountIdentity(account_id="hidden-savings", owner="alice", identities_json=json.dumps([savings]),
+                                         source="api", observed_at=1, version=1),
+                db.BudgetTransactionMetadata(
+                    account_id=self.alice_id, entry_reference="alice-saved", owner="alice",
+                    ledger_fingerprint=financial_fingerprint(moved), source="api", observed_at=1, version=1,
+                    payload_json=json.dumps({"creditor_accounts": [savings]}))])
+        BudgetAnalyticsStore(self.sessions, cursor_secret=SECRET).annotate(
+            "alice", self.alice_id, "alice-saved", mode="manual", category_id=None, kind="excluded",
+            expected_version=0, expected_fingerprint=financial_fingerprint(moved))
+        newer = {"X-Hestia-Contract-Version": api_contract.MONTH_RESULT_VERSION_LABEL}
+        owner = await (await self.client.get("/api/budget/analytics/monthly-budget", params={"period": PERIOD},
+                                             headers=self.headers("alice") | newer)).json()
+        spouse = await (await self.fetch("monthly-budget", headers=self.grant_headers(extra=newer))).json()
+        self.assertEqual(owner["savings_transfers"], {
+            "status": "available", "to_savings": "700", "from_savings": "0", "net": "700",
+            "unknown": {"outgoing": "0", "incoming": "0"}})
+        self.assertEqual(spouse["budget"]["savings_transfers"], {
+            "status": "unavailable", "to_savings": None, "from_savings": None, "net": None,
+            "unknown": {"outgoing": "700", "incoming": "0"}})
 
     async def test_spouse_views_omit_counterparty_account_fields(self):
         mask = "PL** … 1234"

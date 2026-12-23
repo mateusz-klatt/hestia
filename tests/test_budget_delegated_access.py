@@ -283,7 +283,7 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
                         if requirement in closed and not mcp_api.gated_path(route[1]))
         self.assertIn(("GET", "/api/budget/limits"), routes)
         self.assertEqual(len([route for route in routes if route[1].startswith(analytics_api.PREFIX + "/")
-                              and web._ROUTE_REQUIREMENTS[route] == "budget.edit"]), 19)
+                              and web._ROUTE_REQUIREMENTS[route] == "budget.edit"]), 20)
         with mock.patch.object(payslip_api, "parse_payslip_text", side_effect=AssertionError("parsed")):
             for method, path in routes:
                 with self.subTest(method=method, path=path):

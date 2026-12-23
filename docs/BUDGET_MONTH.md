@@ -134,6 +134,48 @@ Only everyday spending is rounded, to two decimals, half-even. All other figures
 - A loan without a schedule is taken for a loan with one if their amounts and days are close and the second loan has no debit of its own yet. Give every loan a schedule.
 - When a loan moves to another account and both accounts paid it in the same month, the new account isn't recognised as its payer at first. The instalment then looks overdue until its month is marked as paid.
 
+### Month result and savings transfers
+
+At the end of a month its result is settled with savings: a month below zero is covered from savings, and what is left of a month above zero can be moved there. `month_result` and `savings_transfers` (contract `0.113.0`, #560) show this to every client, the spouse included. Both are information. Neither changes `summary.remaining`, and Hestia never moves money. The assistant's tool `budget_month` doesn't return them yet. `hestia/budget/month_result.py`
+
+**Which month.** A past month shows its own result. The current month shows the result of the month before, so the first screen in January already tells how December ended. `savings_transfers` covers the month of the response, the current one up to today.
+
+**The result.** `amount` is `summary.remaining` of that month, and `move` is what still has to be moved. Only the month that ended last asks for a transfer. An older month that nobody marked as settled shows its result with a null `move`, because Hestia doesn't know whether it was dealt with at the time. The result is null without a configured budget, and for a month without income in this currency, because then nothing says how much it could spend.
+
+**How much to move now.** `move.amount` settles the ended month, but often not all of it has to be moved now. `move.amount_now` is the part that does, from 0 to `amount`. A client that shows the suggestion shows `amount_now` with it.
+
+- To savings, it is at most `forecast.savings.spare`: some of the money may have gone to savings before anybody marked the month as settled, or the running month needs more than its own income.
+- From savings, it is at most what `forecast.savings.spare` is below 0. The overspent money has already left the current accounts, so if they still have enough for the running month, nothing has to come from savings. Example: the month ended at -350. If the accounts lack 100, only 100 has to come from savings. If they can spare something, nothing has to.
+
+It is null if the balances aren't known, and in a response without a forecast: a past month and the household view.
+
+The result is `final` once `waiting_for` is empty:
+
+| `waiting_for` | Meaning |
+| --- | --- |
+| `late_purchases` | Today is before `final_on`, the 8th of the next month. Banks book some purchases up to four days later, and a week also covers public holidays. |
+| `unread_accounts` | `final_on` has come, but an account was not read since then. A savings or other account that was never read doesn't count, because some banks never send its payments. |
+| `transfers_to_review` | Some payments of that month may be transfers. This is the month's `coverage.provisional`. |
+
+**Settled.** Only a person can mark a month as settled. A transfer to savings doesn't settle anything by itself, because it can just as well be a surplus of earlier months. `POST /month-settled` sends the amount that the person saw. If the result has changed since, the answer is `409` and nothing is saved. Otherwise Hestia remembers the amount and the day, and from then on `move` is only the difference: if a month was settled at -350 and a purchase of 20 is booked later, 20 more has to come from savings. A null amount takes the mark back. Both are written to the audit log. Migration `0061` adds the table `budget_month_settlements`. A downgrade drops it with all marks.
+
+**Which payments are savings transfers**
+
+- Only payments that the budget leaves out count, so nothing is both spending and a transfer. A payment that is still counted as spending appears here after the owner has accepted its pair or excluded it.
+- A transfer counts if exactly one of its two accounts is a savings account. Transfers between two savings accounts don't count.
+- A transfer counts once, in the month in which the money left.
+- Its two sides are found in this order: the pairs that the owner accepted, then pairs in which one side names the other's account and that are at most seven days apart, then equal amounts at most three days apart. A pair that the owner rejected is never used.
+- If only one side is in the ledger, the account that it names decides.
+- `unknown` holds what may have been savings: payments of a current account that are marked as a transfer or as excluded and whose other account isn't in Hestia, and transfers from or to an account without a confirmed kind. If there are any, `status` is `partial`. A credit that nobody has classified yet isn't counted.
+- `status` is `unavailable`, with null amounts, if Hestia knows no savings account in this currency. That is unknown, not zero.
+- For the owner, accounts that aren't selected count as well. The household view knows only the selected ones, like the rest of it, so a transfer to another account is `unknown` there.
+
+**Known limits**
+
+- If several transfers have the same amount within a few days and none names an account, their sides can be paired wrongly. The totals change only if the accounts are of different kinds.
+- A transfer between two currencies has two amounts, so its sides are never paired. Each one is counted only in its own currency.
+- The mark belongs to one currency, like the budget itself.
+
 ### Card exposure release gate
 
 P1 through P4 return `card_exposure: {status: "unavailable", amount: null, as_of_date: null}` and show **Niedostępne / Unavailable**. These phases perform no card coverage inference or exposure migration. Stored balances have a type, signed amount, currency and optional reference date. The transaction component stores `last_success`. Acquisition supplies UTC dates to the provider and the store consumes the validated request window without retaining it as coverage proof. A successful fetch just after Warsaw midnight may still end on the prior UTC calendar date. `hestia/budget/runtime.py:181–186`, `hestia/budget/normalize.py:254–271,342–370`, `hestia/budget/store.py:398–420,450–475`, `hestia/db.py:314–332`, `hestia/budget/views.py:207–230`
@@ -153,6 +195,7 @@ Owner endpoints below use `/api/budget/analytics`, existing admin-owner checks, 
 | --- | --- |
 | P1 `GET /monthly-budget` | Optional `period`, `currency`. Response `MonthlyBudget` has `{period, start, end, cutoff, current_month, evaluated_at, evaluation_date, evaluation_timezone, currency, available_currencies, configuration, coverage, summary, expected_income, pace, category_spend, pass_through, card_exposure}`. Omitted period uses Warsaw current month. |
 | P2 `GET /monthly-budget/charts` | Optional `period`, `currency`, `history` limited to 6 or 12 with default 6. Response `{budget: MonthlyBudget, series}`. Build both from one data snapshot and UTC clock sample. Send `series: null` when unconfigured. P1 keeps its original query and response. |
+| `POST /month-settled` | From `0.113.0`: `{period, currency, amount}`, described under **Month result and savings transfers**. Returns `{ok, settlement: {period, currency, settled, changed}}`. |
 | P4 `GET /monthly-budget-settings` | No query. `{source, version, income_category_ids, pass_through: {rent_category_id, mortgage_category_id} or null}`. |
 | P4 `POST /monthly-budget-settings-save` | `{expected_version, income_category_ids, pass_through}`. Owner browser session only. Returns `{ok, settings}` with the GET shape. |
 
@@ -164,6 +207,8 @@ Owner endpoints below use `/api/budget/analytics`, existing admin-owner checks, 
 | `expected_income` | `{status, total, items:[{category_id, amount, expected_date, source}]}`. Status is `estimated`, `partial`, `unavailable`, `none` or `historical`. `source` is `previous_month`. For `estimated` or nonempty `partial`, `total` is the sum of the returned item amounts. Return null for empty `partial`, `unavailable` or `historical` and zero for `none`. |
 | `pace` | `{basis, budget, status, daily_rate, projected_month_spend, exhaustion_day}`. Basis is `received` or `received_plus_expected`. Status is `historical`, `no_budget`, `already_reached`, `no_positive_pace`, `runs_out` or `within_budget`. Nullable ratio fields use `{numerator, denominator}`. Day is the calculated day for `runs_out`, today's day for `already_reached`, or null. |
 | `forecast` | From `0.111.0`: null or `{status, budget, expected_income, spent, unsettled, fixed, everyday, month_end, runs_out_on, days, savings}`, described under **Month-end forecast**. The fields and their meaning are in `docs/api/openapi.json`. |
+| `month_result` | From `0.113.0`: null or `{period, amount, move, status, waiting_for, final_on, settled}`, described under **Month result and savings transfers**. |
+| `savings_transfers` | From `0.113.0`: `{status, to_savings, from_savings, net, unknown: {outgoing, incoming}}`, described in the same section. |
 | `category_spend[]` | `{category_id, name, archived, expenses, refunds, net_spending, limit}`. `limit` is null or `{monthly_limit, remaining, over_by, percent_used_floor, warning_percent, status}`. Percent is an integer string. |
 | `pass_through` | Null or `{rent_category_id, mortgage_category_id, rent_received, mortgage_debits, mortgage_refunds, unapplied_mortgage_refunds, matched, unapplied_rent, uncovered_mortgage}`. |
 | `card_exposure` | `{status, amount, as_of_date}`. P1 defines `unavailable` with both nullable fields set to null. |
@@ -179,7 +224,7 @@ Register every new household GET listed below under `/api/budget/household` with
 | --- | --- |
 | `GET /access` | No query. Discovery returns only `{grant_id}`. This is the sole bootstrap route before the client can supply `X-Budget-Grant`. |
 | `GET /report-accounts` | No query. `{grant_id, accounts:[{account_id, ordinal}]}` for currently selected accounts. Use the ordinal for a localised generic account label. Requires `X-Budget-Grant`, as do all household data routes. |
-| `GET /monthly-budget` | Same query as the owner charts operation. `{grant_id, budget, series}` with the same calculations and explicit monthly-budget fields listed above. Replace every category reference with a grant-scoped alias and replace owner category names with safe labels as specified below. Fold one-off splits into their category before serialization, so the spouse sees category sums only and never the private label or a per-label row. |
+| `GET /monthly-budget` | Same query as the owner charts operation. `{grant_id, budget, series}` with the same calculations and explicit monthly-budget fields listed above. `month_result` and `savings_transfers` need `X-Hestia-Contract-Version` `0.113.0` or newer, as for the owner. Replace every category reference with a grant-scoped alias and replace owner category names with safe labels as specified below. Fold one-off splits into their category before serialization, so the spouse sees category sums only and never the private label or a per-label row. |
 | `GET /overview` | Required `period` as `YYYY-MM` or `YYYY`, optional `currency`. `{grant_id, period, currencies, months, categories}` from the selected-account reports. Currency/month totals contain only currency, expenses, refunds, income and net spending, with period/month where applicable. Category totals add aliased category ID, safe label and archive flag. |
 | `GET /transactions` | Required `period`, optional `currency`, `kind`, opaque `account_id`, opaque `category_id`, capped `limit` and `cursor`. `{grant_id, transactions:[{id, date, account_id, category_id, kind, currency, amount, direction}], filtered_total, next_cursor}`. Reject free-text `query`. |
 | `GET /categories` and `/rules` | No query. `{grant_id, categories:[{id, label, archived}]}` or `{grant_id, rules:[{id, field, operator, category_id, kind, priority, enabled}]}`. Rules expose only controlled enums, booleans, integers and aliases. |

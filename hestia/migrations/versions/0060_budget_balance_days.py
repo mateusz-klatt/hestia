@@ -52,12 +52,14 @@ def upgrade() -> None:
         "ON c.account_id = a.id AND c.operation = 'balances' WHERE c.last_success IS NOT NULL").all()
     for account_id, balances_json, fetched_at in stored:
         try:
-            rows = _first_rows(balances_json, fetched_at)
-        except (AttributeError, KeyError, TypeError, ValueError):
-            continue  # Unreadable. The history of this account begins with its next read, and Hestia still starts.
-        for row in rows:
-            bind.exec_driver_sql(f"INSERT INTO {_TABLE} (account_id, day, balance_type, currency, amount, reference_date, "
-                                 "fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (account_id, *row))
+            with bind.begin_nested():
+                for row in _first_rows(balances_json, fetched_at):
+                    bind.exec_driver_sql(f"INSERT INTO {_TABLE} (account_id, day, balance_type, currency, amount, "
+                                         "reference_date, fetched_at) VALUES (?, ?, ?, ?, ?, ?, ?)", (account_id, *row))
+        except sa.exc.OperationalError:
+            raise  # The database itself fails, for example on a full disk. SQLite may have undone the new table as well.
+        except Exception:
+            continue  # Damaged. The history of this account begins with its next read, and Hestia still starts.
 
 
 def downgrade() -> None:

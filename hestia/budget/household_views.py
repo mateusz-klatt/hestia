@@ -49,6 +49,7 @@ _BUDGET_KEYS = (
     "evaluation_timezone", "currency", "available_currencies", "configuration", "coverage",
     "summary", "expected_income", "pace", "category_spend", "pass_through", "card_exposure", "card_debt",
 )
+_NEGOTIATED_BUDGET_KEYS = ("month_result", "savings_transfers")
 _QUERY = {
     "access": frozenset(),
     "report-accounts": frozenset(),
@@ -131,7 +132,7 @@ class HouseholdReader:
         self.views = BudgetAnalyticsViews(sessions, cursor_secret=cursor_secret)
         self._cipher = AESGCM(hashlib.sha256(_CURSOR_DOMAIN + b"\0" + cursor_secret).digest())
 
-    def read(self, member, operation, query, header):
+    def read(self, member, operation, query, header, *, include_month_result=False):
         """Authorize and serialize inside one snapshot. Returns ``(body, owner, grant_id)``.
 
         Eligibility runs before ``_read_lock`` so a denial does not block owner analytics.
@@ -145,6 +146,8 @@ class HouseholdReader:
             _member, owner, grant_id = require_household_data_grant(
                 session, member, header=header, require_header=require_header)
             values = _normalize_query(operation, query)
+            if include_month_result:
+                values["include_month_result"] = True
             payload = self._build(session, member, owner, grant_id, operation, values)
             body = _encode(payload)
             return body, owner, grant_id
@@ -240,7 +243,8 @@ class HouseholdReader:
 
     def _monthly(self, session, snapshot, owner, values, book, grant_id):
         period, currency = values["period"], values["currency"]
-        selected = self._evaluate(session, snapshot, owner, period, currency, include_series=True)
+        selected = self._evaluate(session, snapshot, owner, period, currency, include_series=True,
+                                  include_month_result=values.get("include_month_result", False))
         daily = selected.pop("_series_daily", None)
         if not isinstance(daily, list) or not daily:
             raise AnalyticsError("budget_analytics_data_error", 500)
@@ -269,7 +273,7 @@ class HouseholdReader:
             },
         }
 
-    def _evaluate(self, session, snapshot, owner, period, currency, *, include_series):
+    def _evaluate(self, session, snapshot, owner, period, currency, *, include_series, include_month_result=False):
         try:
             evaluated_at = float(self.views._now())
             _date, current_month = month_budget_mod.warsaw_date(evaluated_at)
@@ -285,6 +289,9 @@ class HouseholdReader:
             kinds = {row["id"]: row["kind"] for row in snapshot["accounts"]
                      if row["enabled"] and row["kind_confirmed_at"] is not None}
             card_balances, card_limits, card_balance_ts = self.views._selected_card_exposure_inputs(session, owner)
+            month_result = None if not include_month_result else self.views._month_result(
+                session, owner, snapshot, period=period, currency=currency, evaluated_at=evaluated_at,
+                settings=settings, selected_only=True)
             return month_budget_mod.evaluate_monthly_budget(
                 owner=owner, period=period, currency=currency, evaluated_at=evaluated_at,
                 transactions=snapshot["transactions"], transfers=snapshot["_transfers"],
@@ -294,7 +301,7 @@ class HouseholdReader:
                 account_balances=card_balances, account_credit_limits=card_limits,
                 account_balance_timestamps=card_balance_ts,
                 one_off_secret=self.secret, include_series=include_series,
-                closed_accounts=self.views._closed_accounts(session, owner),
+                closed_accounts=self.views._closed_accounts(session, owner), month_result=month_result,
             )
         except month_budget_mod.MonthInputError:
             raise AnalyticsError() from None
@@ -738,6 +745,8 @@ def _limit_dict(row):
 
 def _sanitize_budget(budget, book):
     safe = {key: budget[key] for key in _BUDGET_KEYS}
+    # They name no account: only a month, days and amounts.
+    safe.update({key: budget[key] for key in _NEGOTIATED_BUDGET_KEYS if key in budget})
     # Row keys are owner account ids. The spouse keeps the counts and the provisional flag.
     coverage = dict(budget["coverage"])
     coverage["pending_row_keys"] = []
