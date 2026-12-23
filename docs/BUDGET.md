@@ -293,6 +293,16 @@ successful sibling can refresh. Successful components and safe errors commit in
 one SQLite transaction. Network I/O never holds a database write transaction. Hestia's
 existing SQLAlchemy/Alembic engine supplies WAL, FULL durability and migrations.
 
+**Daily balances (#627).** A bank tells only the balance of now, and each successful read
+replaces the one before. The same transaction therefore also keeps the last balance of
+every day in `budget_balance_days`: account, day, balance type, currency, amount, the
+bank's reference date and the time of the read. The day is the date of the read in
+Europe/Warsaw. A failed read writes nothing. If one answer has two balances of the same
+type and currency, neither is kept, because nothing says which one is right. Migration
+0060 takes the first rows from the balances stored at that moment. Balances of offline
+imports stay with their batch. The rows are deleted with their account. No route returns
+them yet, and nothing is calculated from them.
+
 The default requested window covers 365 calendar dates through today, with boundaries
 explicitly calculated in UTC (matching the provider API). Connections for banks whose
 AIS API enforces a shorter history ceiling may set optional `max_history_days`
