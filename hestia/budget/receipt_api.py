@@ -87,7 +87,7 @@ _RETENTION_SECRET = b"hestia/budget/receipts/retention/v1"
 
 
 def _store(secret, device_id=None, actor=None, *, extended_matching=False, similar_amount_matching=False,
-           opportunistic_purge=True, store_type=BudgetReceiptStore):
+           store_type=BudgetReceiptStore):
     engine, sessions = init_db()
     with sessions() as session:
         store_sql.auth_session_phase(session)
@@ -99,7 +99,6 @@ def _store(secret, device_id=None, actor=None, *, extended_matching=False, simil
         ref_hmac_secret=gmail_config.load_ref_hmac_secret(session_secret=secret),
         card_accounts=gmail_config.load_card_accounts(),
         extended_matching=extended_matching, similar_amount_matching=similar_amount_matching,
-        opportunistic_purge=opportunistic_purge,
     )
 
 

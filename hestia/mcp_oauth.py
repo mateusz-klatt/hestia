@@ -49,24 +49,30 @@ _LAST_USED_RESOLUTION = 60.0
 
 SCOPE_BUDGET = "hestia.budget.read"
 SCOPE_HOME = "hestia.home.read"
+SCOPE_RECEIPTS_READ = "hestia.receipts.read"
 SCOPE_RECEIPTS = "hestia.receipts.write"
 SCOPE_OFFLINE = "offline_access"
 SCOPE_PERMISSIONS = {
-    SCOPE_BUDGET: frozenset({"budget.view", "budget.receipts.view"}),
+    SCOPE_BUDGET: frozenset({"budget.view"}),
     SCOPE_HOME: frozenset({"alarm.view"}),
+    SCOPE_RECEIPTS_READ: frozenset({"budget.receipts.view"}),
     SCOPE_RECEIPTS: frozenset({"budget.receipts.add"}),
     SCOPE_OFFLINE: frozenset(),
 }
 SCOPE_DESCRIPTIONS = {
-    SCOPE_BUDGET: ("Read your budget and receipts: overview, month budget, transactions, recurring payments, "
-                   "forecast, and receipt status."),
+    SCOPE_BUDGET: "Read your budget: overview, month budget, transactions, recurring payments and forecast.",
     SCOPE_HOME: "Read the away-alarm status: mode, armed state, household presence and the last event.",
+    SCOPE_RECEIPTS_READ: "Read your receipts and invoices, including shop, date and amount, and search them by item. "
+                         "Documents imported from Gmail are not included.",
     SCOPE_RECEIPTS: "Write to Hestia: add receipts and invoices to your budget as drafts. You confirm each one "
                     "in Hestia. The photo or PDF goes to the assistant's provider, never to Hestia, so cover "
                     "card numbers first.",
     SCOPE_OFFLINE: "Stay connected without asking again (refresh tokens, revocable at any time).",
 }
 SCOPES_SUPPORTED = tuple(SCOPE_PERMISSIONS)
+# Read scopes that didn't exist when the first clients were registered. Any client may ask for them: the user sees each
+# one on the consent page, and an existing connection keeps the scopes its user approved.
+ADDED_READ_SCOPES = frozenset({SCOPE_RECEIPTS_READ})
 AUTH_METHODS = ("client_secret_basic", "client_secret_post")
 PRESETS = {
     "claude": ("https://claude.ai/api/mcp/auth_callback",),
@@ -391,11 +397,11 @@ def _state_fits(state) -> bool:
 
 
 def _allowed_scopes(requested, client) -> list:
-    """The requested scopes this client was registered with. Assistants request every scope the
-    discovery document lists, so one registered without the write scope (or before a scope existed)
-    gets its own set, never an error (RFC 6749 §3.3: the token response says which)."""
-    registered = _scopes(client.scopes)
-    return [scope for scope in requested if scope in registered]
+    """The requested scopes this client may have. Assistants request every scope the discovery
+    document lists, so one registered without the write scope gets its own set, never an error
+    (RFC 6749 §3.3: the token response says which)."""
+    allowed = ADDED_READ_SCOPES.union(_scopes(client.scopes))
+    return [scope for scope in requested if scope in allowed]
 
 
 def _authorize_error(params, client) -> "str | None":

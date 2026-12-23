@@ -25,7 +25,8 @@ from pydantic import ValidationError
 
 from . import api_contract, authz, mcp_oauth, store_sql
 from .alarm import PERMISSION_VIEW as ALARM_VIEW
-from .budget import analytics_api, api as budget_api, cashflow as cashflow_mod, ingress_credential, receipt_api, receipt_mcp
+from .budget import (analytics_api, api as budget_api, cashflow as cashflow_mod, ingress_credential, receipt_api,
+                     receipt_mcp)
 from .budget.analytics_core import AnalyticsError, compare_money, negate_money, sum_money
 from .budget.receipt_parser import (DRAFT_PLACEHOLDER_ID, LINE_KINDS, MAX_LINE_NAME_LEN, MAX_RECEIPT_LINES,
                                     MAX_SHOP_NAME_LEN, PAYMENT_METHODS, PTU_CODES, RECEIPT_KINDS, ReceiptError,
@@ -37,8 +38,6 @@ log = logging.getLogger("hestia.mcp_tools")
 BUDGET_VIEW = "budget.view"
 RECEIPTS_VIEW = "budget.receipts.view"
 RECEIPTS_ADD = "budget.receipts.add"
-_OP_LIST_RECEIPTS = "receipts/list"
-_OP_RECEIPT_STATUS = "receipts/status"
 MAX_STRING = 4096
 MAX_RESULT_BYTES = 1024 * 1024
 _UNCLIPPED_KEYS = frozenset({"cursor", "next_cursor"})
@@ -241,16 +240,15 @@ TOOLS = {tool.name: tool for tool in (
                      },
                  }, parser=_cashflow_arguments),
     Tool(name="list_receipts", title="List receipts",
-         description=("List or search receipts and invoices in the household budget (draft, imported, needs_review, "
-                      "and confirmed) with cursor pagination. Omit month, status, document_kind, and linked when "
-                      "using query."),
-         scope=mcp_oauth.SCOPE_BUDGET, permission=RECEIPTS_VIEW, properties=receipt_mcp.LIST_RECEIPTS_PROPERTIES,
-         operation=_OP_LIST_RECEIPTS, integers=("limit",)),
+         description=("Receipts and invoices, newest first: shop, date, total, status, and whether a bank transaction "
+                      "is linked. Filter them, or search with query. Documents imported from Gmail are not included."),
+         scope=mcp_oauth.SCOPE_RECEIPTS_READ, permission=RECEIPTS_VIEW, properties=receipt_mcp.LIST_PROPERTIES,
+         operation="receipts/list", integers=("limit",)),
     Tool(name="get_receipt_status", title="Receipt status",
-         description=("Inspect one receipt or invoice by receipt_id: lifecycle status, totals, line items and math "
-                      "difference, review reason, and expiry timestamps, without raw OCR text or confirmation tokens."),
-         scope=mcp_oauth.SCOPE_BUDGET, permission=RECEIPTS_VIEW, properties=receipt_mcp.GET_RECEIPT_STATUS_PROPERTIES,
-         required=("receipt_id",), operation=_OP_RECEIPT_STATUS),
+         description=("One receipt or invoice: what list_receipts says about it, the number and sum of its lines, and "
+                      "their difference from the total. A draft the user doesn't confirm in Hestia is deleted after 14 days."),
+         scope=mcp_oauth.SCOPE_RECEIPTS_READ, permission=RECEIPTS_VIEW, properties=receipt_mcp.STATUS_PROPERTIES,
+         required=("receipt_id",), operation="receipts/status"),
     Tool(name="alarm_status", title="Away-alarm status",
          description=("The away-alarm mode, whether it is effectively armed, household presence, the members Auto mode "
                       "does not count and the last event."),
@@ -395,15 +393,12 @@ def _read_budget(access, operation, pairs, secret):
     return json.loads(result) if isinstance(result, (bytes, bytearray)) else result
 
 
-def _read_receipt(access, operation, pairs, secret) -> dict:
+def _read_receipts(access, operation, pairs, secret) -> dict:
+    read = {"receipts/list": receipt_mcp.list_receipts, "receipts/status": receipt_mcp.receipt_status}[operation]
     owner = _budget_owner(access.username)
     with ingress_credential.bound(_credential(access, owner)):
-        store = receipt_api._store(
-            secret, actor=access.username, extended_matching=True, opportunistic_purge=False,
-        )
-        if operation == _OP_LIST_RECEIPTS:
-            return receipt_mcp.read_list_receipts(store, owner, pairs)
-        return receipt_mcp.read_receipt_status(store, owner, pairs)
+        store = receipt_api._store(secret, actor=access.username, store_type=receipt_mcp.AssistantReceiptStore)
+        return read(store, owner, pairs)
 
 
 def _alarm_status(access, engine) -> dict:
@@ -522,7 +517,7 @@ async def call(access, name, args, *, secret, alarm_engine) -> dict:
                 return error_result("unavailable")
             payload = await asyncio.to_thread(_alarm_status, access, engine)
         elif tool.permission == RECEIPTS_VIEW:
-            payload = await asyncio.to_thread(_read_receipt, access, tool.operation, pairs, budget_api._secret(secret))
+            payload = await asyncio.to_thread(_read_receipts, access, tool.operation, pairs, budget_api._secret(secret))
         else:
             payload = await asyncio.to_thread(_read_budget, access, tool.operation, pairs, budget_api._secret(secret))
     except Exception as exc:  # every failure maps onto the closed vocabulary

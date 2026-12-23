@@ -1199,9 +1199,12 @@ DELEGATED_DELETE = "receipt_delegated_delete"
 
 
 class BudgetReceiptStore(BudgetHTTPStore):
+    # What ``receipt_mcp`` changes for assistants.
+    _purges_on_read = True
+    _hidden_sources = ()
+
     def __init__(self, sessions, *, clock, cursor_secret, device_id=None, actor=None,
-                 ref_hmac_secret=None, card_accounts=None, extended_matching=True, similar_amount_matching=False,
-                 opportunistic_purge=True):
+                 ref_hmac_secret=None, card_accounts=None, extended_matching=True, similar_amount_matching=False):
         super().__init__(sessions, clock=clock, cursor_secret=cursor_secret)
         self._device_id = device_id
         self._session_actor = actor
@@ -1212,7 +1215,6 @@ class BudgetReceiptStore(BudgetHTTPStore):
         self._tx_summary_allowed = False
         self._extended_matching = extended_matching
         self._similar_amount_matching = similar_amount_matching
-        self._opportunistic_purge = opportunistic_purge
         self._ref_hmac_secret = ref_hmac_secret
         self._card_accounts = (
             normalize_card_accounts(card_accounts, allow_tuples=True) if card_accounts is not None else {}
@@ -1293,7 +1295,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
         if not isinstance(receipt_id, str) or not _UUID.fullmatch(receipt_id):
             raise ReceiptError("budget_receipt_not_found", 404)
         row = session.get(Receipt, receipt_id)
-        if row is None or row.owner != owner or (now is not None and cls._is_expired_draft(row, now)):
+        if (row is None or row.owner != owner or row.source_kind in cls._hidden_sources
+                or (now is not None and cls._is_expired_draft(row, now))):
             raise ReceiptError("budget_receipt_not_found", 404)
         return row
 
@@ -1442,12 +1445,12 @@ class BudgetReceiptStore(BudgetHTTPStore):
 
     @contextmanager
     def _read_with_opportunistic_purge(self, owner, permission):
-        """Serve reads from a WAL ``BEGIN`` snapshot; opportunistically purge expired rows only when enabled and present."""
+        """Serve reads from a WAL ``BEGIN`` snapshot; opportunistically purge expired rows only when present."""
         with self.sessions() as session:
             session.execute(text("BEGIN"))
             resolved_owner = self._owner(session, owner, permission, write=False)
             now = self._now()
-            if not self._opportunistic_purge or not self._has_expired_rows(session, resolved_owner, now):
+            if not self._purges_on_read or not self._has_expired_rows(session, resolved_owner, now):
                 yield session, resolved_owner, now
                 return
         with self.sessions() as prune_session:
@@ -2708,6 +2711,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
         with self._read_with_opportunistic_purge(owner, "budget.receipts.view") as (session, owner, now):
             cursor = self._decode_cursor(owner, context, values.get("cursor"))
             query_obj = select(Receipt).where(Receipt.owner == owner, self._not_expired_draft_clause(now))
+            if self._hidden_sources:
+                query_obj = query_obj.where(Receipt.source_kind.not_in(self._hidden_sources))
             if month is not None:
                 query_obj = query_obj.where(Receipt.receipt_date >= month + "-01", Receipt.receipt_date <= month + "-31")
             if status is not None:

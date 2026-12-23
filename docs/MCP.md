@@ -69,9 +69,9 @@ New connections additionally need:
   sign-in.
 
 Budget tools additionally need `HESTIA_BUDGET_ANALYTICS_ENABLED=1`,
-`HESTIA_BUDGET_HTTP_ENABLED=1` and `HESTIA_PERSIST=sqlite`. `receipt_add` needs
+`HESTIA_BUDGET_HTTP_ENABLED=1` and `HESTIA_PERSIST=sqlite`. The receipt tools need
 `HESTIA_BUDGET_RECEIPTS_ENABLED=1` in place of the analytics flag, and without it the discovery documents
-do not advertise `hestia.receipts.write`. Otherwise they are hidden from
+do not advertise `hestia.receipts.read` and `hestia.receipts.write`. Otherwise they are hidden from
 `tools/list`.
 
 While the connector is disabled, every connector path returns an empty `404` with `no-store`, before
@@ -119,6 +119,9 @@ Clients registered before the choice existed only read.
 
 Assistants usually request every scope the server advertises. A client that may not have the write
 scope connects normally and is granted the rest.
+
+A read scope added in a later version, such as `hestia.receipts.read`, needs no new client. Connections that
+already exist don't get it. Reconnect the assistant: the consent page then names the new scope.
 
 ## Connecting
 
@@ -228,6 +231,7 @@ configured public `Origin`.
 |---|---|---|
 | `hestia.budget.read` | `budget.view` | `budget_*` |
 | `hestia.home.read` | `alarm.view` | `alarm_status` |
+| `hestia.receipts.read` | `budget.receipts.view` | `list_receipts`, `get_receipt_status` |
 | `hestia.receipts.write` | `budget.receipts.add` | `receipt_add` |
 | `offline_access` | none | (enables refresh tokens) |
 
@@ -235,7 +239,8 @@ A tool is listed and callable only when the token carries its scope **and** the 
 permission **now**, by the same rules as the matching HTTP route:
 
 - **Catalog policy:** budget tools need `budget.view` on the user's sole budget target (their own
-  ledger or a delegated one), and `receipt_add` needs `budget.receipts.add` there.
+  ledger or a delegated one), the tools that read receipts need `budget.receipts.view` there, and
+  `receipt_add` needs `budget.receipts.add`.
   `alarm_status` needs `alarm.view` and the `hestia.home.read` scope. In the legacy
   roles-only phase, `alarm_status` remains administrator-only.
 - **Legacy policy:** every tool needs the `admin` role.
@@ -257,6 +262,8 @@ All tools are annotated `destructiveHint: false`. All except `receipt_add` are a
 | `budget_recurring` | `currency` | Recurring payments and income with cadence |
 | `budget_forecast` | `months` (1–12, default 3), `currency` | Expected commitments: recurring, instalments, mortgages |
 | `budget_accounts` | none | Available balance or card debt of each account, totals, and the incomes that came in |
+| `list_receipts` | `month`, `status` (`draft`, `confirmed`, `needs_review`), `document_kind` (`receipt`, `invoice`), `linked` (`all`, `linked`, `unlinked`), or `query` instead of them; `limit` (1–50, default 20), `cursor` | Receipts and invoices, newest first; page with `next_cursor`. See [Reading receipts](#reading-receipts) |
+| `get_receipt_status` | `receipt_id` (required) | The same fields, the number and sum of the lines, and their difference from the total |
 | `receipt_add` | See [Adding receipts](#adding-receipts) | Whether a draft was created, the sum of its lines, the difference from the total, and warnings |
 | `alarm_status` | none | Mode, effective armed state, household and per-member presence, last event, why Auto mode cannot arm, which members it does not count |
 
@@ -267,6 +274,17 @@ sanitized result, serialized as compact UTF-8 JSON, exceeds 1 MiB, the tool retu
 wire response can exceed this payload cap. Errors use a closed vocabulary: `invalid_arguments`, `insufficient_scope`, `forbidden`, `unauthorized`, `not_found`,
 `too_large`, `unavailable`, `internal_error`, and for `receipt_add` also `invalid_nip`, `invalid_amount`,
 `possible_duplicate`, `idempotency_key_reused`, `idempotency_key_required`, `too_many_drafts` and `too_many_receipts`.
+
+### Reading receipts
+
+- **A fixed set of fields.** Shop, tax number, date and time, total, currency, payment method, kind, status,
+  invoice number, due date, whether a bank transaction is linked, and the difference between the lines and
+  the total. The items, the recognised text, card digits and the bank transaction are never returned.
+- **Search.** `query` looks at the shop, the tax number and the items. So an assistant can find out that an
+  item is on a receipt, although it doesn't get the list of items.
+- **Nothing from Gmail.** Documents imported from Gmail are left out, because the privacy policy limits that
+  data to the import.
+- **Read only.** Expired drafts are left out, but not deleted by a read.
 
 ### Adding receipts
 
@@ -406,6 +424,9 @@ revocation forms, 4 KiB for consent and administration requests.
 - **Budget tools missing.** Check `HESTIA_BUDGET_ANALYTICS_ENABLED=1`, `HESTIA_BUDGET_HTTP_ENABLED=1` and
   `HESTIA_PERSIST=sqlite`, that the grant has
   `hestia.budget.read`, and that the user currently holds `budget.view`.
+- **`list_receipts` missing.** Check `HESTIA_BUDGET_RECEIPTS_ENABLED=1` and that the user holds
+  `budget.receipts.view`. A connection approved before this scope existed doesn't have
+  `hestia.receipts.read`: reconnect the assistant.
 - **`receipt_add` missing.** Check `HESTIA_BUDGET_RECEIPTS_ENABLED=1`, that the grant has
   `hestia.receipts.write` (only a client registered with the receipt option can get it, see
   [Registering clients](#registering-clients)), and that the user holds `budget.receipts.add`.
