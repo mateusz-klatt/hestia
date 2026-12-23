@@ -305,7 +305,7 @@ ACCOUNT_HOLDER_VERSION = tuple(int(part) for part in ACCOUNT_HOLDER_VERSION_LABE
 MONTH_FORECAST_VERSION_LABEL = "0.111.0"
 MONTH_FORECAST_VERSION = tuple(int(part) for part in MONTH_FORECAST_VERSION_LABEL.split("."))
 # 0.113.0: ``month_result`` and ``savings_transfers`` on the monthly budget of the owner and the household (#560),
-#          negotiated via X-Hestia-Contract-Version, and POST /api/budget/analytics/month-settled (migration 0060).
+#          negotiated via X-Hestia-Contract-Version, and POST /api/budget/analytics/month-settled (migration 0061).
 MONTH_RESULT_VERSION_LABEL = "0.113.0"
 MONTH_RESULT_VERSION = tuple(int(part) for part in MONTH_RESULT_VERSION_LABEL.split("."))
 CONTRACT_VERSION = MONTH_RESULT_VERSION_LABEL

@@ -584,11 +584,11 @@ class SettlementMigrationTests(unittest.TestCase):
         def tables():
             return set(inspect(engine).get_table_names())
 
-        migrate(command.upgrade, "0059")
+        migrate(command.upgrade, "0060")
         before = tables()
         with engine.begin() as connection:
             connection.exec_driver_sql("INSERT INTO users (username, password_hash, role) VALUES ('alice', 'h', 'admin')")
-        migrate(command.upgrade, "0060")
+        migrate(command.upgrade, "0061")
         self.assertEqual(tables() - before, {"budget_month_settlements"})
         insert()
         insert(currency="EUR")
@@ -599,7 +599,7 @@ class SettlementMigrationTests(unittest.TestCase):
                         {"owner": "nobody"}):
             with self.subTest(changes=changes), self.assertRaises(IntegrityError):
                 insert(**changes)
-        migrate(command.downgrade, "0059")
+        migrate(command.downgrade, "0060")
         self.assertEqual(tables(), before)
         migrate(command.upgrade, HEAD)
         with engine.connect() as connection:

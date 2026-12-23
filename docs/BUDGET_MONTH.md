@@ -157,7 +157,7 @@ The result is `final` once `waiting_for` is empty:
 | `unread_accounts` | `final_on` has come, but an account was not read since then. A savings or other account that was never read doesn't count, because some banks never send its payments. |
 | `transfers_to_review` | Some payments of that month may be transfers. This is the month's `coverage.provisional`. |
 
-**Settled.** Only a person can mark a month as settled. A transfer to savings doesn't settle anything by itself, because it can just as well be a surplus of earlier months. `POST /month-settled` sends the amount that the person saw. If the result has changed since, the answer is `409` and nothing is saved. Otherwise Hestia remembers the amount and the day, and from then on `move` is only the difference: if a month was settled at -350 and a purchase of 20 is booked later, 20 more has to come from savings. A null amount takes the mark back. Both are written to the audit log. Migration `0060` adds the table `budget_month_settlements`. A downgrade drops it with all marks.
+**Settled.** Only a person can mark a month as settled. A transfer to savings doesn't settle anything by itself, because it can just as well be a surplus of earlier months. `POST /month-settled` sends the amount that the person saw. If the result has changed since, the answer is `409` and nothing is saved. Otherwise Hestia remembers the amount and the day, and from then on `move` is only the difference: if a month was settled at -350 and a purchase of 20 is booked later, 20 more has to come from savings. A null amount takes the mark back. Both are written to the audit log. Migration `0061` adds the table `budget_month_settlements`. A downgrade drops it with all marks.
 
 **Which payments are savings transfers**
 

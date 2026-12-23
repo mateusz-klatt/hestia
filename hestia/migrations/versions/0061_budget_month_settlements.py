@@ -1,14 +1,14 @@
 """Remember which ended months are settled with savings (#560).
 
-Revision ID: 0060
-Revises: 0059
+Revision ID: 0061
+Revises: 0060
 """
 
 from alembic import op
 import sqlalchemy as sa
 
-revision = "0060"
-down_revision = "0059"
+revision = "0061"
+down_revision = "0060"
 branch_labels = None
 depends_on = None
 
