@@ -257,7 +257,7 @@ All tools are annotated `destructiveHint: false`. All except `receipt_add` are a
 | Tool | Arguments | Returns |
 |---|---|---|
 | `budget_overview` | `period` (required, `YYYY` or `YYYY-MM`), `currency` | Income, expenses and category totals |
-| `budget_month` | `period` (`YYYY-MM`, default current month), `currency` | Planned versus actual, pace, remaining, the forecast for the month end, the result of the ended month, transfers to and from savings |
+| `budget_month` | `period` (`YYYY-MM`, default current month), `currency` | Planned versus actual, remaining, the forecast for the month end, the result of the ended month, transfers to and from savings |
 | `budget_transactions` | `period` (required), `currency`, `query`, `category_id`, `kind`, `limit` (1–100), `cursor` | Categorised transactions, newest first; page with `next_cursor` |
 | `budget_recurring` | `currency` | Recurring payments and income with cadence |
 | `budget_forecast` | `months` (1–12, default 3), `currency` | Expected commitments: recurring, instalments, mortgages |

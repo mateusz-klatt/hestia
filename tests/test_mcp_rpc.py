@@ -691,19 +691,26 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         self.assertTrue(unknown["isError"])
 
     async def test_the_month_tool_says_the_same_as_the_web(self):
-        saved = await self.post("category-create", {"name": "Synthetic salary"})
-        salary = (await saved.json())["category"]["id"]
-        income = transaction("synthetic-salary", amount="8000", booking_date="2026-10-28",
-                             credit_debit_indicator="CRDT", remittance_information=["Synthetic salary"])
+        """This month's mortgage is paid, and the rent that covers it hasn't come yet."""
+        ids, rows = {}, []
+        for name, day, amount, kind in (("salary", "2026-10-28", "8000", "income"), ("rent", "2026-10-27", "2000", "income"),
+                                        ("mortgage", "2026-11-05", "2000", "expense")):
+            saved = await self.post("category-create", {"name": f"Synthetic {name}"})
+            ids[name] = (await saved.json())["category"]["id"]
+            rows.append((transaction(f"synthetic-{name}", amount=amount, booking_date=day, transaction_date=day,
+                                     credit_debit_indicator="CRDT" if kind == "income" else "DBIT",
+                                     remittance_information=[f"Synthetic {name}"]), ids[name], kind))
         self.store.commit_snapshot("bank", Snapshot(web._now() + 31536000, (
-            AccountSnapshot(budget_fixture.PRIVATE_A, (), (self.debit, income)),
+            AccountSnapshot(budget_fixture.PRIVATE_A, (), (self.debit, *(row for row, _, _ in rows))),
             AccountSnapshot("ALICE-SYNTHETIC-CREDIT", (), (self.credit,))), "2026-01-01", "2026-12-31"))
-        annotated = await self.post("annotation", self.annotation(
-            entry_reference="synthetic-salary", expected_fingerprint=financial_fingerprint(income), category_id=salary,
-            kind="income"))
-        self.assertEqual(annotated.status, 200, await annotated.text())
-        config = json.dumps({"alice": {"income_category_ids": [salary]}})
-        now = datetime(2026, 11, 28, 12, tzinfo=timezone.utc).timestamp()
+        for row, category, kind in rows:
+            annotated = await self.post("annotation", self.annotation(
+                entry_reference=row["entry_reference"], expected_fingerprint=financial_fingerprint(row),
+                category_id=category, kind=kind))
+            self.assertEqual(annotated.status, 200, await annotated.text())
+        config = json.dumps({"alice": {"income_category_ids": [ids["salary"]], "pass_through": {
+            "rent_category_id": ids["rent"], "mortgage_category_id": ids["mortgage"]}}})
+        now = datetime(2026, 11, 15, 12, tzinfo=timezone.utc).timestamp()
         with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: config}), \
                 mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=now):
             for period in (None, "2026-10"):
@@ -712,12 +719,14 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
                     response = await self.client.get("/api/budget/analytics/monthly-budget", params=arguments, headers={
                         **self.headers(), "X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION})
                     page = await response.json()
+                    del page["pace"], page["pass_through"]["mortgage_debit_keys"]  # The assistant doesn't get these.
                     found = (await self.call("budget_month", arguments))["structuredContent"]
-                    for name in ("summary", "forecast", "month_result", "savings_transfers"):
-                        self.assertEqual(found[name], page[name])
+                    self.assertEqual(found, page)
                     self.assertEqual((found["month_result"]["period"], found["month_result"]["move"]["direction"]),
                                      ("2026-10", "from_savings"))
                     self.assertEqual(found["forecast"] is None, period is not None)
+                    if period is None:
+                        self.assertEqual(found["pass_through"]["expected_rent"], "2000")
 
     async def test_the_accounts_tool_returns_balances(self):
         result = await self.call("budget_accounts")
