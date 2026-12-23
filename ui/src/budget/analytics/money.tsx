@@ -3,7 +3,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import type { BudgetApi } from "../api";
 import { formatAmount, when } from "../model";
-import { isZero, monthLabel } from "./model";
+import { compareCurrencies, isZero, monthLabel } from "./model";
 import type { AnalyticsMoney, AnalyticsMoneyAccount, AnalyticsMoneyHolder, AnalyticsMoneyTotal } from "./model";
 
 type Shown = { state: "loading" | "error" | "unavailable" } | { state: "ready"; data: AnalyticsMoney };
@@ -15,10 +15,8 @@ export interface MoneyPanelProps {
   onAccessLoss: (result: { ok: boolean; status?: number; error?: string }) => boolean;
 }
 
-/** The server sorts by currency code. The budget is in PLN, so PLN comes first and the rest keeps its order. */
-function mainCurrencyFirst(totals: readonly AnalyticsMoneyTotal[]): AnalyticsMoneyTotal[] {
-  return [...totals].sort((a, b) => Number(b.currency === "PLN") - Number(a.currency === "PLN"));
-}
+const mainCurrencyFirst = (totals: readonly AnalyticsMoneyTotal[]) =>
+  [...totals].sort((a, b) => compareCurrencies(a.currency, b.currency));
 
 export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelProps) {
   const [shown, setShown] = useState<Shown>({ state: "loading" });
