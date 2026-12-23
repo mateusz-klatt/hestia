@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "Yapay zekâ bağlayıcıları",
   "mcp.allowReceipts": "Bu uygulamanın fişleri taslak olarak eklemesine izin ver",
+  "mcp.allowAutomations": "Bu uygulamanın ev otomasyonlarını değiştirmesine izin ver",
   "mcp.authMethod": "Belirteç uç noktasında kimlik doğrulama",
   "mcp.clientId": "İstemci kimliği",
   "mcp.clientName": "İstemci adı",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Yeniden izin istemeden bağlı kalma. Erişimi dilediğiniz zaman iptal edebilirsiniz.",
   "mcp.scope.receiptsRead": "Mağaza, tarih ve tutar dâhil fiş ve faturalarınızı okuma ve bunları ürüne göre arama. Gmail'den içe aktarılan belgeler dâhil değildir.",
   "mcp.scope.receipts": "Hestia'ya yazma: fiş ve faturaları bütçenize taslak olarak ekleme. Her birini Hestia'da siz onaylarsınız. Fotoğraf veya PDF, Hestia'ya değil asistanın sağlayıcısına gider; bu yüzden önce kart numaralarını kapatın.",
+  "mcp.scope.automationsRead": "Evinizdeki otomasyonları okuma: onları neyin başlattığı, koşulları ve ne yaptıkları. Cihazlarınızın ve odalarınızın adlarını da içerir.",
+  "mcp.scope.automationsWrite": "Hestia'ya yazma: panjurları, ısıtmayı, ışıkları ve anahtarları kontrol eden ev otomasyonlarınızı değiştirme ya da bir otomasyonu açıp kapatma. Değişiklikler hemen geçerli olur. Otomasyon eklenemez veya silinemez.",
   "mcp.secret": "İstemci gizli anahtarı",
   "mcp.secretOnce": "Gizli anahtarı şimdi kaydedin. Bir daha gösterilmeyecek.",
   "mcp.serverUrl": "MCP sunucusu URL’si",

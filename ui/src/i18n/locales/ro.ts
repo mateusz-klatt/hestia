@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "Conectori pentru IA",
   "mcp.allowReceipts": "Permite acestei aplicații să adauge bonuri ca ciorne",
+  "mcp.allowAutomations": "Permite acestei aplicații să modifice automatizările casei",
   "mcp.authMethod": "Autentificare la punctul de acces pentru tokenuri",
   "mcp.clientId": "ID client",
   "mcp.clientName": "Numele clientului",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Rămâne conectată fără să ceară din nou permisiunea. Poți revoca accesul oricând.",
   "mcp.scope.receiptsRead": "Citește bonurile și facturile tale, inclusiv magazinul, data și suma, și caută în ele după articol. Documentele importate din Gmail nu sunt incluse.",
   "mcp.scope.receipts": "Scrie în Hestia: adaugă bonuri și facturi în bugetul tău ca ciorne. Le confirmi pe fiecare în Hestia. Fotografia sau PDF-ul ajunge la furnizorul asistentului, niciodată la Hestia, așa că acoperă mai întâi numerele cardurilor.",
+  "mcp.scope.automationsRead": "Citește automatizările casei tale: ce le pornește, ce condiții au și ce fac. Include numele dispozitivelor și camerelor tale.",
+  "mcp.scope.automationsWrite": "Scrie în Hestia: modifică automatizările casei tale, care controlează jaluzelele, încălzirea, luminile și întrerupătoarele, sau activează și dezactivează o automatizare. Modificările se aplică imediat. Automatizările nu pot fi adăugate sau șterse.",
   "mcp.secret": "Secretul clientului",
   "mcp.secretOnce": "Salvează secretul acum. Nu va mai fi afișat.",
   "mcp.serverUrl": "Adresa URL a serverului MCP",

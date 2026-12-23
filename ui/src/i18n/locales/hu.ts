@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "MI-csatlakozók",
   "mcp.allowReceipts": "Az alkalmazás hozzáadhat nyugtákat piszkozatként",
+  "mcp.allowAutomations": "Az alkalmazás módosíthatja az otthoni automatizálásokat",
   "mcp.authMethod": "Hitelesítés a tokenvégponton",
   "mcp.clientId": "Kliensazonosító",
   "mcp.clientName": "Kliens neve",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "A kapcsolat fenntartása újabb jóváhagyás kérése nélkül. A hozzáférést bármikor visszavonhatod.",
   "mcp.scope.receiptsRead": "A nyugtáid és számláid olvasása, beleértve az üzletet, a dátumot és az összeget, valamint keresés bennük tétel szerint. A Gmailből importált dokumentumok nem tartoznak ide.",
   "mcp.scope.receipts": "Írás a Hestiába: nyugták és számlák hozzáadása a költségvetésedhez piszkozatként. Mindegyiket te erősíted meg a Hestiában. A fotó vagy PDF az asszisztens szolgáltatójához kerül, soha nem a Hestiához, ezért előbb takard le a kártyaszámokat.",
+  "mcp.scope.automationsRead": "Az otthonod automatizálásainak olvasása: mi indítja el őket, milyen feltételeik vannak, és mit csinálnak. Az eszközeid és helyiségeid neveit is tartalmazza.",
+  "mcp.scope.automationsWrite": "Írás a Hestiába: az otthonod automatizálásainak módosítása, amelyek a redőnyöket, a fűtést, a lámpákat és a kapcsolókat vezérlik, illetve egy automatizálás be- vagy kikapcsolása. A módosítások azonnal érvénybe lépnek. Automatizálást hozzáadni vagy törölni nem lehet.",
   "mcp.secret": "Kliens titkos kulcsa",
   "mcp.secretOnce": "Mentsd el most a titkos kulcsot. Többé nem jelenik meg.",
   "mcp.serverUrl": "Az MCP-kiszolgáló URL-je",

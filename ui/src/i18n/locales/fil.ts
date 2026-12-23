@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "Mga konektor ng AI",
   "mcp.allowReceipts": "Payagan ang app na ito na magdagdag ng mga resibo bilang burador",
+  "mcp.allowAutomations": "Payagan ang app na ito na baguhin ang mga automation sa bahay",
   "mcp.authMethod": "Pagpapatunay sa endpoint ng token",
   "mcp.clientId": "ID ng kliyente",
   "mcp.clientName": "Pangalan ng kliyente",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Manatiling nakakonekta nang hindi humihingi ulit ng pahintulot. Maaari mong bawiin ang access anumang oras.",
   "mcp.scope.receiptsRead": "Basahin ang mga resibo at invoice mo, kasama ang tindahan, petsa at halaga, at hanapin ang mga ito ayon sa item. Hindi kasama ang mga dokumentong na-import mula sa Gmail.",
   "mcp.scope.receipts": "Magsulat sa Hestia: magdagdag ng mga resibo at invoice sa badyet mo bilang burador. Ikaw ang magkukumpirma ng bawat isa sa Hestia. Sa provider ng katulong mapupunta ang larawan o PDF, hindi kailanman sa Hestia, kaya takpan muna ang mga numero ng card.",
+  "mcp.scope.automationsRead": "Basahin ang mga automation sa bahay mo: kung ano ang nagpapasimula sa mga ito, ang mga kondisyon, at kung ano ang ginagawa ng mga ito. Kasama ang mga pangalan ng mga device at kuwarto mo.",
+  "mcp.scope.automationsWrite": "Magsulat sa Hestia: baguhin ang mga automation sa bahay mo, na kumokontrol sa mga blind, heating, ilaw at switch, o i-on at i-off ang isang automation. Agad na magkakabisa ang mga pagbabago. Hindi maaaring magdagdag o mag-delete ng automation.",
   "mcp.secret": "Lihim na susi ng kliyente",
   "mcp.secretOnce": "I-save na ang lihim na susing ito. Hindi na ito muling ipapakita.",
   "mcp.serverUrl": "URL ng MCP server",

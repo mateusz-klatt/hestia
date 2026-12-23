@@ -116,8 +116,9 @@ sequence.
 - **Optional Budget** with owner-scoped bank history, account controls, monthly
   reports, forecasts and receipt review. Browser consent, background refresh and
   Gmail import each require explicit setup. See [Budget](docs/BUDGET.md).
-- **Optional remote MCP connector** (off by default): read-only budget and away-alarm
-  tools for Claude custom connectors and ChatGPT apps over OAuth 2.1. See
+- **Optional remote MCP connector** (off by default): budget, away-alarm and home automation
+  tools for Claude custom connectors and ChatGPT apps over OAuth 2.1. They only read, unless
+  a client is registered to add receipt drafts or to change automations. See
   [`docs/MCP.md`](docs/MCP.md).
 
 ## HTTP API

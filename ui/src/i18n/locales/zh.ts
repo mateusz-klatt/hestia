@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "AI 连接器",
   "mcp.allowReceipts": "允许此应用以草稿形式添加小票",
+  "mcp.allowAutomations": "允许此应用更改家中的自动化",
   "mcp.authMethod": "令牌端点身份验证",
   "mcp.clientId": "客户端 ID",
   "mcp.clientName": "客户端名称",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "无需再次询问即可保持连接。你可以随时撤销访问权限。",
   "mcp.scope.receiptsRead": "读取你的小票和发票，包括商店、日期和金额，并可按商品搜索。不包括从 Gmail 导入的文件。",
   "mcp.scope.receipts": "写入 Hestia：将小票和发票以草稿形式添加到你的预算。每一笔都由你在 Hestia 中确认。照片或 PDF 会发送给助手的提供商，不会发送到 Hestia，请先遮住卡号。",
+  "mcp.scope.automationsRead": "读取你家中的自动化，包括触发方式、条件和执行的操作。包括你的设备和房间名称。",
+  "mcp.scope.automationsWrite": "写入 Hestia：更改你家中控制百叶窗、暖气、灯光和开关的自动化，或启用、停用自动化。更改会立即生效。无法添加或删除自动化。",
   "mcp.secret": "客户端密钥",
   "mcp.secretOnce": "请立即保存此密钥。它不会再次显示。",
   "mcp.serverUrl": "MCP 服务器 URL",

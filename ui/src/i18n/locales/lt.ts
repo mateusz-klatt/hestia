@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "DI jungtys",
   "mcp.allowReceipts": "Leisti šiai programai pridėti kvitus kaip juodraščius",
+  "mcp.allowAutomations": "Leisti šiai programai keisti namų automatizacijas",
   "mcp.authMethod": "Autentifikavimas prieigos raktų galiniame taške",
   "mcp.clientId": "Kliento ID",
   "mcp.clientName": "Kliento pavadinimas",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Palaikyti ryšį iš naujo neprašant leidimo. Prieigą galite bet kada atšaukti.",
   "mcp.scope.receiptsRead": "Skaityti jūsų kvitus ir sąskaitas faktūras, įskaitant parduotuvę, datą ir sumą, ir ieškoti jų pagal prekę. Iš „Gmail“ importuoti dokumentai neįtraukiami.",
   "mcp.scope.receipts": "Rašyti į „Hestia“: pridėti kvitus ir sąskaitas faktūras į jūsų biudžetą kaip juodraščius. Kiekvieną patvirtinate „Hestia“ programoje. Nuotrauka ar PDF siunčiama asistento teikėjui, niekada ne „Hestia“, todėl pirmiausia uždenkite kortelių numerius.",
+  "mcp.scope.automationsRead": "Skaityti jūsų namų automatizacijas: kas jas paleidžia, kokios jų sąlygos ir ką jos atlieka. Įskaitant jūsų įrenginių ir kambarių pavadinimus.",
+  "mcp.scope.automationsWrite": "Rašyti į „Hestia“: keisti jūsų namų automatizacijas, kurios valdo žaliuzes, šildymą, šviesas ir jungiklius, arba įjungti ar išjungti automatizaciją. Pakeitimai įsigalioja iš karto. Automatizacijų pridėti ar ištrinti negalima.",
   "mcp.secret": "Kliento slaptasis raktas",
   "mcp.secretOnce": "Išsaugokite slaptąjį raktą dabar. Jis daugiau nebus rodomas.",
   "mcp.serverUrl": "MCP serverio URL",

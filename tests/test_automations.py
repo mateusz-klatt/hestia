@@ -1291,21 +1291,43 @@ class EngineGuardTests(unittest.TestCase):
 
 
 class EngineCacheLifecycleTests(unittest.TestCase):
-    def test_set_rule_resets_edge(self):
-        eng = _engine(STATE_RULE)
-        rt = _rt()
-        self.assertEqual(len(eng.on_event(rt, 7, {"temperature": 17}, None)), 1)   # edge fired
-        self.assertEqual(eng.on_event(rt, 7, {"temperature": 16}, None), [])       # suppressed by edge
-        eng.set_rule(Rule.from_dict(STATE_RULE))                                   # replace same id
-        self.assertEqual(len(eng.on_event(rt, 7, {"temperature": 16}, None)), 1)   # edge reset → fires
+    # What a save may change without making the rule start clean, and what makes it do so.
+    QUIET = ({}, {"debounce": 1}, {"actions": [{"op": "switch", "node": 9, "on": False}]})
+    FRESH = ({"conditions": [{"node": 9, "field": "switch", "op": "eq", "value": True}]}, {"modes": ["proxy"]})
 
-    def test_set_rule_resets_debounce(self):
-        t = [100.0]
-        eng = _engine(dict(SCENE_RULE, debounce=5), clock=lambda: t[0])
+    @staticmethod
+    def _rt_on():
         rt = _rt()
-        self.assertEqual(len(eng.on_event(rt, 2, {}, {"id": 3, "kind": "scene"})), 1)
-        eng.set_rule(Rule.from_dict(dict(SCENE_RULE, debounce=5)))                  # clears _last_fired
-        self.assertEqual(len(eng.on_event(rt, 2, {}, {"id": 3, "kind": "scene"})), 1)  # fires despite window
+        rt.state.switches[9] = True                                 # the condition in FRESH holds
+        return rt
+
+    def test_a_save_keeps_the_edge_unless_the_timing_changes(self):
+        warmer = {"trigger": dict(STATE_RULE["trigger"], value=19)}
+        for change, again in (*((quiet, 0) for quiet in self.QUIET), *((fresh, 1) for fresh in (*self.FRESH, warmer))):
+            with self.subTest(change=change):
+                eng, rt = _engine(STATE_RULE), self._rt_on()
+                self.assertEqual(len(eng.on_event(rt, 7, {"temperature": 17}, None)), 1)      # edge fired
+                eng.set_rule(Rule.from_dict(dict(STATE_RULE, **change)))
+                self.assertEqual(len(eng.on_event(rt, 7, {"temperature": 16}, None)), again)  # still below: no new edge
+
+    def test_a_rule_that_was_off_starts_clean(self):
+        eng, rt = _engine(STATE_RULE), _rt()
+        eng.on_event(rt, 7, {"temperature": 17}, None)
+        eng.set_rule(Rule.from_dict(dict(STATE_RULE, enabled=False)))
+        eng.on_event(rt, 7, {"temperature": 25}, None)                             # not tracked while it is off
+        eng.set_rule(Rule.from_dict(STATE_RULE))
+        self.assertEqual(len(eng.on_event(rt, 7, {"temperature": 17}, None)), 1)
+
+    def test_a_save_keeps_the_debounce_unless_the_timing_changes(self):
+        rule = dict(SCENE_RULE, debounce=5)
+        for change, again in (({}, 0), ({"debounce": 60}, 0), ({"debounce": 2}, 1), ({"modes": ["proxy"]}, 1)):
+            with self.subTest(change=change):
+                t = [100.0]
+                eng, rt = _engine(rule, clock=lambda: t[0]), _rt()
+                self.assertEqual(len(eng.on_event(rt, 2, {}, {"id": 3, "kind": "scene"})), 1)
+                eng.set_rule(Rule.from_dict(dict(rule, **change)))
+                t[0] = 103.0
+                self.assertEqual(len(eng.on_event(rt, 2, {}, {"id": 3, "kind": "scene"})), again)
 
     def test_delete_rule_clears_caches(self):
         eng = _engine(STATE_RULE)
@@ -1320,13 +1342,23 @@ class EngineCacheLifecycleTests(unittest.TestCase):
     def test_delete_absent_returns_false(self):
         self.assertFalse(_engine().delete_rule("ghost"))
 
-    def test_set_rule_resets_time_slot(self):
-        eng = _engine(TIME_RULE)
-        rt = _rt()
-        self.assertEqual(len(eng.on_time(rt, MON_0730)), 1)         # fires, slot recorded
-        self.assertEqual(eng.on_time(rt, MON_0730), [])            # same minute → deduped
-        eng.set_rule(Rule.from_dict(TIME_RULE))                     # replace → reset_runtime
-        self.assertEqual(len(eng.on_time(rt, MON_0730)), 1)        # slot cleared → fires again
+    def test_no_save_makes_a_scheduled_rule_run_twice_in_a_minute(self):
+        for change in (*self.QUIET, *self.FRESH, {"trigger": {"type": "cron", "expr": "* * * * *"}}):
+            with self.subTest(change=change):
+                eng, rt = _engine(TIME_RULE), self._rt_on()
+                self.assertEqual(len(eng.on_time(rt, MON_0730)), 1)     # fires, slot recorded
+                eng.set_rule(Rule.from_dict(dict(TIME_RULE, enabled=False)))
+                eng.set_rule(Rule.from_dict(dict(TIME_RULE, **change)))
+                self.assertEqual(eng.on_time(rt, MON_0730), [])
+        later = MON_0730 + datetime.timedelta(minutes=1)
+        self.assertEqual(len(eng.on_time(rt, later)), 1)                # the last trigger's next minute
+
+    def test_a_save_keeps_who_was_there(self):
+        eng, rt = _engine(PRESENCE_RULE), _rt()
+        mac = PRESENCE_RULE["trigger"]["mac"]
+        eng.on_presence(rt, set())                                  # baseline absent
+        eng.set_rule(Rule.from_dict(dict(PRESENCE_RULE, debounce=1)))
+        self.assertEqual(len(eng.on_presence(rt, {mac})), 1)        # the arrival right after the save counts
 
     def test_delete_rule_clears_time_slot(self):
         eng = _engine(TIME_RULE)

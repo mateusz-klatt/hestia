@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "AI コネクタ",
   "mcp.allowReceipts": "このアプリにレシートを下書きとして追加することを許可する",
+  "mcp.allowAutomations": "このアプリに家の自動化を変更することを許可する",
   "mcp.authMethod": "トークンエンドポイントの認証方法",
   "mcp.clientId": "クライアント ID",
   "mcp.clientName": "クライアント名",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "再承認を求めずに接続を維持する。アクセスはいつでも取り消せます。",
   "mcp.scope.receiptsRead": "店舗、日付、金額など、レシートや請求書の情報を読み取り、品目で検索する。Gmail から取り込んだ書類は含まれません。",
   "mcp.scope.receipts": "Hestia に書き込む：レシートや請求書を下書きとして予算に追加する。確定は Hestia で 1 件ずつ自分で行います。写真や PDF はアシスタントの提供元に送られ、Hestia には送られません。先にカード番号を隠してください。",
+  "mcp.scope.automationsRead": "家の自動化を、開始のきっかけ、条件、動作も含めて読み取る。デバイスと部屋の名前も含まれます。",
+  "mcp.scope.automationsWrite": "Hestia に書き込む：ブラインド、暖房、照明、スイッチを制御する家の自動化を変更する、または自動化の有効と無効を切り替える。変更はすぐに反映されます。自動化の追加や削除はできません。",
   "mcp.secret": "クライアントシークレット",
   "mcp.secretOnce": "このシークレットを今すぐ保存してください。再表示されません。",
   "mcp.serverUrl": "MCP サーバーの URL",

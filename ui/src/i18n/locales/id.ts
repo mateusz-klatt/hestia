@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "Konektor AI",
   "mcp.allowReceipts": "Izinkan aplikasi ini menambahkan struk sebagai draf",
+  "mcp.allowAutomations": "Izinkan aplikasi ini mengubah otomasi rumah",
   "mcp.authMethod": "Autentikasi pada endpoint token",
   "mcp.clientId": "ID klien",
   "mcp.clientName": "Nama klien",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Tetap terhubung tanpa meminta izin lagi. Anda dapat mencabut akses kapan saja.",
   "mcp.scope.receiptsRead": "Membaca struk dan faktur Anda, termasuk toko, tanggal, dan jumlah, serta mencarinya menurut barang. Dokumen yang diimpor dari Gmail tidak termasuk.",
   "mcp.scope.receipts": "Menulis ke Hestia: menambahkan struk dan faktur ke anggaran Anda sebagai draf. Anda mengonfirmasi masing-masing di Hestia. Foto atau PDF dikirim ke penyedia asisten, tidak pernah ke Hestia, jadi tutupi dulu nomor kartu.",
+  "mcp.scope.automationsRead": "Membaca otomasi rumah Anda: apa yang memicunya, kondisinya, dan apa yang dilakukannya. Termasuk nama perangkat dan ruangan Anda.",
+  "mcp.scope.automationsWrite": "Menulis ke Hestia: mengubah otomasi rumah Anda, yang mengendalikan tirai, pemanas, lampu, dan sakelar, atau mengaktifkan dan menonaktifkan suatu otomasi. Perubahan langsung berlaku. Otomasi tidak dapat ditambahkan atau dihapus.",
   "mcp.secret": "Rahasia klien",
   "mcp.secretOnce": "Simpan rahasia ini sekarang. Rahasia tidak akan ditampilkan lagi.",
   "mcp.serverUrl": "URL server MCP",

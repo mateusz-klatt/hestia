@@ -2,14 +2,16 @@
 
 Hestia can act as a remote Model Context Protocol (MCP) server for Claude custom connectors and
 ChatGPT apps. The assistant gets **read-only** tools (budget reports, receipts and invoices of the signed-in
-user's ledger, and the away-alarm status) and one that **writes**: `receipt_add` saves a receipt as a draft, which
-the user then confirms in Hestia. The connector also records grant bookkeeping and audit rows (see [Logging and privacy](#logging-and-privacy)).
+user's ledger, the away-alarm status and the home automations) and two that **write**: `receipt_add` saves a
+receipt as a draft, which the user then confirms in Hestia, and `automation_update` changes a home automation
+at once. Each of the two needs an option that is off by default. The connector also records grant bookkeeping and audit rows (see [Logging and privacy](#logging-and-privacy)).
 
 The connector is off by default. This guide uses `https://hestia.example` as the public origin.
 
 Sources: `hestia/mcp_oauth.py` (authorization server), `hestia/mcp_api.py` (gating, discovery,
 OAuth endpoints), `hestia/mcp_admin_api.py` (consent and administration), `hestia/mcp_rpc.py`
-(JSON-RPC transport), `hestia/mcp_tools.py` (tools), `ui/src/mcp-admin.ts` and
+(JSON-RPC transport), `hestia/mcp_tools.py` (tools), `hestia/mcp_automations.py` (automation tools),
+`ui/src/mcp-admin.ts` and
 `ui/src/mcp-consent.ts` (UI). Migration `0047_mcp_oauth` adds the tables.
 
 ## Architecture
@@ -74,6 +76,8 @@ Budget tools additionally need `HESTIA_BUDGET_ANALYTICS_ENABLED=1`,
 do not advertise `hestia.receipts.read` and `hestia.receipts.write`. Otherwise they are hidden from
 `tools/list`.
 
+The automation tools need `HESTIA_PERSIST=sqlite`; without it they answer `unavailable`.
+
 While the connector is disabled, every connector path returns an empty `404` with `no-store`, before
 any credential is read: `/api/mcp` and everything under it, the discovery documents, the consent
 and administration API under `/api/mcp-oauth/`, and the consent page `/oauth/authorize`. The UI then
@@ -117,11 +121,17 @@ granted `hestia.receipts.write`; leave it off for an assistant that should only 
 fixed when the client is registered, so to change it, register a new client and reconnect the assistant.
 Clients registered before the choice existed only read.
 
-Assistants usually request every scope the server advertises. A client that may not have the write
-scope connects normally and is granted the rest.
+**Allow this app to change home automations** is off by default, too. Only a client registered with it
+may be granted `hestia.automations.write`, which lets the assistant change the rules for blinds, heating,
+lights and switches. This choice is also fixed when the client is registered; see
+[Giving an assistant the automations](#giving-an-assistant-the-automations).
 
-A read scope added in a later version, such as `hestia.receipts.read`, needs no new client. Connections that
-already exist don't get it. Reconnect the assistant: the consent page then names the new scope.
+Assistants usually request every scope the server advertises. A client that may not have one of them
+connects normally and is granted the rest.
+
+A read scope added in a later version, such as `hestia.receipts.read` or `hestia.automations.read`, needs no new
+client. Connections that already exist don't get it. Reconnect the assistant: the consent page then names the new
+scope.
 
 ## Connecting
 
@@ -193,6 +203,24 @@ A lost secret cannot be recovered, so adding an assistant again needs a new clie
 
 The assistant's own settings for when to ask before a tool call start from its defaults again.
 
+### Giving an assistant the automations
+
+An assistant that is already connected does not get the automation tools by itself.
+
+**Reading** needs only a reconnect with the same client. The consent page then names reading home automations.
+Approve it as a user who may configure the home (`ioc.configure`; in the legacy policy phase, the `admin` role).
+
+**Changing** also needs a new client, because that choice is fixed when a client is registered:
+
+1. In Hestia, under **AI connectors**, create a client with the same preset as before and select
+   **Allow this app to change home automations**. If the assistant should go on adding receipts, select
+   **Allow this app to add receipts as drafts** as well: a new client does not take over old choices.
+2. Give the assistant the new client ID and secret, as in [Reconnecting](#reconnecting).
+3. On the consent page, sign in as a user who may configure the home. Check that the page lists reading and
+   changing home automations, then **Approve**. If it does not list changing, the client was registered
+   without the option.
+4. Ask the assistant to list the automations, then revoke the old client.
+
 ### Icons in the assistants
 
 Checked in December 2026:
@@ -233,6 +261,8 @@ configured public `Origin`.
 | `hestia.home.read` | `alarm.view` | `alarm_status` |
 | `hestia.receipts.read` | `budget.receipts.view` | `list_receipts`, `get_receipt_status` |
 | `hestia.receipts.write` | `budget.receipts.add` | `receipt_add` |
+| `hestia.automations.read` | `ioc.configure` | `automations_list`, `automation_get` |
+| `hestia.automations.write` | `ioc.configure` | `automation_update` |
 | `offline_access` | none | (enables refresh tokens) |
 
 A tool is listed and callable only when the token carries its scope **and** the user holds the
@@ -242,17 +272,21 @@ permission **now**, by the same rules as the matching HTTP route:
   ledger or a delegated one), the tools that read receipts need `budget.receipts.view` there, and
   `receipt_add` needs `budget.receipts.add`.
   `alarm_status` needs `alarm.view` and the `hestia.home.read` scope. In the legacy
-  roles-only phase, `alarm_status` remains administrator-only.
+  roles-only phase, `alarm_status` remains administrator-only. The automation tools need
+  `ioc.configure`, as `/api/automations` does.
 - **Legacy policy:** every tool needs the `admin` role.
 
 Permissions are re-read on each `tools/list` and `tools/call`, so removing a permission takes effect
 at once without revoking the grant. Each call re-checks token, grant, client and user liveness in
 the same database snapshot that serves the data, or inside the write transaction of `receipt_add`.
+The automation tools re-check the same right before they use the rules, `automation_update` under the lock that
+every change of a rule takes.
 
 ## Tools
 
-All tools are annotated `destructiveHint: false`. All except `receipt_add` are also annotated
-`readOnlyHint: true` and `idempotentHint: true`.
+All tools except `automation_update` are annotated `destructiveHint: false`. All except `receipt_add` and
+`automation_update` are also annotated `readOnlyHint: true` and `idempotentHint: true`. `automation_update`
+is annotated `destructiveHint: true`, because it replaces what was there, and `idempotentHint: true`.
 
 | Tool | Arguments | Returns |
 |---|---|---|
@@ -269,6 +303,9 @@ All tools are annotated `destructiveHint: false`. All except `receipt_add` are a
 | `get_receipt_status` | `receipt_id` (required) | The same fields and the sum of the lines |
 | `receipt_add` | See [Adding receipts](#adding-receipts) | Whether a draft was created, the sum of its lines, the difference from the total, and warnings |
 | `alarm_status` | none | Mode, effective armed state, household and per-member presence, last event, why Auto mode cannot arm, which members it does not count |
+| `automations_list` | none | Each automation's id, whether it is on, its trigger and its version, and the devices an automation can use, with their names |
+| `automation_get` | `id` | The whole automation, its version, the fields that cannot be changed here, and the time zone of its times |
+| `automation_update` | `id`, `patch`, `expected_version`. See [Changing automations](#changing-automations) | The saved automation, its new version, the changed fields and what they were before |
 
 `currency` must be three uppercase ASCII letters; only the format is checked. Unknown arguments are rejected.
 The read tools also reject a text with a control character other than tab and newline.
@@ -278,6 +315,9 @@ sanitized result, serialized as compact UTF-8 JSON, exceeds 1 MiB, the tool retu
 wire response can exceed this payload cap. Errors use a closed vocabulary: `invalid_arguments`, `insufficient_scope`, `forbidden`, `unauthorized`, `not_found`,
 `too_large`, `unavailable`, `internal_error`, and for `receipt_add` also `invalid_nip`, `invalid_amount`,
 `possible_duplicate`, `idempotency_key_reused`, `idempotency_key_required`, `too_many_drafts` and `too_many_receipts`.
+For `automation_update` there are also `version_conflict`, `unknown_device`, `action_not_allowed`, `field_not_editable`,
+`too_many_changes` and `save_failed`; next to the code, `field` names the place of the mistake if it is known, for example
+`actions[0]`.
 
 ### Reading receipts
 
@@ -319,6 +359,45 @@ assistant reads the document and sends only the values: `receipt_date`, `total_a
   submitted through this tool. A receipt you already added in another way is not detected, so check
   for duplicates when you confirm.
 - **No bank data.** The result never mentions bank transactions.
+
+### Changing automations
+
+Ask for the change, for example "let the evening blinds close at 22:00 instead of 21:30". The assistant reads
+the automation and sends back only what should be different.
+
+- **Existing automations only.** The tools cannot create, delete or run an automation, and they do not reach
+  the alarm or its settings.
+- **At once.** A saved change applies immediately, as from the web page. Saving runs nothing, but after a change of
+  the trigger, the conditions or the modes, or after switching it on, a trigger that already holds may start the
+  automation soon. New actions or another debounce wait until the trigger is met again.
+- **You can go back.** The answer has the earlier values of the changed fields in `previous`, so the assistant can tell
+  you what it changed, and undo it. An administrator also finds the old and the new values in the event log.
+- **At most 30 changes an hour** through one connection. Then the answer is `too_many_changes`, so an assistant that
+  goes round in circles cannot fill the household's event log with changes. An automation that runs often can still
+  fill it, because each run records every action.
+- **At most 20 conditions and 20 actions** in a change. Otherwise the answer is `invalid_arguments`. An automation
+  that already has more can still be switched on or off, and its other fields can be changed.
+- **Whole fields.** `patch` holds one or more of `enabled`, `modes`, `debounce`, `trigger`, `conditions` and
+  `actions`. Each one replaces the whole field, so `conditions` and `actions` must repeat what should stay. The
+  result lists the fields that really changed; if there are none, nothing is saved.
+- **No lost changes.** `version` stands for the exact content of an automation. If it has changed since the
+  assistant read it, the answer is `version_conflict` and nothing is saved.
+- **Known devices only.** A new trigger, condition or action can only name a device that Hestia lists (seen on the
+  gateway or kept in the registry, and not marked inactive), a channel known on it, or a phone that an automation
+  already uses. Otherwise the answer is `unknown_device`. Whether the device can do what the action asks is not
+  checked. Parts that stay the same are not checked either, so an automation whose device is gone can still be
+  switched off.
+- **Phones without their address.** An automation can wait for a phone to come or go. The assistant only gets a
+  reference such as `phone-3f9c01d2a4b7` for it, never its MAC address. The reference is new after every restart of
+  Hestia.
+- **Raw and infrared actions stay yours.** Hestia cannot check what they do, so an assistant cannot add them
+  (`action_not_allowed`). It can only switch an automation that has one on or off, and change nothing else in it: not
+  when it runs either (`field_not_editable`).
+- **Nothing is written back cut off.** A field that could not be shown exactly, for example because of a very long
+  text, cannot be replaced (`field_not_editable`). `read_only_fields` lists all fields that cannot be changed.
+- **Devices are node numbers in an automation**, as in the **node** column of the device table.
+  `automations_list` gives the name, room, type and channel names of each device that an automation can use, so the
+  assistant can find "the bedroom blinds". A device without a name in Hestia only has its number and type.
 
 ## Tokens
 
@@ -363,6 +442,7 @@ Revoking a grant revokes all its tokens immediately. The next MCP call gets 401.
 | `POST /api/mcp`, authenticated (any message) | 600 / min | Grant |
 | `POST /api/mcp` over 64 KiB, or without `Content-Length` | 10 / min | Grant |
 | `tools/call` with a known tool name | 60 / min | Grant |
+| Changes saved by `automation_update` | 30 / h | Grant. The answer is the tool error `too_many_changes`, not 429 |
 | `/api/mcp/authorize` | 10 / 60 s | Client source (login limiter, own bucket) |
 | `/api/mcp/token` and `/api/mcp/revoke` | 10 / 60 s shared | Client source (login limiter, own bucket) |
 
@@ -386,8 +466,14 @@ revocation forms, 4 KiB for consent and administration requests.
   `X-Frame-Options: DENY` and `frame-ancestors 'none'`.
 - The audit log records, best-effort, `mcp_client_create`, `mcp_client_revoke`,
   `mcp_grant_approve`, `mcp_grant_deny`, `mcp_grant_revoke` (user, admin or `mcp-client:<id>`),
-  `mcp_code_reuse` and `mcp_refresh_reuse`. MCP-specific tool-call auditing is added by a follow-up
-  change.
+  `mcp_code_reuse` and `mcp_refresh_reuse`.
+- Every tool call within the rate limit is recorded as `mcp_tool_call` with the user, the grant, the client, the
+  tool and the outcome, never with arguments or results.
+- Every `automation_update` call gets a second row with the client (`mcp-client:<id>`) as the actor. It names the
+  automation, if the call got that far, the fields and the outcome. A saved change is recorded as `automation_set`, as
+  from the web page, with the old and the new values of the changed fields (each cut after 600 characters, and a phone
+  only as the end of its address). `/api/audit` returns those values to user administrators only. Any other attempt is
+  recorded as `mcp_tool_call`, without values.
 - An authenticated MCP request updates the grant's `last_used_at`, throttled to about once a minute
   (best-effort: parallel requests can both write, and it is skipped while another writer holds the database).
 - When a delegate's assistant reads the budget or receipts, the owner-private delegated-read audit records it,
@@ -397,7 +483,9 @@ revocation forms, 4 KiB for consent and administration requests.
   without its contents. Retry protection keeps hashes of the submission for 7 days, up to 500 per
   client, user and ledger.
 - Tool results contain household financial data, and `alarm_status` includes each member's
-  presence. Results go to the assistant provider, which handles them under its own terms.
+  presence. The automations show what the home does and when, with the names of devices and rooms, and whether a
+  phone's coming or going starts something, but not the address of the phone. Results go to the assistant provider,
+  which handles them under its own terms.
 
 ## Troubleshooting
 
@@ -436,6 +524,11 @@ revocation forms, 4 KiB for consent and administration requests.
 - **`receipt_add` missing.** Check `HESTIA_BUDGET_RECEIPTS_ENABLED=1`, that the grant has
   `hestia.receipts.write` (only a client registered with the receipt option can get it, see
   [Registering clients](#registering-clients)), and that the user holds `budget.receipts.add`.
+- **Automation tools missing.** Check that the user holds `ioc.configure`. A connection approved before
+  `hestia.automations.read` existed doesn't have it: reconnect the assistant. `automation_update` also needs
+  `hestia.automations.write`, which only a client registered with the automation option can get, see
+  [Giving an assistant the automations](#giving-an-assistant-the-automations). If the tools are there but answer
+  `unavailable`, check `HESTIA_PERSIST=sqlite`.
 
 ## Rollback
 
@@ -451,3 +544,6 @@ revocation forms, 4 KiB for consent and administration requests.
   save a receipt twice. It also deletes pending authorization requests for `hestia.receipts.write` and
   removes that scope from registered clients, grants and issued tokens, which keep their read scopes.
   To add receipts after upgrading, register the client again and reconnect the assistant.
+- **Below the automation tools:** no migration is involved. An older build ignores the two scopes, and they work
+  again after the upgrade. A consent page that was open during the rollback has to be started again from the
+  assistant.

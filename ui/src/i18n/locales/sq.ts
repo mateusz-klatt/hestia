@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "Lidhës të IA-së",
   "mcp.allowReceipts": "Lejo këtë aplikacion të shtojë kuponë si skica",
+  "mcp.allowAutomations": "Lejo këtë aplikacion të ndryshojë automatizimet e shtëpisë",
   "mcp.authMethod": "Autentikimi në pikën fundore të tokenëve",
   "mcp.clientId": "ID-ja e klientit",
   "mcp.clientName": "Emri i klientit",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Të mbetet i lidhur pa kërkuar përsëri leje. Mund ta revokosh qasjen në çdo kohë.",
   "mcp.scope.receiptsRead": "Të lexojë kuponët dhe faturat e tua, përfshirë dyqanin, datën dhe shumën, dhe të kërkojë në to sipas artikullit. Dokumentet e importuara nga Gmail nuk përfshihen.",
   "mcp.scope.receipts": "Të shkruajë në Hestia: të shtojë fatura e kuponë në buxhetin tënd si skica. Secilën e konfirmon ti në Hestia. Fotoja ose PDF-ja shkon te ofruesi i asistentit, kurrë te Hestia, prandaj mbulo më parë numrat e kartave.",
+  "mcp.scope.automationsRead": "Të lexojë automatizimet e shtëpisë sate: çfarë i nis, kushtet e tyre dhe çfarë bëjnë. Përfshin emrat e pajisjeve dhe dhomave të tua.",
+  "mcp.scope.automationsWrite": "Të shkruajë në Hestia: të ndryshojë automatizimet e shtëpisë sate, që komandojnë grilat, ngrohjen, dritat dhe çelësat, ose të aktivizojë e çaktivizojë një automatizim. Ndryshimet hyjnë në fuqi menjëherë. Automatizimet nuk mund të shtohen ose të fshihen.",
   "mcp.secret": "Sekreti i klientit",
   "mcp.secretOnce": "Ruaje sekretin tani. Nuk do të shfaqet përsëri.",
   "mcp.serverUrl": "URL-ja e serverit MCP",
