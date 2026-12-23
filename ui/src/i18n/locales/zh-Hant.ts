@@ -1682,7 +1682,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "依支出速度推估",
   "budget.monthBudget.scheduledStepsColumn": "預定付款",
   "budget.monthBudget.overdue": "已逾期",
-  "budget.monthBudget.upcoming": "待到期",
   "budget.monthBudget.approximate": "估計",
   "budget.monthBudget.exhaustionMarker": "預算用盡：~ {day} 日",
   "budget.monthBudget.incompleteMonth": "不完整月份",

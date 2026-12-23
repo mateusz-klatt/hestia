@@ -1683,7 +1683,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "ペースによる予測",
   "budget.monthBudget.scheduledStepsColumn": "予定された支払い",
   "budget.monthBudget.overdue": "期限超過",
-  "budget.monthBudget.upcoming": "予定あり",
   "budget.monthBudget.approximate": "推定",
   "budget.monthBudget.exhaustionMarker": "使い切り目安 ~ {day} 日",
   "budget.monthBudget.incompleteMonth": "データが不完全な月",

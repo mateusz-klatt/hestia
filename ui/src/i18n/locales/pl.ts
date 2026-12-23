@@ -1739,7 +1739,6 @@ const pl: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "Prognoza tempa",
   "budget.monthBudget.scheduledStepsColumn": "Zaplanowane płatności",
   "budget.monthBudget.overdue": "zaległe",
-  "budget.monthBudget.upcoming": "nadchodzące",
   "budget.monthBudget.approximate": "szacunkowo",
   "budget.monthBudget.exhaustionMarker": "Wyczerpanie ~dzień {day}",
   "budget.monthBudget.incompleteMonth": "Niepełny miesiąc",

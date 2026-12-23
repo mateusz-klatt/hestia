@@ -1682,7 +1682,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "Tempa prognoze",
   "budget.monthBudget.scheduledStepsColumn": "Ieplānotie maksājumi",
   "budget.monthBudget.overdue": "nokavēts",
-  "budget.monthBudget.upcoming": "gaidāms",
   "budget.monthBudget.approximate": "aplēse",
   "budget.monthBudget.exhaustionMarker": "Beigsies ap {day}. dienu",
   "budget.monthBudget.incompleteMonth": "Nepilns mēnesis",

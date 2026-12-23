@@ -1683,7 +1683,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "Dự phóng theo tốc độ",
   "budget.monthBudget.scheduledStepsColumn": "Thanh toán theo lịch",
   "budget.monthBudget.overdue": "quá hạn",
-  "budget.monthBudget.upcoming": "sắp tới",
   "budget.monthBudget.approximate": "ước tính",
   "budget.monthBudget.exhaustionMarker": "Cạn ngân sách ~ngày {day}",
   "budget.monthBudget.incompleteMonth": "Tháng chưa đầy đủ",

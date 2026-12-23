@@ -1683,7 +1683,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "Projeksioni sipas ritmit",
   "budget.monthBudget.scheduledStepsColumn": "Pagesat e planifikuara",
   "budget.monthBudget.overdue": "me vonesë",
-  "budget.monthBudget.upcoming": "të ardhshme",
   "budget.monthBudget.approximate": "e vlerësuar",
   "budget.monthBudget.exhaustionMarker": "Shterim ~dita {day}",
   "budget.monthBudget.incompleteMonth": "Muaj i paplotë",

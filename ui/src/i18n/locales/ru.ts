@@ -1682,7 +1682,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "Прогноз по темпу",
   "budget.monthBudget.scheduledStepsColumn": "Запланированные платежи",
   "budget.monthBudget.overdue": "просрочено",
-  "budget.monthBudget.upcoming": "предстоящие",
   "budget.monthBudget.approximate": "оценка",
   "budget.monthBudget.exhaustionMarker": "Исчерпание ~день {day}",
   "budget.monthBudget.incompleteMonth": "Неполный месяц",

@@ -108,7 +108,7 @@ describe("MonthSummary", () => {
       "100.00 PLN per day on average from Oct 23 to Nov 21, without fixed payments and one-off purchases.");
     expect([...forecast.querySelectorAll("li")].map((item) => [textOf(item), item.className])).toEqual([
       ["Nov 20 · Synthetic Power · 80.00 PLN · estimated · overdue", "budget-warn"],
-      ["Nov 25 · Synthetic Loan · 1,200.00 PLN · 200.00 PLN from the budget · upcoming", ""],
+      ["Nov 25 · Synthetic Loan · 1,200.00 PLN · 200.00 PLN from the budget", ""],
     ]);
     expect(lines("Remaining now").at(-1)).toEqual(["Not booked yet (not every account reports this)", "50.00 PLN"]);
     // The account pays the whole instalment, so the two amounts still to pay differ.

@@ -1683,7 +1683,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "지출 속도 예측",
   "budget.monthBudget.scheduledStepsColumn": "예정된 납부",
   "budget.monthBudget.overdue": "기한 지남",
-  "budget.monthBudget.upcoming": "예정",
   "budget.monthBudget.approximate": "추정",
   "budget.monthBudget.exhaustionMarker": "소진 예상 ~ {day}일",
   "budget.monthBudget.incompleteMonth": "불완전한 월",

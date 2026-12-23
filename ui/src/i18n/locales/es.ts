@@ -1681,7 +1681,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "Proyección según el ritmo",
   "budget.monthBudget.scheduledStepsColumn": "Pagos programados",
   "budget.monthBudget.overdue": "vencido",
-  "budget.monthBudget.upcoming": "próximo",
   "budget.monthBudget.approximate": "estimado",
   "budget.monthBudget.exhaustionMarker": "Agotamiento ~día {day}",
   "budget.monthBudget.incompleteMonth": "Mes incompleto",

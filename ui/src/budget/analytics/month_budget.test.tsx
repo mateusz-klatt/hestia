@@ -637,7 +637,7 @@ describe("MonthBudgetView", () => {
     const markers = [...(chart?.querySelectorAll(".budget-chart-scheduled-step") ?? [])];
     expect(markers.map((marker) => marker.getAttribute("data-overdue"))).toEqual(["true", "false"]);
     expect(markers.map((marker) => marker.textContent.includes("!"))).toEqual([true, false]);
-    const labels = ["Nov 20 · Overdue Loan · 1,200.00 PLN · overdue", "Nov 28 · Upcoming Fiber · 100.00 PLN · upcoming"];
+    const labels = ["Nov 20 · Overdue Loan · 1,200.00 PLN · overdue", "Nov 28 · Upcoming Fiber · 100.00 PLN"];
     expect(markers.map((marker) => marker.querySelector("title")?.textContent)).toEqual(labels);
     const swatches = [...(chart?.querySelectorAll(".budget-chart-step-swatch") ?? [])];
     expect(swatches.map((swatch) => [swatch.getAttribute("data-overdue"), swatch.textContent]))
@@ -710,18 +710,18 @@ describe("MonthBudgetView", () => {
         locale: "pl-PL",
         title: "Wydatki narastająco · PLN",
         labels: [
-          "25 lis · Exact Loan · 1 234,567 PLN · nadchodzące",
-          "26 lis · Regular Fiber · 54,34 PLN · nadchodzące",
-          "28 lis · GridPower Utility · 412,50 PLN · szacunkowo · nadchodzące",
+          "25 lis · Exact Loan · 1 234,567 PLN",
+          "26 lis · Regular Fiber · 54,34 PLN",
+          "28 lis · GridPower Utility · 412,50 PLN · szacunkowo",
         ],
       },
       {
         locale: "en-US",
         title: "Cumulative spending · PLN",
         labels: [
-          "Nov 25 · Exact Loan · 1,234.567 PLN · upcoming",
-          "Nov 26 · Regular Fiber · 54.34 PLN · upcoming",
-          "Nov 28 · GridPower Utility · 412.50 PLN · estimated · upcoming",
+          "Nov 25 · Exact Loan · 1,234.567 PLN",
+          "Nov 26 · Regular Fiber · 54.34 PLN",
+          "Nov 28 · GridPower Utility · 412.50 PLN · estimated",
         ],
       },
     ].entries()) {

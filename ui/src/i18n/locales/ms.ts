@@ -1683,7 +1683,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "Unjuran kadar",
   "budget.monthBudget.scheduledStepsColumn": "Bayaran berjadual",
   "budget.monthBudget.overdue": "tertunggak",
-  "budget.monthBudget.upcoming": "akan datang",
   "budget.monthBudget.approximate": "anggaran",
   "budget.monthBudget.exhaustionMarker": "Habis ~hari {day}",
   "budget.monthBudget.incompleteMonth": "Bulan tidak lengkap",

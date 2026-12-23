@@ -29,7 +29,7 @@ export function fixedPaymentLabel(item: AnalyticsMonthForecastPayment, currency:
     parts.push(t("budget.monthBudget.fromBudget", { amount: format(item.budget_amount, currency, locale) }));
   }
   if (item.approximate) parts.push(t("budget.monthBudget.approximate"));
-  parts.push(t(item.overdue ? "budget.monthBudget.overdue" : "budget.monthBudget.upcoming"));
+  if (item.overdue) parts.push(t("budget.monthBudget.overdue"));
   return parts.join(" · ");
 }
 
@@ -178,7 +178,7 @@ function SavingsTile({ savings, rentCovers, currency, locale }: {
               <dd data-alarm={row.spare !== null && isNegative(row.spare)}>
                 {row.spare === null ? "—" : money(row.spare)}
                 {row.left_now === null ? null : (
-                  <small className="budget-muted">{money(row.left_now)} − {money(row.still_to_pay)}</small>
+                  <small className="budget-muted"><bdi dir="ltr">{money(row.left_now)} − {money(row.still_to_pay)}</bdi></small>
                 )}
               </dd>
             </Fragment>

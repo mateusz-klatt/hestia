@@ -1683,7 +1683,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "Pagtataya ng bilis ng paggastos",
   "budget.monthBudget.scheduledStepsColumn": "Mga naka-iskedyul na bayad",
   "budget.monthBudget.overdue": "lampas sa takda",
-  "budget.monthBudget.upcoming": "paparating",
   "budget.monthBudget.approximate": "tinataya",
   "budget.monthBudget.exhaustionMarker": "Mauubos ~araw {day}",
   "budget.monthBudget.incompleteMonth": "Hindi kumpletong buwan",
