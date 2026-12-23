@@ -160,6 +160,24 @@ def _check_budget_period(owner, payload, value):
 
 
 _KEEP = object()
+
+
+def _next_budget_period(owner, payload, fingerprint, row, requested):
+    """The month to store. The stored one was checked for the entry as it was then. If the bank has changed the entry
+    since, it is checked again: a request without a month then clears it instead of failing."""
+    stored = None if row is None else row.budget_period
+    value = stored if requested is _KEEP else requested
+    if value is None or (value == stored and row.ledger_fingerprint == fingerprint):
+        return value
+    try:
+        _check_budget_period(owner, payload, value)
+    except (AnalyticsError, BudgetConfigError):
+        if requested is not _KEEP:
+            raise
+        return None
+    return value
+
+
 _TRANSLATION_JOINERS = frozenset("\u200c\u200d")
 
 
@@ -908,11 +926,9 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
                 raise AnalyticsError("budget_analytics_not_found", 404)
             _version(0 if row is None else row.version, expected_version)
             before = None if row is None else _annotation_audit(row)
-            stored_label, stored_period = (None, None) if row is None else (row.label, row.budget_period)
+            stored_label = None if row is None else row.label
             next_label = stored_label if clean_label is _KEEP else clean_label
-            next_period = stored_period if budget_period is _KEEP else budget_period
-            if next_period not in (None, stored_period):
-                _check_budget_period(owner, payload, next_period)
+            next_period = _next_budget_period(owner, payload, fingerprint, row, budget_period)
             desired = mode, category_id, kind, fingerprint, next_label, next_period
             if row is None and desired == ("auto", None, "auto", fingerprint, None, None):
                 return self._presented(session, owner, {
