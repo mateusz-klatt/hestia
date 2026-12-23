@@ -56,7 +56,7 @@ class IdleNotices:
     def credential_warnings(self):
         return []
 
-    def idle_notice(self, target):
+    def idle_notice(self, target, _session=None):
         return self.notice if target == alarm.PUSH_AUTO_IDLE else self.others.get(target)
 
     def idle_notice_sent(self, notice, target):
@@ -993,6 +993,24 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
             # A restart tries at once.
             await self._tell(push.PushAlarmNotifier(providers, mock.Mock(), clock=lambda: now[0]), engine)
         self.assertEqual((sent.count("first"), sent.count("second")), (1, 5))
+
+    async def test_a_jump_of_the_clock_costs_a_notice_no_try(self):
+        _replies, sent, providers = self._two_phones()
+        self._leave_an_idle_notice()
+        engine, day, at = alarm.AlarmEngine(), 86400, SimpleNamespace(elapsed=0, ahead=0)
+        with mock.patch.object(push, "_monotonic", lambda: at.elapsed):
+            for steps in (
+                # Ahead by two days: the first day goes on, and the daily try comes a day after the last one before it.
+                ((0, 0, 1), (300, 0, 2), (600, 2 * day, 3), (day - 1, 2 * day, 4), (day, 2 * day, 4),
+                 (day + 299, 2 * day, 4), (day + 300, 2 * day, 5), (day + 600, 2 * day, 5)),
+                # A restart with a clock that is behind and then set right: that is a first day again, and no more.
+                ((2 * day, -9 * day, 6), (2 * day + 300, 0, 7), (3 * day, 0, 8), (3 * day + 300, 0, 8)),
+            ):
+                notifier = push.PushAlarmNotifier(providers, mock.Mock(), clock=lambda: NOW + at.elapsed + at.ahead)
+                for at.elapsed, at.ahead, count in steps:
+                    with self.subTest(elapsed=at.elapsed):
+                        await self._tell(notifier, engine)
+                        self.assertEqual(sent.count("second"), count)
 
     async def test_a_failing_database_does_not_repeat_a_notice(self):
         replies, sent, providers = self._two_phones()

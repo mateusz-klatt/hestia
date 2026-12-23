@@ -12,7 +12,9 @@ from unittest import mock
 
 from sqlalchemy import delete
 
-from hestia import alarm, alarm_push, api_contract, authz, credential_warnings, db, push_providers, web
+from hestia import (
+    alarm, alarm_push, api_contract, authz, credential_warnings, db, push_providers, store_sql, web,
+)
 from hestia.budget import device_token
 from tests import test_alarm_api
 from tests.test_alarm import _Clock, _live_token
@@ -230,6 +232,71 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         await self._pass()
         self.assertEqual(self.sent, [("manager-phone", MANAGERS)])
 
+    async def _fails_for_25_hours(self, token):
+        """The phone is tried like any other for a day, and then only once a day."""
+        self.replies[token] = 403
+        for hours in (0, 12, 23, 25):
+            await self._left(20 * DAY - hours * 3600)
+        self.assertEqual(self.sent, [])
+        self.replies.clear()
+
+    async def test_whoever_is_told_instead_does_not_inherit_how_long_a_phone_has_failed(self):
+        def the_member_leaves():
+            alarm_push.unregister_install("member", PHONE)
+
+        def a_member_joins():
+            self._register("member", "first")
+
+        self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
+        for failing, change, told in (("first", the_member_leaves, ("manager-phone", MANAGERS)),
+                                      ("manager-phone", a_member_joins, ("first", OWN))):
+            for restart in (False, True):
+                with self.subTest(failing=failing, restart=restart):
+                    self.clock.value = self.start
+                    self.sent.clear()
+                    with self.sessions.begin() as session:
+                        session.execute(delete(db.AppMeta).where(db.AppMeta.key == credential_warnings._KEY))
+                        session.execute(delete(db.PushToken))
+                    self._restart()
+                    self._pair()
+                    self._register("manager", "manager-phone", THIRD)
+                    if failing == "first":
+                        self._register("member", "first")
+                    await self._fails_for_25_hours(failing)
+                    change()
+                    if restart:
+                        self._restart()
+                    self.replies[told[0]] = 403  # the first try fails, and the next reminder tries again
+                    await self._pass()
+                    self.replies.clear()
+                    self.clock.advance(300)
+                    await self._pass()
+                    self.assertEqual(self.sent, [told])
+                    self.assertEqual(self._stored()[PHONE]["told"], [21])
+
+    async def test_the_managers_get_the_warning_at_once_when_the_failing_phone_is_gone(self):
+        self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
+        self._pair()
+        self._register("member", "first")
+        self._register("manager", "manager-phone", THIRD)
+        await self._fails_for_25_hours("first")
+        alarm_push.unregister_install("member", PHONE)
+        await self._pass()
+        self.assertEqual(self.sent, [("manager-phone", MANAGERS)])
+
+    async def test_a_phone_that_has_the_warning_is_spared_when_the_recipients_change_twice(self):
+        self._pair()
+        self._register("manager", "manager-phone", THIRD)
+        self._register("manager", "second", SECOND)
+        self.replies.update(first=403, second=403)
+        await self._left(20 * DAY)
+        self._register("member", "first")
+        await self._pass()
+        alarm_push.unregister_install("member", PHONE)
+        self.replies.clear()
+        await self._pass()
+        self.assertEqual(self.sent, [("manager-phone", MANAGERS), ("second", MANAGERS)])
+
     async def test_a_retry_spares_the_phone_that_has_the_warning(self):
         self._pair()
         self._register("member", "first")
@@ -264,6 +331,29 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         await self._pass()
         self.assertEqual(len(self.sent), 2)
 
+    def test_the_check_for_a_phone_opens_no_other_session_and_reads_only_the_phones_of_the_member(self):
+        self._pair()
+        self._pair(THIRD, "manager")
+        self.clock.value = self.start + LIFE - 20 * DAY
+        warning, _of_the_manager = self.engine.credential_warnings()
+        read, issued_mask = [], credential_warnings._issued_mask
+
+        def wanted():
+            with store_sql.authorization_snapshot() as session:
+                return alarm_push._idle_notice_wanted(warning, warning.notice, PHONE, session)
+
+        with mock.patch.object(self.engine, "_factory", side_effect=AssertionError("another session")), \
+                mock.patch.object(credential_warnings, "_issued_mask",
+                                  lambda token: read.append(token.id) or issued_mask(token)):
+            self.assertTrue(wanted())
+        self.assertEqual(read, [PHONE])
+        self._pair(SECOND)  # the same phone, paired again
+        self.assertFalse(wanted())
+        self._change(SECOND, revoked_at=self.clock())
+        self.assertTrue(wanted())
+        self._change(revoked_at=self.clock())
+        self.assertFalse(wanted())
+
     async def test_a_notice_does_not_wait_for_all_warnings(self):
         self._pair()
         self._pair(SECOND, "manager")
@@ -295,6 +385,26 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.audit.call_args_list[0], mock.call("credential_ending", dispatch_errors=1))
         await self._pass()
         self.assertEqual(self.sent[1:], [("first", OWN)])
+
+    async def test_nothing_is_remembered_of_a_phone_that_is_gone(self):
+        self._pair()
+        self._pair(SECOND, "manager")
+        self._register("member", "first")
+        self._register("manager", "manager-phone", THIRD)
+        self.replies["first"] = 403
+        notice = alarm_push._NoticeTry("synthetic-notice")
+        self.notifier._notice_tries["auto_idle"] = notice
+        self.notifier._notice_errors.add("auto_idle")
+        with mock.patch.object(credential_warnings.CredentialWarning, "notice_progress",
+                               side_effect=[None, OSError("synthetic")]), self.assertLogs(alarm_push.log, "ERROR"):
+            await self._left(20 * DAY)
+        self.assertEqual(self.notifier._notice_tries.keys(), {"auto_idle", PHONE})
+        self.assertEqual(self.notifier._notice_errors, {"auto_idle", SECOND})
+        self.engine.unenroll(PHONE)
+        self.engine.unenroll(SECOND)
+        await self._pass()
+        self.assertEqual(self.notifier._notice_tries, {"auto_idle": notice})  # a notice of the engine stays
+        self.assertEqual(self.notifier._notice_errors, {"auto_idle"})
 
     async def test_the_worker_survives_a_failure_and_no_evaluation_depends_on_it(self):
         self._pair()

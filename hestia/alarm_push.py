@@ -13,7 +13,7 @@ from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from hashlib import sha256
 from itertools import batched
@@ -204,6 +204,7 @@ class _NoticeTry:
     since: float | None = None  # the first attempt
     reached: set[str] = field(default_factory=set)
     tried: float | None = None  # the last attempt of this process, on the monotonic clock
+    day_ends: float = 0.0  # the first day lasts at least until then on the monotonic clock: the other one can jump
     storing: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def due(self, now: float) -> bool:
@@ -251,7 +252,7 @@ def _event_wanted(event_id, clock, fired_at, session) -> bool:
 def _idle_notice_wanted(engine, notice, target, session) -> bool:
     if isinstance(engine, alarm.AlarmEngine):
         return session.scalar(select(AppMeta.value).where(AppMeta.key == alarm._NOTICE_KEYS[target])) == notice
-    return engine.idle_notice(target) == notice
+    return engine.idle_notice(target, session) == notice
 
 
 def _prune_seen(seen: dict[str, float], now: float) -> None:
@@ -652,19 +653,26 @@ class PushAlarmNotifier:
             await self._try_notice(engine, alert, providers, notice)
 
     async def _send_warnings(self, engine, providers) -> None:
-        for warning in await asyncio.to_thread(engine.credential_warnings):
+        warnings = await asyncio.to_thread(engine.credential_warnings)
+        # Keep nothing of a phone that is gone, or that needs no warning any more.
+        kept = {*alarm._NOTICE_KEYS, *(warning.device_id for warning in warnings)}
+        self._notice_tries = {key: state for key, state in self._notice_tries.items() if key in kept}
+        self._notice_errors &= kept
+        for warning in warnings:
             if self._idle.is_set():  # a notice came up meanwhile: a slow warning must not hold it up
                 self._idle.clear()
                 await self._send_notices(engine, providers)
             await self._guard(alarm.PUSH_CREDENTIAL_ENDING, self._send_warning(warning, providers), warning.device_id)
 
     async def _send_warning(self, warning, providers) -> None:
-        """Tell the member whose phone it is, or else the managers. With nobody to tell, it stays due."""
+        """Tell the member whose phone it is, or else the managers. With nobody to tell, it stays due. The tries start
+        anew when it goes from one to the other."""
         own = (PushToken.username == warning.username,)
         if await self._run(_destinations, tuple(providers), *own):
             alert, recipients = push_providers.CREDENTIAL_ENDING, own
         elif await self._run(_destinations, tuple(providers), managers_only=True):
             alert, recipients = push_providers.MEMBER_CREDENTIAL_ENDING, ()
+            warning = replace(warning, to_managers=True)
         else:
             return
         await self._try_notice(warning, alert, providers, warning.notice, key=warning.device_id, recipients=recipients)
@@ -676,13 +684,17 @@ class PushAlarmNotifier:
         if state is None or state.notice != notice:
             state = await self._load_notice_progress(engine, key, notice)
             self._notice_tries[key] = state
-        now = self._clock()
-        if not state.due(now):
+        now, moment = self._clock(), _monotonic()
+        due = state.due(now)
+        if not due and moment >= state.day_ends:
             return
         retry = state.since is not None
         if not retry:
             state.since = now
-        state.tried = _monotonic()
+        if state.tried is None:
+            state.day_ends = moment + _NOTICE_RETRY_S - max(now - state.since, 0)
+        if due:  # after a jump of the clock, the rest of the first day comes on top and moves no daily try
+            state.tried = moment
         delivered = False
         try:
             delivered = await self._deliver(
