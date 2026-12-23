@@ -717,6 +717,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "Parehong araw",
   "budget.receipts.candidateDays": "{days} a na pagitan",
   "budget.receipts.candidateMerchantMatch": "Tugma ang tindahan",
+  "budget.receipts.candidateOtherMerchant": "Maaaring ibang tindahan ito",
   "budget.receipts.roundingNote": "pag-round up {amount}",
   "budget.receipts.similarAmountNote": "Katulad na halaga ({amount})",
   "budget.receipts.cashNoLinkNote": "Ang cash at pinagsamang bayad ay hindi maaaring manatiling naka-link sa bangko.",

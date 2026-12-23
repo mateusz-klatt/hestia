@@ -717,6 +717,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "E njëjta ditë",
   "budget.receipts.candidateDays": "{days} d diferencë",
   "budget.receipts.candidateMerchantMatch": "Tregtari përputhet",
+  "budget.receipts.candidateOtherMerchant": "Mund të jetë tregtar tjetër",
   "budget.receipts.roundingNote": "rrumbullakim {amount}",
   "budget.receipts.similarAmountNote": "Shumë e ngjashme ({amount})",
   "budget.receipts.cashNoLinkNote": "Pagesat me para në dorë dhe të përziera nuk mund të mbeten të lidhura me bankën.",

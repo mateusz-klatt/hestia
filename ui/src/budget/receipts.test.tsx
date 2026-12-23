@@ -2549,10 +2549,37 @@ describe("ReceiptsView", () => {
     const matchRow = drawer.querySelector(".budget-receipt-suggested .budget-entry-main");
     expect(matchRow?.textContent ?? "").toContain("zaokrąglenie +0,50 zł");
     expect(radio.closest("form.budget-receipt-confirm label")?.textContent ?? "").toContain("zaokrąglenie +0,50 zł");
+    // Without the shop in the bank's text only the amount speaks for it, so both rows say so.
+    for (const row of [matchRow, radio.closest("label")]) {
+      expect((row?.textContent ?? "").includes("To może być inny sprzedawca")).toBe(strength === "weak");
+    }
     const badge = drawer.querySelector(".budget-receipt-suggested [data-match-strength]");
     expect(badge?.getAttribute("data-match-strength") ?? null).toBe(strength === "weak" ? null : strength);
     expect(radio.checked).toBe(strength === "strong");
     expect(clients.rApi.confirmReceipt).not.toHaveBeenCalled();
+  });
+
+  it("warns about the same amount in another shop next to a round-up in the right one", async () => {
+    const rounded = receiptCandidate({
+      entry_reference: "a".repeat(64), amount: "43", candidate_token: "tok-rounded",
+      merchant_token_hit: true, match_strength: "medium", match_rule: "rounded_up", rounding_delta: "0.5",
+    });
+    const elsewhere = receiptCandidate({
+      entry_reference: "b".repeat(64), candidate_token: "tok-elsewhere", merchant_token_hit: false, match_strength: "none",
+    });
+    const detail = receiptDetail({ status: "imported" });
+    const clients = fakeClients([detail], detail, [rounded, elsewhere]);
+
+    await renderReceipts(clients);
+    await click(openDetailButton(0));
+
+    const drawer = dialog();
+    const [right, other] = ["candidate:0", "candidate:1"].map((value) => linkRadio(value, drawer));
+    expect(right?.closest("label")?.textContent).toContain("Merchant match");
+    expect(right?.closest("label")?.textContent).not.toContain("May be a different merchant");
+    expect(other?.closest("label")?.querySelector("strong")?.textContent).toBe("May be a different merchant");
+    expect(right?.checked || other?.checked).toBe(false);
+    expect(button("Confirm receipt", drawer).disabled).toBe(true);
   });
 
   it.each([

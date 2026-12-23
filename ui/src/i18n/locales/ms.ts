@@ -717,6 +717,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "Hari yang sama",
   "budget.receipts.candidateDays": "beza {days} h",
   "budget.receipts.candidateMerchantMatch": "Peniaga sepadan",
+  "budget.receipts.candidateOtherMerchant": "Mungkin peniaga lain",
   "budget.receipts.roundingNote": "pembundaran {amount}",
   "budget.receipts.similarAmountNote": "Amaun serupa ({amount})",
   "budget.receipts.cashNoLinkNote": "Bayaran tunai dan bayaran campuran tidak boleh kekal dipautkan pada catatan bank.",

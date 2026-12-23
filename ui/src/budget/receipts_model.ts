@@ -741,6 +741,13 @@ export function isStrongMatchStrength(strength: ReceiptCandidate["match_strength
   return strength === "id" || strength === "nip" || strength === "distinctive" || strength === "strong";
 }
 
+/** Nothing in the bank's text points to the receipt's shop, so only the amount and the date speak for this one. */
+export function mayBeOtherMerchant(
+  { merchant_token_hit: hit, match_strength: strength }: Pick<ReceiptCandidate, "merchant_token_hit" | "match_strength">,
+): boolean {
+  return !hit && (strength === "none" || strength === "weak" || strength === "medium" || strength === "ambiguous");
+}
+
 /**
  * Preselects the single candidate only when the receipt is unlinked (`imported` / `draft` / `needs_review`
  * with no stored link), payment allows linking, and there is exactly one strong same-currency candidate.

@@ -13,6 +13,7 @@ from .config import BudgetConfigError
 from .gmail_config import load_card_accounts
 from .gmail_payment import _card_suffixes
 from .receipt_fx import read_receipt_conversion, remittance_original_amounts
+from .receipt_match_rules import withdraws_cash
 from .receipt_parser import (
     _distinctive_shop_words,
     contains_gateway_marker,
@@ -132,7 +133,7 @@ def has_non_card_payment_phrase(lines):
 
 def _payment_matches(invoice, transaction, account_kind, lines, mapped_accounts):
     descriptions = [" ".join(merchant_word_tokens(line)) for line in lines]
-    if any(_NON_PURCHASE.match(line) for line in descriptions):
+    if any(_NON_PURCHASE.match(line) for line in descriptions) or withdraws_cash(lines):
         return False
     is_blik = any(_BLIK_DEBIT.match(line) for line in descriptions)
     is_card = any(_CARD_PURCHASE.match(line) for line in descriptions)

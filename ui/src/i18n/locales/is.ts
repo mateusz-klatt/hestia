@@ -716,6 +716,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "Sami dagur",
   "budget.receipts.candidateDays": "{days} d munur",
   "budget.receipts.candidateMerchantMatch": "Söluaðili passar",
+  "budget.receipts.candidateOtherMerchant": "Gæti verið annar söluaðili",
   "budget.receipts.roundingNote": "námundun {amount}",
   "budget.receipts.similarAmountNote": "Svipuð upphæð ({amount})",
   "budget.receipts.cashNoLinkNote": "Reiðufé og blandaðar greiðslur geta ekki verið tengdar bankafærslu.",

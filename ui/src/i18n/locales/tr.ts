@@ -716,6 +716,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "Aynı gün",
   "budget.receipts.candidateDays": "{days} g fark",
   "budget.receipts.candidateMerchantMatch": "Satıcı eşleşiyor",
+  "budget.receipts.candidateOtherMerchant": "Farklı bir satıcı olabilir",
   "budget.receipts.roundingNote": "yuvarlama {amount}",
   "budget.receipts.similarAmountNote": "Benzer tutar ({amount})",
   "budget.receipts.cashNoLinkNote": "Nakit ve karma ödemeler bir banka kaydına bağlı kalamaz.",

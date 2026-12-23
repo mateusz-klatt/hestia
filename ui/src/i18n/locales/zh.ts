@@ -717,6 +717,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "同一天",
   "budget.receipts.candidateDays": "相差{days}天",
   "budget.receipts.candidateMerchantMatch": "商户匹配",
+  "budget.receipts.candidateOtherMerchant": "可能是其他商户",
   "budget.receipts.roundingNote": "向上取整 {amount}",
   "budget.receipts.similarAmountNote": "相近金额（{amount}）",
   "budget.receipts.cashNoLinkNote": "现金和混合支付方式无法保持与银行记录的关联。",

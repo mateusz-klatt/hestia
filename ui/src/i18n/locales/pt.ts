@@ -715,6 +715,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "Mesmo dia",
   "budget.receipts.candidateDays": "{days} d de diferença",
   "budget.receipts.candidateMerchantMatch": "Estabelecimento compatível",
+  "budget.receipts.candidateOtherMerchant": "Pode ser outro estabelecimento",
   "budget.receipts.roundingNote": "arredondamento {amount}",
   "budget.receipts.similarAmountNote": "Montante semelhante ({amount})",
   "budget.receipts.cashNoLinkNote": "Pagamentos em dinheiro ou mistos não podem permanecer vinculados ao banco.",

@@ -110,14 +110,25 @@ def transaction_party_names(session, owner, account_id, entry_reference, fingerp
     return _metadata_party_names(metadata, owner, fingerprint)
 
 
-def _metadata_party_names(metadata, owner, fingerprint):
+def _verified_metadata(metadata, owner, fingerprint):
+    """The bank's extra details, or an empty dict if they don't belong to this version of the transaction."""
     if metadata is None or metadata.owner != owner or metadata.ledger_fingerprint != fingerprint:
-        return None, None
+        return {}
     try:
         data = _json(metadata.payload_json)
     except (ValueError, TypeError, RecursionError):
-        return None, None
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _metadata_party_names(metadata, owner, fingerprint):
+    data = _verified_metadata(metadata, owner, fingerprint)
     return _party_string(data, "creditor_name"), _party_string(data, "debtor_name")
+
+
+def bank_category_code(metadata, owner, fingerprint):
+    """The card scheme's category code of the payee, if the bank sent one."""
+    return _verified_metadata(metadata, owner, fingerprint).get("mcc")
 
 
 def _payload_party_name(payload, party_key):

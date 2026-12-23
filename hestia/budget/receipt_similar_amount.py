@@ -6,9 +6,10 @@ from fractions import Fraction
 
 from ..db import BudgetAccount as Account
 from .analytics_core import AnalyticsError, canonical_money, financial_fingerprint, negate_money, sum_money
-from .receipt_match_rules import _distinctive_merchant_hit, _other_receipt_matches, _rounded_up_match
+from .receipt_match_rules import _distinctive_merchant_hit, _other_receipt_matches, _rounded_up_match, withdraws_cash
 from .receipt_parser import normalize_shop_name
-from .receipt_reconcile import _json, entry_reference_digest, link_evidence, resolved_party_names_from_metadata
+from .receipt_reconcile import (_json, bank_category_code, entry_reference_digest, link_evidence,
+                                resolved_party_names_from_metadata)
 
 SIMILAR_AMOUNT_RULE = "similar_amount"
 
@@ -32,14 +33,15 @@ def _similar_amount_match(owner, row, total, transaction, metadata):
     if distance is None:
         return None
     amount = canonical_money(payload.get("amount"))
-    if amount == total:
-        # A hidden exact debit in the regular date window still takes precedence.
-        financial_fingerprint(payload)
-        return {"exact": True}
-    delta = _amount_delta(total, amount)
-    if delta is None:
+    delta = None if amount == total else _amount_delta(total, amount)
+    if amount != total and delta is None:
         return None
     fingerprint = financial_fingerprint(payload)
+    if withdraws_cash(payload.get("remittance_information"), bank_category_code(metadata, owner, fingerprint)):
+        return None
+    if amount == total:
+        # A hidden exact debit in the regular date window still takes precedence.
+        return {"exact": True}
     creditor, debtor = resolved_party_names_from_metadata(owner, payload, fingerprint, metadata)
     if not _distinctive_merchant_hit(row, payload, creditor, debtor):
         return None

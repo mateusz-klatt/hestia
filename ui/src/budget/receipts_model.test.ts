@@ -41,6 +41,7 @@ import {
   isStrongMatchStrength,
   keepCandidateBinding,
   listMonthForFilter,
+  mayBeOtherMerchant,
   merchantBulkGroups,
   mergeReceiptRows,
   normalizeDecimalInput,
@@ -1294,6 +1295,14 @@ describe("receipts_model", () => {
     expect(afterBump.draft.linkChoice).toBe("");
     expect(afterBump.showSuggestedBanner).toBe(false);
     expect(afterBump.nextSessionEntry.touched).toBe(true);
+  });
+
+  it.each([
+    ["none", true], ["weak", true], ["medium", true], ["ambiguous", true],
+    ["generic", false], ["id", false], ["nip", false], ["distinctive", false], ["strong", false],
+  ] as const)("warns about the merchant for the strength %s: %s", (strength, warns) => {
+    expect(mayBeOtherMerchant({ merchant_token_hit: false, match_strength: strength })).toBe(warns);
+    expect(mayBeOtherMerchant({ merchant_token_hit: true, match_strength: strength })).toBe(false);
   });
 
   it("treats ID as strong for gateway receipt preselection only when the candidate is alone", () => {

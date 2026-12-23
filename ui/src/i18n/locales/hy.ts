@@ -717,6 +717,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.candidateSameDay": "Նույն օրը",
   "budget.receipts.candidateDays": "{days} օր տարբերություն",
   "budget.receipts.candidateMerchantMatch": "Վաճառողը համընկնում է",
+  "budget.receipts.candidateOtherMerchant": "Հնարավոր է՝ այլ վաճառող է",
   "budget.receipts.roundingNote": "կլորացում {amount}",
   "budget.receipts.similarAmountNote": "Նման գումար ({amount})",
   "budget.receipts.cashNoLinkNote": "Կանխիկ և խառը վճարումները չեն կարող մնալ կապված բանկային գրառման հետ։",
