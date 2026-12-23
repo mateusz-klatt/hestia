@@ -468,6 +468,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "עדכון אוטומטי",
   "budget.main.backgroundOff": "העדכון האוטומטי מושבת בשרת",
   "budget.main.attention": "לתשומת לבך: העדכון ללא התערבות נעצר — יש לעדכן ידנית; ייתכן שנדרש חיבור מחדש.",
+  "budget.main.receiptLinksUnchecked": "Hestia לא הצליחה לבדוק את הקישורים בין הקבלות לתשלומים. ייתכן שחלקם אינם מעודכנים.",
   "budget.main.renewal": "תוקף ההסכמה לבנק יפוג בקרוב",
   "budget.main.validUntil": "ההסכמה בתוקף עד: {date}",
   "budget.main.lastSuccess": "עדכון מלא אחרון: {when}",

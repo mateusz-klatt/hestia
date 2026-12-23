@@ -468,6 +468,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Automatikus frissítés",
   "budget.main.backgroundOff": "az automatikus frissítés le van tiltva a szerveren",
   "budget.main.attention": "Figyelem: a felügyelet nélküli frissítés leállt — frissítsen kézzel; újracsatlakozásra lehet szükség.",
+  "budget.main.receiptLinksUnchecked": "A Hestia nem tudta ellenőrizni a nyugták és a fizetések közötti kapcsolatokat. Némelyik elavult lehet.",
   "budget.main.renewal": "A banki hozzájárulás hamarosan lejár",
   "budget.main.validUntil": "Hozzájárulás érvényes eddig: {date}",
   "budget.main.lastSuccess": "Utolsó teljes frissítés: {when}",

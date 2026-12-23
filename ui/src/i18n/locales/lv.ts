@@ -468,6 +468,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Automātiska atjaunināšana",
   "budget.main.backgroundOff": "automātiska atjaunināšana serverī ir atspējota",
   "budget.main.attention": "Uzmanību: automātiskā atjaunināšana apturēta — atjauniniet manuāli; iespējams, jāpievienojas atkārtoti.",
+  "budget.main.receiptLinksUnchecked": "Hestia nevarēja pārbaudīt saites starp čekiem un maksājumiem. Dažas no tām var būt novecojušas.",
   "budget.main.renewal": "Bankas piekrišanas derīgums drīz beigsies",
   "budget.main.validUntil": "Piekrišana derīga līdz: {date}",
   "budget.main.lastSuccess": "Pēdējā pilnā atjaunināšana: {when}",

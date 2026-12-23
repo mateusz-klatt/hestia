@@ -469,6 +469,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Pembaruan otomatis",
   "budget.main.backgroundOff": "pembaruan otomatis dinonaktifkan di server",
   "budget.main.attention": "Perhatian: pembaruan tanpa pengawasan dihentikan — perbarui secara manual; mungkin perlu menghubungkan ulang.",
+  "budget.main.receiptLinksUnchecked": "Hestia tidak dapat memeriksa tautan antara struk dan pembayaran. Sebagian mungkin sudah usang.",
   "budget.main.renewal": "Persetujuan bank segera kedaluwarsa",
   "budget.main.validUntil": "Persetujuan berlaku hingga: {date}",
   "budget.main.lastSuccess": "Pembaruan lengkap terakhir: {when}",

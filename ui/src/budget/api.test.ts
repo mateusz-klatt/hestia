@@ -371,6 +371,11 @@ describe("budget api", () => {
     expect(await budgetApi.accounts()).toEqual({ ok: true, data: {} });
     expect([10, 11].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
       .toEqual(["0.110.0", null]);
+
+    fetchMock.mockImplementationOnce(rejectVersion);
+    expect(await budgetApi.connections()).toEqual({ ok: true, data: {} });
+    expect([11, 12].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
+      .toEqual(["0.121.0", null]);
   });
 
   it("sends every control with the entity's current version", async () => {

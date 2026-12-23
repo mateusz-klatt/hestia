@@ -426,13 +426,14 @@ class ReceiptWriteLockTests(AnalyticsCase):
         with self.failing_links("other") as tries:
             self.store.commit_snapshot("other-bank", Snapshot(
                 self.now + 10000, (AccountSnapshot("foreign", None, ()),), "2026-01-01", "2026-12-31"))
-            self.idle(35)
-            self.leave_links_unchecked(debit, {**debit, "entry_reference": "twin"})
-            self.idle(1)
-        # Both checks were due in the last round, and the failing one came first.
-        self.assertEqual(tries, [0, 1, 6, 36])
+            for tried in ([0, 1], [0, 1, 6]):
+                self.idle(2)
+                self.leave_links_unchecked(debit, {**debit, "entry_reference": "twin"})
+                self.idle(1)
+                # In the first of these rounds the failing check still waits, in the second it fails before this one.
+                self.assertEqual(tries, tried)
+                self.assertEqual(self.unchecked(), [])
         self.assertEqual(self.saved(), {"TEST/1": ("needs_review", "7.5", "sale", 3)})
-        self.assertEqual(self.unchecked(), [])
         self.assertEqual((self.shown("other"), self.shown()), (True, False))
 
     def test_a_changed_clock_brings_one_early_link_check(self):

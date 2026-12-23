@@ -469,6 +469,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Ինքնաշխատ թարմացում",
   "budget.main.backgroundOff": "սերվերում ինքնաշխատ թարմացումն անջատված է",
   "budget.main.attention": "Ուշադրություն․ ինքնուրույն թարմացումը դադարեցվել է — թարմացրեք ձեռքով․ գուցե անհրաժեշտ լինի նորից կապակցել։",
+  "budget.main.receiptLinksUnchecked": "Hestia-ն չկարողացավ ստուգել անդորրագրերի և վճարումների միջև կապերը։ Դրանցից մի քանիսը կարող են հնացած լինել։",
   "budget.main.renewal": "Բանկային համաձայնության ժամկետը շուտով լրանում է",
   "budget.main.validUntil": "Համաձայնությունը վավեր է մինչև՝ {date}",
   "budget.main.lastSuccess": "Վերջին ամբողջական թարմացումը՝ {when}",

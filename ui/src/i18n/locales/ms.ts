@@ -469,6 +469,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Penyegaran automatik",
   "budget.main.backgroundOff": "penyegaran automatik dinyahdayakan pada pelayan",
   "budget.main.attention": "Perhatian: penyegaran tanpa pengawasan dihentikan — segar semula secara manual; sambungan semula mungkin diperlukan.",
+  "budget.main.receiptLinksUnchecked": "Hestia tidak dapat menyemak pautan antara resit dengan bayaran. Sebahagiannya mungkin lapuk.",
   "budget.main.renewal": "Persetujuan bank akan tamat tempoh",
   "budget.main.validUntil": "Persetujuan sah sehingga: {date}",
   "budget.main.lastSuccess": "Penyegaran penuh terakhir: {when}",

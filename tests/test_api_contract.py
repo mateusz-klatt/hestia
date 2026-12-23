@@ -62,6 +62,12 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.121.0 (#620): the links between receipts and payments can't be checked.
+        connections = schemas["BudgetConnections"]
+        self.assertNotIn("receipt_link_check_failing", connections["required"])
+        added = connections["properties"].pop("receipt_link_check_failing")
+        self.assertIn(api_contract.RECEIPT_LINK_CHECK_VERSION_LABEL, added["description"])
+        self.assertNotIn("default", added)
         # 0.119.0 (#563): the money flow of the accounts.
         added = paths.pop("/api/budget/analytics/money-flow")
         self.assertEqual(set(added), {"get"})

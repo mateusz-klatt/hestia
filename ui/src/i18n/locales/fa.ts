@@ -468,6 +468,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "به‌روزرسانی خودکار",
   "budget.main.backgroundOff": "به‌روزرسانی خودکار در سرور غیرفعال است",
   "budget.main.attention": "توجه: به‌روزرسانی بدون دخالت کاربر متوقف شد — به‌صورت دستی به‌روز کنید؛ شاید اتصال مجدد لازم باشد.",
+  "budget.main.receiptLinksUnchecked": "Hestia نتوانست پیوندهای میان رسیدها و پرداخت‌ها را بررسی کند. ممکن است برخی از آن‌ها به‌روز نباشند.",
   "budget.main.renewal": "رضایت‌نامهٔ بانکی به‌زودی منقضی می‌شود",
   "budget.main.validUntil": "رضایت‌نامه معتبر تا: {date}",
   "budget.main.lastSuccess": "آخرین به‌روزرسانی کامل: {when}",

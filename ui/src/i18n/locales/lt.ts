@@ -468,6 +468,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Automatinis atnaujinimas",
   "budget.main.backgroundOff": "automatinis atnaujinimas serveryje išjungtas",
   "budget.main.attention": "Dėmesio: automatinis atnaujinimas sustabdytas — atnaujinkite rankiniu būdu; gali reikėti prisijungti iš naujo.",
+  "budget.main.receiptLinksUnchecked": "Hestia negalėjo patikrinti susiejimų tarp kvitų ir mokėjimų. Kai kurie iš jų gali būti pasenę.",
   "budget.main.renewal": "Banko sutikimas netrukus baigs galioti",
   "budget.main.validUntil": "Sutikimas galioja iki: {date}",
   "budget.main.lastSuccess": "Paskutinis išsamus atnaujinimas: {when}",

@@ -334,7 +334,11 @@ MCP_MEMBERS_VERSION = tuple(int(part) for part in MCP_MEMBERS_VERSION_LABEL.spli
 # 0.119.0: GET /api/budget/analytics/money-flow (#563): where the money of each account came from and went in a month.
 #          No migration.
 MONEY_FLOW_VERSION_LABEL = "0.119.0"
-CONTRACT_VERSION = MONEY_FLOW_VERSION_LABEL
+# 0.121.0: ``receipt_link_check_failing`` on the owner's bank connections (#620), negotiated via
+#          X-Hestia-Contract-Version. No migration.
+RECEIPT_LINK_CHECK_VERSION_LABEL = "0.121.0"
+RECEIPT_LINK_CHECK_VERSION = tuple(int(part) for part in RECEIPT_LINK_CHECK_VERSION_LABEL.split("."))
+CONTRACT_VERSION = RECEIPT_LINK_CHECK_VERSION_LABEL
 _PHONE_RENEWAL_NOTE = f" From {PHONE_RENEWAL_VERSION_LABEL}, prior_token may have ended or been revoked."
 _PHONE_RENEWAL_FEATURE_NOTE = f" Request device_token_renewal from {PHONE_RENEWAL_VERSION_LABEL} in the same way."
 _MONTH_FORECAST_NOTE = (
@@ -2414,6 +2418,11 @@ class BudgetConnections(BaseModel):
     model_config = _READ
     connections: list[BudgetConnection]
     capabilities: BudgetCapabilities
+    receipt_link_check_failing: Annotated[bool, Field(
+        default=False, json_schema_extra=_OMIT, description=(
+            "True while the check of the links between receipts and payments keeps failing after a bank import. Some "
+            "links may then be out of date, but the bank data itself is fine. Omitted for a delegate, and before "
+            f"{RECEIPT_LINK_CHECK_VERSION_LABEL} in X-Hestia-Contract-Version."))] = False
 
 
 class BudgetAccounts(BaseModel):

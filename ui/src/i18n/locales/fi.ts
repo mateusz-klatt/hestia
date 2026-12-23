@@ -468,6 +468,7 @@ const messages: Partial<Messages> = {
   "budget.main.background": "Automaattinen päivitys",
   "budget.main.backgroundOff": "automaattinen päivitys on poistettu käytöstä palvelimella",
   "budget.main.attention": "Huomio: automaattinen päivitys pysähtyi — päivitä manuaalisesti; yhteys on ehkä muodostettava uudelleen.",
+  "budget.main.receiptLinksUnchecked": "Hestia ei voinut tarkistaa kuittien ja maksujen välisiä liitoksia. Osa niistä voi olla vanhentuneita.",
   "budget.main.renewal": "Pankkisuostumus vanhenee pian",
   "budget.main.validUntil": "Suostumus voimassa asti: {date}",
   "budget.main.lastSuccess": "Viimeisin täydellinen päivitys: {when}",
