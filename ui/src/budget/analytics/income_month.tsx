@@ -49,12 +49,15 @@ function Question({ income, account, category, currency, locale, busy, onAnswer 
       </dl>
       <p className="budget-muted">{t("budget.monthBudget.incomeMonthWhy")}</p>
       {onAnswer === undefined ? null : (
-        <div className="budget-actions">
-          {answers.map((answer) => (
-            <button key={answer.month} type="button" disabled={busy} aria-label={`${answer.label}, ${date}, ${amount}`}
-              onClick={() => { onAnswer(income, answer.month); }}>{answer.label}</button>
-          ))}
-        </div>
+        <>
+          <p className="budget-muted">{t("budget.monthBudget.incomeMonthHow")}</p>
+          <div className="budget-actions">
+            {answers.map((answer) => (
+              <button key={answer.month} type="button" disabled={busy} aria-label={`${answer.label}, ${date}, ${amount}`}
+                onClick={() => { onAnswer(income, answer.month); }}>{answer.label}</button>
+            ))}
+          </div>
+        </>
       )}
     </article>
   );
