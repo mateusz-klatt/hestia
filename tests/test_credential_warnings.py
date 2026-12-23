@@ -230,6 +230,71 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         await self._pass()
         self.assertEqual(self.sent, [("manager-phone", MANAGERS)])
 
+    async def _fails_for_25_hours(self, token):
+        """The phone is tried like any other for a day, and then only once a day."""
+        self.replies[token] = 403
+        for hours in (0, 12, 23, 25):
+            await self._left(20 * DAY - hours * 3600)
+        self.assertEqual(self.sent, [])
+        self.replies.clear()
+
+    async def test_whoever_is_told_instead_does_not_inherit_how_long_a_phone_has_failed(self):
+        def the_member_leaves():
+            alarm_push.unregister_install("member", PHONE)
+
+        def a_member_joins():
+            self._register("member", "first")
+
+        self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
+        for failing, change, told in (("first", the_member_leaves, ("manager-phone", MANAGERS)),
+                                      ("manager-phone", a_member_joins, ("first", OWN))):
+            for restart in (False, True):
+                with self.subTest(failing=failing, restart=restart):
+                    self.clock.value = self.start
+                    self.sent.clear()
+                    with self.sessions.begin() as session:
+                        session.execute(delete(db.AppMeta).where(db.AppMeta.key == credential_warnings._KEY))
+                        session.execute(delete(db.PushToken))
+                    self._restart()
+                    self._pair()
+                    self._register("manager", "manager-phone", THIRD)
+                    if failing == "first":
+                        self._register("member", "first")
+                    await self._fails_for_25_hours(failing)
+                    change()
+                    if restart:
+                        self._restart()
+                    self.replies[told[0]] = 403  # the first try fails, and the next reminder tries again
+                    await self._pass()
+                    self.replies.clear()
+                    self.clock.advance(300)
+                    await self._pass()
+                    self.assertEqual(self.sent, [told])
+                    self.assertEqual(self._stored()[PHONE]["told"], [21])
+
+    async def test_the_managers_get_the_warning_at_once_when_the_failing_phone_is_gone(self):
+        self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
+        self._pair()
+        self._register("member", "first")
+        self._register("manager", "manager-phone", THIRD)
+        await self._fails_for_25_hours("first")
+        alarm_push.unregister_install("member", PHONE)
+        await self._pass()
+        self.assertEqual(self.sent, [("manager-phone", MANAGERS)])
+
+    async def test_a_phone_that_has_the_warning_is_spared_when_the_recipients_change_twice(self):
+        self._pair()
+        self._register("manager", "manager-phone", THIRD)
+        self._register("manager", "second", SECOND)
+        self.replies.update(first=403, second=403)
+        await self._left(20 * DAY)
+        self._register("member", "first")
+        await self._pass()
+        alarm_push.unregister_install("member", PHONE)
+        self.replies.clear()
+        await self._pass()
+        self.assertEqual(self.sent, [("manager-phone", MANAGERS), ("second", MANAGERS)])
+
     async def test_a_retry_spares_the_phone_that_has_the_warning(self):
         self._pair()
         self._register("member", "first")

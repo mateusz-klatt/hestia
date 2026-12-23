@@ -7,7 +7,7 @@ what has been told is stored.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from sqlalchemy import select, text
 
@@ -44,13 +44,16 @@ class CredentialWarning:
     device_id: str
     username: str
     days: int
+    to_managers: bool = False  # the worker sets it if the member gets no alerts
 
     @property
     def notice(self) -> str:
-        return f"{self.device_id}:{self.days}"
+        """The managers have an id of their own, so that they don't wait because the member's phone has failed for long.
+        Up to the dot it is the same: a phone that has the warning is spared, see :func:`alarm.notice_base`."""
+        return f"{self.device_id}:{self.days}" + (".managers" if self.to_managers else "")
 
     def idle_notice(self, _target: str) -> "str | None":
-        return self.notice if self in due(self.engine) else None
+        return self.notice if replace(self, to_managers=False) in due(self.engine) else None
 
     def idle_notice_sent(self, _notice: str, _target: str) -> None:
         self._update(lambda entry: entry.update(told=[*entry["told"], self.days], progress=None))

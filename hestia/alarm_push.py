@@ -13,7 +13,7 @@ from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import AsyncExitStack
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from hashlib import sha256
 from itertools import batched
@@ -659,12 +659,14 @@ class PushAlarmNotifier:
             await self._guard(alarm.PUSH_CREDENTIAL_ENDING, self._send_warning(warning, providers), warning.device_id)
 
     async def _send_warning(self, warning, providers) -> None:
-        """Tell the member whose phone it is, or else the managers. With nobody to tell, it stays due."""
+        """Tell the member whose phone it is, or else the managers. With nobody to tell, it stays due. When that
+        changes, the tries start anew."""
         own = (PushToken.username == warning.username,)
         if await self._run(_destinations, tuple(providers), *own):
             alert, recipients = push_providers.CREDENTIAL_ENDING, own
         elif await self._run(_destinations, tuple(providers), managers_only=True):
             alert, recipients = push_providers.MEMBER_CREDENTIAL_ENDING, ()
+            warning = replace(warning, to_managers=True)
         else:
             return
         await self._try_notice(warning, alert, providers, warning.notice, key=warning.device_id, recipients=recipients)
