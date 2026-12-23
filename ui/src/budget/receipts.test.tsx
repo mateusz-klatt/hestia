@@ -9,7 +9,7 @@ import type { BudgetResult } from "./api";
 import { account, connection } from "./fixtures";
 import { ReceiptsView } from "./receipts";
 import type { ReceiptsApi } from "./receipts_api";
-import { REDACTED_VALUE, createPendingReceiptStore } from "./receipts_model";
+import { REDACTED_VALUE, RECEIPT_DRAFT_TTL_SECONDS, createPendingReceiptStore } from "./receipts_model";
 import type {
   ReceiptBulkPreviewResult,
   ReceiptBulkPreviewRow,
@@ -995,6 +995,32 @@ describe("manual bank transaction picker", () => {
     await renderReceipts(fakeClients([detail], detail), { locale });
     await click(openDetailButton(0, detailsLabel));
     expect(dialog().textContent).toContain(reason);
+  });
+
+  it.each([
+    ["a draft is deleted after two weeks", { status: "draft" }, "Nov 28, 2026"],
+    ["or with its text, if that ends sooner", { status: "draft", raw_text_expires_at: Date.UTC(2026, 10, 20, 12) / 1000 },
+      "Nov 20, 2026"],
+    ["the text can't make it stay longer", { status: "draft", raw_text_expires_at: Date.UTC(2027, 0, 20, 12) / 1000 },
+      "Nov 28, 2026"],
+    ["only drafts are deleted", { status: "needs_review", raw_text_expires_at: Date.UTC(2026, 10, 20, 12) / 1000 }, null],
+  ] as const)("says when an unfinished receipt is deleted: %s", async (_, changes, day) => {
+    const detail = receiptDetail({ created_at: Date.UTC(2026, 10, 14, 12) / 1000, ...changes });
+    await renderReceipts(fakeClients([detail], detail));
+    await click(openDetailButton(0));
+    const text = dialog().textContent;
+    if (day === null) expect(text).not.toContain("deleted automatically");
+    else expect(text).toContain(`An unconfirmed draft is deleted automatically after ${day}`);
+  });
+
+  it("knows how long the server keeps a draft", async () => {
+    const fsModule = "node:fs";
+    const { readFileSync } = (await import(/* @vite-ignore */ fsModule)) as {
+      readFileSync: (path: string, encoding: "utf8") => string;
+    };
+    const parser = readFileSync("../hestia/budget/receipt_parser.py", "utf8");
+    const product = /^RECEIPT_DRAFT_TTL_SECONDS = ([\d* ]+)$/m.exec(parser)?.[1] ?? "";
+    expect(product.split("*").reduce((seconds, factor) => seconds * Number(factor), 1)).toBe(RECEIPT_DRAFT_TTL_SECONDS);
   });
 
   it("uses the date and total typed on a partial forward and confirms through the same form", async () => {

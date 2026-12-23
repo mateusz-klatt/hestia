@@ -6,7 +6,7 @@ import { t } from "../i18n";
 import type { MessageKey } from "../i18n/locales/en";
 import type { BudgetResult } from "./api";
 import { labelOf } from "./analytics/model";
-import { currencySymbol, formatAmount, formatEstimate } from "./model";
+import { currencySymbol, formatAmount, formatEstimate, when } from "./model";
 import type { BudgetAccount, BudgetConnection } from "./model";
 import { receiptsApi as defaultReceiptsApi } from "./receipts_api";
 import type { ReceiptsApi } from "./receipts_api";
@@ -71,6 +71,7 @@ import {
   normalizeDecimalInput,
   preselectedCandidate,
   receiptAccountLabel,
+  receiptDraftDeletedAt,
   receiptHasRedactedLines,
   receiptMerchantGroupKey,
   receiptNeedsConfirmation,
@@ -3728,6 +3729,7 @@ function ReceiptDetailDrawer({
           const groupProposal = canGroupReceipt && linkOptions.paymentAllowsLink && strongSingleCandidate === null
             ? (groupCandidates[0] ?? null)
             : null;
+          const draftDeleted = when(receiptDraftDeletedAt(detail), locale);
 
           return (
             <div className="budget-receipt-drawer-body">
@@ -3764,6 +3766,9 @@ function ReceiptDetailDrawer({
               ) : null}
               {detail.review_reason == null ? null : (
                 <p className="budget-notice">{labelOf(RECEIPT_REVIEW_REASON_KEYS, detail.review_reason)}</p>
+              )}
+              {draftDeleted === null ? null : (
+                <p className="budget-muted">{t("budget.payslips.draftExpires", { when: draftDeleted })}</p>
               )}
 
               {evidenceTarget == null || api.attachReceiptEvidence === undefined || candidates.length > 0 ? null : (
