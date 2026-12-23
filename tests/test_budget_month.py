@@ -1012,7 +1012,7 @@ class MonthlyBudgetIncomeWindowTests(unittest.TestCase):
                     self.assertEqual(result["summary"]["start_budget"], "300")
                     self.assertEqual(result["pace"]["budget"], "300")
 
-    def test_unmatched_expected_income_clamps_to_current_window(self):
+    def test_unmatched_expected_income_keeps_its_day_inside_the_window(self):
         cfg = month_budget.MonthBudgetSettings(("cat-salary",), income_window_start_day=20)
         evaluated_at = _utc_ts("2026-11-18T12:00:00Z")
         prior = _tx(
@@ -1025,7 +1025,7 @@ class MonthlyBudgetIncomeWindowTests(unittest.TestCase):
         })
         self.assertEqual(result["expected_income"], {
             "status": "estimated", "total": "5000",
-            "items": [{"category_id": "cat-salary", "amount": "5000", "expected_date": "2026-11-19",
+            "items": [{"category_id": "cat-salary", "amount": "5000", "expected_date": "2026-10-26",
                        "source": "previous_month"}],
         })
 
@@ -1070,11 +1070,13 @@ class MonthlyBudgetIncomeWindowTests(unittest.TestCase):
     def test_year_boundary_and_february_day_28_windows(self):
         cases = (
             ("january", "2027-01", 20, "2026-12-20", "2027-01-19", "2026-12-19", "2027-01-20",
-             "2027-01-20T12:00:00Z", "2026-11-26", "2027-01-19"),
+             "2027-01-20T12:00:00Z", "2026-11-26", "2026-12-26"),
             ("non_leap_february", "2027-02", 28, "2027-01-28", "2027-02-27", "2027-01-27", "2027-02-28",
-             "2027-02-28T12:00:00Z", "2026-12-28", "2027-02-27"),
+             "2027-02-28T12:00:00Z", "2026-12-28", "2027-01-28"),
             ("leap_february", "2028-02", 28, "2028-01-28", "2028-02-27", "2028-01-27", "2028-02-28",
-             "2028-02-29T12:00:00Z", "2027-12-28", "2028-02-27"),
+             "2028-02-29T12:00:00Z", "2027-12-28", "2028-01-28"),
+            ("day_31_in_a_short_month", "2027-03", 28, "2027-02-28", "2027-03-27", "2027-02-27", "2027-03-28",
+             "2027-03-28T12:00:00Z", "2027-01-31", "2027-02-28"),
         )
         for (label, period, start_day, start, end, before, after, instant,
              prior_booking, expected_date) in cases:

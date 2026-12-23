@@ -79,8 +79,30 @@ class OpenApiArtifactTests(unittest.TestCase):
         header, = paths["/api/mcp-oauth/clients"]["post"]["parameters"]
         self.assertTrue(header["description"].endswith(api_contract._MCP_AUTOMATIONS_NOTE))
         header["description"] = header["description"].removesuffix(api_contract._MCP_AUTOMATIONS_NOTE)
-        # 0.113.0 (#560): the result of an ended month, the savings transfers and the mark that a month is settled.
+        # 0.116.0 (#562): the month that an income counts towards.
         month = schemas["BudgetAnalyticsMonthlyBudget"]
+        for name, field in (("MonthlyBudget", "income_suggestions"), ("Transaction", "counts_towards"),
+                            ("Annotation", "budget_period"), ("AnnotationSaved", "budget_period"),
+                            ("AnnotationRequest", "budget_period")):
+            schema = schemas["BudgetAnalytics" + name]
+            self.assertNotIn(field, schema["required"])
+            added = schema["properties"].pop(field)
+            self.assertIn(api_contract.INCOME_MONTH_VERSION_LABEL, added["description"])
+            self.assertNotIn("default", added)
+        del schemas["BudgetAnalyticsIncomeSuggestion"], schemas["BudgetAnalyticsCountsTowards"]
+        for path in ("monthly-budget", "monthly-budget/charts"):
+            operation = paths[f"/api/budget/analytics/{path}"]["get"]
+            self.assertTrue(operation["description"].endswith(api_contract._INCOME_MONTH_NOTE))
+            operation["description"] = operation["description"].removesuffix(api_contract._INCOME_MONTH_NOTE)
+        for path, method, start in (("transactions", "get", " From "), ("transactions-by-keys", "post", " From "),
+                                    ("annotation", "post", " budget_period, ")):
+            # Both transaction reads share one header object.
+            parameters = paths[f"/api/budget/analytics/{path}"][method]["parameters"]
+            header = parameters[-1] = dict(parameters[-1])
+            self.assertEqual((header["name"], header["required"]), ("X-Hestia-Contract-Version", False))
+            header["description"], _, note = header["description"].rpartition(start)
+            self.assertIn(api_contract.INCOME_MONTH_VERSION_LABEL, note)
+        # 0.113.0 (#560): the result of an ended month, the savings transfers and the mark that a month is settled.
         for name in ("month_result", "savings_transfers"):
             self.assertNotIn(name, month["required"])
             added = month["properties"].pop(name)

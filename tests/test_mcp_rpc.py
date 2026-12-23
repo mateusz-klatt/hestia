@@ -719,7 +719,8 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
                     response = await self.client.get("/api/budget/analytics/monthly-budget", params=arguments, headers={
                         **self.headers(), "X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION})
                     page = await response.json()
-                    del page["pace"], page["pass_through"]["mortgage_debit_keys"]  # The assistant doesn't get these.
+                    # The assistant doesn't get these.
+                    del page["pace"], page["income_suggestions"], page["pass_through"]["mortgage_debit_keys"]
                     found = (await self.call("budget_month", arguments))["structuredContent"]
                     self.assertEqual(found, page)
                     self.assertEqual((found["month_result"]["period"], found["month_result"]["move"]["direction"]),

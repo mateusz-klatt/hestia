@@ -87,7 +87,7 @@ def _parse_coverage(coverage):
 
 def _covers_balance(coverage, *, raw_fetched_at, raw_tx_fetched_at, fetched_at, transactions_fetched_at,
                     reference_date, latest_later_income_date, unresolved_blocking, later_window_start, evaluated_at):
-    if later_window_start is None:
+    if later_window_start is None and latest_later_income_date is None:
         return True
     if (unresolved_blocking or coverage is None or fetched_at is None or transactions_fetched_at is None
             or coverage["balances_at"] != raw_fetched_at or coverage["transactions_at"] != raw_tx_fetched_at
@@ -98,6 +98,8 @@ def _covers_balance(coverage, *, raw_fetched_at, raw_tx_fetched_at, fetched_at, 
     cutoff_date = balance_date if reference_date is None else reference_date
     if latest_later_income_date is not None and latest_later_income_date > cutoff_date:
         return False
+    if later_window_start is None:
+        return True  # Only income that the owner moved is for later. The ledger can't lack any of it.
     if reference_date is not None and reference_date > balance_date:
         balance_date = reference_date
     return coverage["date_from"] <= later_window_start and coverage["date_to"] >= balance_date
@@ -228,7 +230,7 @@ def _incomes(transactions, *, settings, names, period, evaluation_date):
         if payload["credit_debit_indicator"] != "CRDT" or effective["kind"] != "income" or posted > evaluation_date:
             continue
         if category in income:
-            budget_period = month._income_period_for_posting_date(posted, settings.income_window_start_day)
+            budget_period = month.income_period(row, posted, settings.income_window_start_day)
             if budget_period > period:
                 by_currency = latest_later[row["account_id"]]
                 prev = by_currency.get(currency)
