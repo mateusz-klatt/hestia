@@ -1467,6 +1467,7 @@ async def _device_exchange(request):
                 delegated=version >= api_contract.DELEGATED_BUDGET_VERSION,
                 edit=version >= api_contract.DELEGATED_EDIT_VERSION,
                 presence_opt_in=body.get("presence_opt_in", False),
+                renew=version >= api_contract.PHONE_RENEWAL_VERSION,
             ),
         )
     except device_token.DeviceTokenError as exc:

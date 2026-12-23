@@ -3886,7 +3886,10 @@ export interface components {
              * @description From 0.90.0, request presence.report and enroll the device when true. Omit or send false to exchange without presence. A person may have several reporting devices; they are away as soon as one of them reports away.
              */
             presence_opt_in?: boolean;
-            /** Prior Token */
+            /**
+             * Prior Token
+             * @description The last device token of this phone. A live one is rotated, and its permissions never grow. From 0.115.0 it may also have ended or been revoked, and the answer is a new token. That one has presence.report only if presence_opt_in is true and the old one still had it when it ended. After a revocation, also by a password change, the phone stays out of the alarm until the person turns it on, which is an exchange without prior_token. If no permission is left, the answer is 403 budget_forbidden. An unknown token, or one of another person or budget, gives 409 device_token_prior_invalid. So does an ended or revoked one before 0.115.0.
+             */
             prior_token?: string | null;
         };
         /** AuthDeviceTokenResult */
@@ -12805,7 +12808,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description From 0.87.0, a delegate's token may also carry the delegated budget.view and budget.receipts.match. An omitted, invalid, or older version issues the pre-0.87.0 permissions, and rotation never widens. Only from 0.95.0 may a token, the owner's own included, carry budget.edit. */
+                /** @description From 0.87.0, a delegate's token may also carry the delegated budget.view and budget.receipts.match. An omitted, invalid, or older version issues the pre-0.87.0 permissions, and rotation never widens. Only from 0.95.0 may a token, the owner's own included, carry budget.edit. From 0.115.0, prior_token may have ended or been revoked. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

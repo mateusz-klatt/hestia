@@ -315,6 +315,33 @@ class DeviceExchangeStoreTests(unittest.TestCase):
         self.store.revoke("owner", phone["token_id"])   # a repeated revoke doesn't reach the new sign-in
         self.assertIn("budget.view", self.exchange(**new)["issued_permissions"])
 
+    def test_an_ended_or_revoked_token_gives_no_more_than_the_sign_in(self):
+        session = self.sign_in(self.moment)
+        phone = self.exchange(name="Phone", presence_opt_in=True, **session)
+        renewal = {"prior": phone["token"], "presence_opt_in": True, "renew": True}
+        self.moment += 60
+        self.store.revoke("owner", phone["token_id"])
+        with self.sessions.begin() as db_session:
+            db_session.get(db.BudgetReceiptDeviceToken, phone["token_id"]).revoked_at = self.moment
+        self.moment += 60
+        with self.assertRaises(device_token.DeviceTokenError) as caught:
+            self.exchange(**renewal, **session)   # a sign-in from before the revoke
+        self.assertEqual((caught.exception.status, caught.exception.code), (401, "native_session_required"))
+        session = self.sign_in(self.moment)
+        renewed = self.exchange(**renewal, **session)
+        self.assertEqual(renewed["issued_permissions"], self.exchange(**session)["issued_permissions"])
+        self.assertNotIn("presence.report", renewed["issued_permissions"])
+        # An ended phone needs a slot like a new one, for the budget and for presence.
+        ended = self.exchange(name="Phone", presence_opt_in=True, **session)
+        with self.sessions.begin() as db_session:
+            db_session.get(db.BudgetReceiptDeviceToken, ended["token_id"]).expires_at = self.moment
+        renewal["prior"] = ended["token"]
+        for number in range(3):
+            self.exchange(name=f"Tablet {number}", **session)
+        with self.assertRaises(device_token.DeviceTokenError) as caught:
+            self.exchange(**renewal, **session)
+        self.assertEqual((caught.exception.status, caught.exception.code), (409, "device_token_limit_reached"))
+
     def test_only_the_owners_revoke_of_this_member_and_ledger_bars(self):
         session = self.sign_in(self.moment)
         self.moment += 60

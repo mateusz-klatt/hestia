@@ -136,6 +136,7 @@ DEVICE_TOKEN_PREFIX = "hdt1."
 _DEVICE_TOKEN_DOMAIN = b"hestia/auth/device-token/v1"
 _OWNER_KEY_DOMAIN = b"hestia/auth/owner-key/v1"
 _BLANK = "0" * 64
+_PRIOR_INVALID = "device_token_prior_invalid"
 _UUID = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
 _PRIVATE = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}
 _BEARER = "Bearer "
@@ -816,7 +817,7 @@ class DeviceTokenStore:
         return {"token": issued["token"], "token_id": row.id, "scope": "receipts", "expires_at": expires_at}
 
     def exchange(self, actor, name, prior_token=None, *, generation, jti=None, session_expires_at=None,
-                 delegated=False, edit=False, presence_opt_in=False):
+                 delegated=False, edit=False, presence_opt_in=False, renew=False):
         """Issue or rotate a device token for a native session.
 
         ``delegated`` is set only when the exchange request negotiated 0.87.0 (#413). Without it a
@@ -831,6 +832,10 @@ class DeviceTokenStore:
 
         After an owner's :meth:`revoke`, a member's session from before it can rotate a live token but
         gets no new one: the signed-in phone would otherwise undo the revoke by itself.
+
+        ``renew`` is set only when the request negotiated 0.115.0 (#606). A ``prior_token`` that has ended or was
+        revoked is then not refused. It says which phone is asking, and the phone gets a new token. If its presence was
+        withdrawn or the token revoked, the new one doesn't report presence. It never gives more than the session alone.
         """
         edit = edit and jti is not None
         self_only = frozenset() if delegated else authz.DELEGABLE_FROM_0_87
@@ -866,41 +871,25 @@ class DeviceTokenStore:
                 raise DeviceTokenError(403, "budget_forbidden")
             previous = None
             barred = self._signed_in_before_revoke(session, owner, actor, session_expires_at)
-            if prior_token is None and barred:
-                raise DeviceTokenError(401, "native_session_required")
             if prior_token is not None:
-                modern = _modern_bearer(prior_token) is not None
-                legacy = _bearer_token(prior_token)
-                if not modern and legacy is None:
-                    raise DeviceTokenError(409, "device_token_prior_invalid")
-                try:
-                    digest = (
-                        _session_mac(self.session_secret, _DEVICE_TOKEN_DOMAIN, prior_token)
-                        if modern else _mac(_rule_key(), _TOKEN_DOMAIN, legacy)
-                    )
-                except BudgetConfigError:
-                    raise DeviceTokenError(409, "device_token_prior_invalid") from None
-                previous = session.scalar(select(DeviceToken).where(DeviceToken.token_hmac == digest))
-                if not _accepted(None if previous is None else previous.token_hmac, digest):
-                    raise DeviceTokenError(409, "device_token_prior_invalid")
-                if (
-                    previous.revoked_at is not None
-                    or moment >= min(previous.expires_at, previous.hard_expires_at)
-                    or previous.owner != owner
-                    or (previous.actor or previous.owner) != actor
-                ):
-                    raise DeviceTokenError(409, "device_token_prior_invalid")
-                if previous.issued_permissions is not None:
-                    issued &= _issued_mask(previous)
-                elif barred:
-                    # Migrating such a token can widen it, so it counts as a new one.
-                    raise DeviceTokenError(401, "native_session_required")
-                else:
-                    # A token from before stored scopes never allowed budget.edit, so migrating it adds none (#432).
-                    # Nor presence: only a new device opts in (#476).
-                    issued -= authz.DELEGABLE_FROM_0_95 | {alarm.PERMISSION_REPORT}
-                if not issued:
-                    raise DeviceTokenError(403, "budget_forbidden")
+                previous = self._prior_device(session, prior_token, owner, actor)
+                if not alarm.device_token_live(previous, moment):
+                    if not renew:
+                        raise DeviceTokenError(409, _PRIOR_INVALID)
+                    if previous.revoked_at is not None or alarm.PERMISSION_REPORT not in _issued_mask(previous):
+                        issued -= {alarm.PERMISSION_REPORT}
+                    previous = None
+            # Migrating a token from before stored scopes can widen it, so it counts as a new one.
+            if barred and (previous is None or previous.issued_permissions is None):
+                raise DeviceTokenError(401, "native_session_required")
+            if previous is not None and previous.issued_permissions is not None:
+                issued &= _issued_mask(previous)
+            elif previous is not None:
+                # A token from before stored scopes never allowed budget.edit, so migrating it adds none (#432).
+                # Nor presence: only a new device opts in (#476).
+                issued -= authz.DELEGABLE_FROM_0_95 | {alarm.PERMISSION_REPORT}
+            if not issued:
+                raise DeviceTokenError(403, "budget_forbidden")
 
             devices = session.scalars(select(DeviceToken).where(
                 func.coalesce(DeviceToken.actor, DeviceToken.owner) == actor, DeviceToken.revoked_at.is_(None),
@@ -950,6 +939,27 @@ class DeviceTokenStore:
                 "actor": actor, "owner": owner, "owner_key": owner_key(self.session_secret, owner),
                 "issued_permissions": sorted(issued), "expires_at": expires_at,
             }
+
+    def _prior_device(self, session, prior_token, owner, actor):
+        """The device of ``actor`` on this ledger that the token belongs to, whatever its state."""
+        modern = _modern_bearer(prior_token) is not None
+        legacy = _bearer_token(prior_token)
+        if not modern and legacy is None:
+            raise DeviceTokenError(409, _PRIOR_INVALID)
+        try:
+            digest = (
+                _session_mac(self.session_secret, _DEVICE_TOKEN_DOMAIN, prior_token)
+                if modern else _mac(_rule_key(), _TOKEN_DOMAIN, legacy)
+            )
+        except BudgetConfigError:
+            raise DeviceTokenError(409, _PRIOR_INVALID) from None
+        row = session.scalar(select(DeviceToken).where(DeviceToken.token_hmac == digest))
+        if (
+            not _accepted(None if row is None else row.token_hmac, digest)
+            or row.owner != owner or (row.actor or row.owner) != actor
+        ):
+            raise DeviceTokenError(409, _PRIOR_INVALID)
+        return row
 
     def identify(self, token, *, slide, require_profile=True, required=frozenset(), receipts=False,
                  opportunistic_write=False):

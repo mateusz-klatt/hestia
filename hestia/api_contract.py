@@ -316,12 +316,17 @@ MONTH_RESULT_VERSION = tuple(int(part) for part in MONTH_RESULT_VERSION_LABEL.sp
 #          X-Hestia-Contract-Version. No migration.
 RECEIPT_CANDIDATE_TEXT_VERSION_LABEL = "0.114.0"
 RECEIPT_CANDIDATE_TEXT_VERSION = tuple(int(part) for part in RECEIPT_CANDIDATE_TEXT_VERSION_LABEL.split("."))
+# 0.115.0: POST /api/auth/device-token also accepts an ended or revoked prior_token. It says which phone is asking, so a
+#          phone that was taken out of the alarm can't come back by itself (#606). Negotiated. No migration.
+PHONE_RENEWAL_VERSION_LABEL = "0.115.0"
+PHONE_RENEWAL_VERSION = tuple(int(part) for part in PHONE_RENEWAL_VERSION_LABEL.split("."))
 # 0.116.0: the month that an income counts towards (#562): ``budget_period`` on the annotation, ``counts_towards`` on
 #          the transactions and ``income_suggestions`` on the monthly budget, negotiated via X-Hestia-Contract-Version
 #          (migration 0062).
 INCOME_MONTH_VERSION_LABEL = "0.116.0"
 INCOME_MONTH_VERSION = tuple(int(part) for part in INCOME_MONTH_VERSION_LABEL.split("."))
 CONTRACT_VERSION = INCOME_MONTH_VERSION_LABEL
+_PHONE_RENEWAL_NOTE = f" From {PHONE_RENEWAL_VERSION_LABEL}, prior_token may have ended or been revoked."
 _MONTH_FORECAST_NOTE = (
     f" From {MONTH_FORECAST_VERSION_LABEL}, X-Hestia-Contract-Version adds forecast to the current month: what will be "
     "left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.")
@@ -1641,7 +1646,14 @@ class QrRedeemSuccess(BaseModel):
 class AuthDeviceTokenRequest(BaseModel):
     model_config = _STRICT
     device_name: Annotated[str, Field(min_length=1, max_length=64)]
-    prior_token: Annotated[str | None, Field(default=None, json_schema_extra=_OMIT)] = None
+    prior_token: Annotated[str | None, Field(default=None, json_schema_extra=_OMIT, description=(
+        "The last device token of this phone. A live one is rotated, and its permissions never grow. From "
+        f"{PHONE_RENEWAL_VERSION_LABEL} it may also have ended or been revoked, and the answer is a new token. That one "
+        "has presence.report only if presence_opt_in is true and the old one still had it when it ended. After a "
+        "revocation, also by a password change, the phone stays out of the alarm until the person turns it on, which "
+        "is an exchange without prior_token. If no permission is left, the answer is 403 budget_forbidden. An unknown "
+        "token, or one of another person or budget, gives 409 device_token_prior_invalid. So does an ended or revoked "
+        f"one before {PHONE_RENEWAL_VERSION_LABEL}."))] = None
     presence_opt_in: Annotated[bool, Field(
         description="From 0.90.0, request presence.report and enroll the device when true. "
                     "Omit or send false to exchange without presence. A person may have several reporting "
@@ -6771,7 +6783,7 @@ def build_openapi() -> dict:
                         "description": "From 0.87.0, a delegate's token may also carry the delegated budget.view and "
                                        "budget.receipts.match. An omitted, invalid, or older version issues the "
                                        "pre-0.87.0 permissions, and rotation never widens."
-                                       + _DELEGATED_EDIT_NOTES["exchange"],
+                                       + _DELEGATED_EDIT_NOTES["exchange"] + _PHONE_RENEWAL_NOTE,
                         "schema": contract_version_schema,
                     }],
                     "requestBody": {"required": True,
