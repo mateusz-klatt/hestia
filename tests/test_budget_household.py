@@ -572,6 +572,8 @@ class HouseholdAPITests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(response.status, 200, await response.text())
                     spouse = await response.json()
                     api_contract.BudgetHouseholdMonthlyBudget.model_validate(spouse)
+                    self.assertEqual(owner["month_result"]["move"]["free_now"], None if params else "0")
+                    owner["month_result"]["move"]["free_now"] = None  # Balances are not for the household view.
                     self.assertEqual({name: spouse["budget"][name] for name in new}, {name: owner[name] for name in new})
                     self.assertEqual(owner["month_result"]["period"], PERIOD)
                     self.assertEqual(owner["month_result"]["move"]["direction"], "from_savings")

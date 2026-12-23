@@ -1464,9 +1464,10 @@ def _evaluate_monthly_budget_core(
     if month_result is not None:
         ended = buckets[month_result.period]
         _, _, _, _, ended_budget, ended_spent = _bucket_category_totals(ended, pass_through_cfg)
+        savings = (budget_wire.get("forecast") or {}).get("savings") or {}
         budget_wire["month_result"] = month_result.evaluate(
             start_budget=ended_budget, spent=ended_spent, to_review=ended.is_provisional(scan_limited),
-            read_times=read_times)
+            read_times=read_times, spare=savings.get("spare"))
     if household_daily:
         points = _build_daily_series(start, cutoff, ordinary_by_date, adj_exp_dates, adj_ref_dates)
         if points[-1]["cumulative_spent"] != spent:

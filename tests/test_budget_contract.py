@@ -706,7 +706,7 @@ class BudgetOpenApiTests(unittest.TestCase):
         # The result of an ended month and the savings transfers (#560).
         for name, keys in {
             "MonthResult": {"period", "amount", "move", "status", "waiting_for", "final_on", "settled"},
-            "MonthResultMove": {"direction", "amount"},
+            "MonthResultMove": {"direction", "amount", "free_now"},
             "MonthSettled": {"on", "amount"},
             "SavingsTransfers": {"status", "to_savings", "from_savings", "net", "unknown"},
             "SavingsUnknown": {"outgoing", "incoming"},

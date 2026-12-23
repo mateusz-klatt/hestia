@@ -4089,6 +4089,10 @@ class BudgetAnalyticsMonthResultMove(BaseModel):
     model_config = _READ
     direction: Literal["to_savings", "from_savings"]
     amount: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(description="Always above 0.")]
+    free_now: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="How much of amount is free on the current accounts now: at most forecast.savings.spare, never below "
+                    "0. Show it with amount. To savings, only this much can go now. From savings, the accounts can cover "
+                    "this much themselves. Null if the balances aren't known or the response has no forecast.")]
 
 
 class BudgetAnalyticsMonthSettled(BaseModel):
