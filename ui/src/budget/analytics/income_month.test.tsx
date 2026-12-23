@@ -102,7 +102,8 @@ describe("asking about the month of an income", () => {
     expect([...card.querySelectorAll("dt")].map((term) => [term.textContent, term.nextElementSibling?.textContent])).toEqual([
       ["Date", "Nov 18"], ["Account", "Synthetic Bank · Synthetic Main ••0001"], ["Category", "Synthetic Salary"],
       ["Amount", "4,000.00 PLN"], ["Budget month", "November 2026"], ["Suggested month", "December 2026"]]);
-    expect(card.textContent).toContain(t("budget.monthBudget.incomeMonthWhy"));
+    expect([...card.querySelectorAll("p")].map((text) => text.textContent)).toEqual([
+      t("budget.monthBudget.incomeMonthWhy"), t("budget.monthBudget.incomeMonthHow")]);
     expect([...card.querySelectorAll("button")].map((item) => item.textContent)).toEqual([CHANGE, LEAVE]);
     expect(card.parentElement?.nextElementSibling?.className).toBe("budget-summary");
     expect(message()).toBeNull();
@@ -265,10 +266,12 @@ describe("asking about the month of an income", () => {
     expect(onChanged).not.toHaveBeenCalled();
   });
 
-  it("shows the question without buttons to a person who can only read", async () => {
+  it("shows the question to a person who can only read, without buttons and without telling them to change it", async () => {
     await show(fakeApi(), { readOnly: true });
     expect(cards()).toHaveLength(1);
     expect(cards()[0]?.textContent).toContain("Suggested month");
+    expect([...(cards()[0]?.querySelectorAll("p") ?? [])].map((text) => text.textContent)).toEqual([
+      t("budget.monthBudget.incomeMonthWhy")]);
     expect(cards()[0]?.querySelector("button")).toBeNull();
   });
 

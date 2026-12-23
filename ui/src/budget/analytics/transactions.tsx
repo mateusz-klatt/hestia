@@ -1074,7 +1074,8 @@ function offeredMonths(row: AnalyticsTransaction, choice: CategoryChoice, kind: 
 }
 
 /** What a save says about the month: null returns to the month of the date, undefined changes nothing. When the bank
- *  changes an entry, a month chosen before stops counting, but a save that doesn't mention it would bring it back. */
+ *  changes an entry, a month chosen before stops counting, but a save that doesn't mention it would bring it back. With
+ *  another category or type the chosen month stays: the entry may still be an income of the budget. */
 function monthToSend(row: AnalyticsTransaction, months: AnalyticsCountsTowards | null, month: string | undefined): string | null | undefined {
   const { stale, budget_period: chosenBefore } = row.annotation;
   if (months === null) return stale && chosenBefore != null ? null : undefined;
