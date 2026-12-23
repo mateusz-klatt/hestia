@@ -1216,7 +1216,7 @@
 }
 .budget-receipt-link-choices { border: 1px solid var(--border); border-radius: .55rem; padding: .65rem .8rem; margin: 0; display: grid; gap: .45rem; }
 .budget-receipt-link-choices legend { font-size: .85rem; font-weight: 600; padding-inline: .3rem; }
-.budget-receipt-candidate { align-items: flex-start; }
+.budget-receipt-candidate { align-items: flex-start; overflow-wrap: anywhere; }
 .budget-receipt-suggested { display: grid; gap: .45rem; border-radius: .55rem; }
 .budget-receipt-suggested-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .4rem; }
 .budget-receipt-delete-dialog { display: grid; gap: .5rem; }
