@@ -19,7 +19,7 @@ from sqlalchemy.exc import IntegrityError
 from hestia import api_contract, db
 from hestia.budget import analytics_core as core
 from hestia.budget import analytics_views as views
-from hestia.budget import month_budget, month_result
+from hestia.budget import month_budget, month_result, own_transfers
 from hestia.budget.transfer_match import MAX_IDENTIFIERS, TransferMatchLimitError
 from tests.migration_head import HEAD
 from tests.test_budget_analytics_views import ProjectionCase
@@ -366,7 +366,7 @@ class SavingsTransferTests(ResultCase):
         self.assertEqual(self.transfers(left("300", "2026-12-10"), savings_known=False), unavailable("300"))
         # A payment that names a savings account proves that there is one.
         self.assert_moved(self.transfers(left("300", "2026-12-10", names="savings"), savings_known=False), to="300")
-        with mock.patch.object(month_result, "match_transfers", side_effect=TransferMatchLimitError):
+        with mock.patch.object(own_transfers, "match_transfers", side_effect=TransferMatchLimitError):
             self.assertEqual(self.transfers(left("300", "2026-12-10", names="savings")), unavailable("0"))
         unusual = left("300", "2026-12-10")
         unusual["metadata"] = {"creditor_accounts": [number(f"bank-{index}") for index in range(MAX_IDENTIFIERS + 1)]}

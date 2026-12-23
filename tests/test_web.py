@@ -2291,6 +2291,7 @@ SPOUSE_ROUTE_STATUS = {
     ("GET", "/api/budget/analytics/monthly-budget"): 403,
     ("GET", "/api/budget/analytics/monthly-budget/charts"): 403,
     ("GET", "/api/budget/analytics/money"): 403,
+    ("GET", "/api/budget/analytics/money-flow"): 403,
     ("GET", "/api/budget/analytics/mortgages"): 403,
     ("GET", "/api/budget/analytics/mortgage-reference-candidates"): 403,
     ("GET", "/api/budget/analytics/overview"): 403,

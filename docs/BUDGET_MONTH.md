@@ -199,6 +199,36 @@ The result is `final` once `waiting_for` is empty:
 - A transfer between two currencies has two amounts, so its sides are never paired. Each one is counted only in its own currency.
 - The mark belongs to one currency, like the budget itself.
 
+### Money flow of the accounts
+
+`GET /api/budget/analytics/money-flow?period=YYYY-MM` (contract `0.119.0`, #563) shows for each selected account what came in, what went out and where it went. Without `period` it is the current month, and a month in the future gives `400`. It reads the stored ledger and makes no bank request. No page and no app shows it yet. `hestia/budget/money_flow.py`
+
+**Each payment is listed once, on its own account**
+
+1. By its budget category, if the budget counts it.
+2. Otherwise as a transfer to or from another account of the owner, if that account is known. The two sides are found by the same rules as the savings transfers above.
+3. Otherwise as other income, as set aside, or as not sorted yet.
+
+So nothing counts twice: a purchase with a credit card is listed on the card, and the repayment is a transfer from the current account to the card. Money can't be traced inside an account. If a salary and a transfer arrive on the same one, nobody can say which of them paid the rent.
+
+**The days.** A payment belongs to the day on which the bank booked it, because only then the payments lead from one balance to the next. The budget uses the day of the purchase, so its spending in a month can differ a little.
+
+**The check.** `opening + money_in - money_out + unexplained = closing`. The bank's own booked balances of each day (#627) show whether that is true without `unexplained`:
+
+| `check` | Meaning |
+| --- | --- |
+| `matches` | The payments explain the difference between two balances: one from before the month, and one from its last day or later. |
+| `differs` | They don't, and `unexplained` is what is left. A payment is missing, or the bank booked it later. |
+| `not_possible` | There is no balance close to the start or to the end, or the account is a credit card, where banks report different things. |
+
+- A balance can be up to five days away from the start or the end, because an account isn't read every day. The payments in between are added or taken away. While the month is running, one of its own balances from the last five days checks it.
+- A balance contains the payments of its own day or not, depending on the time. Some banks also name an earlier day for it. The balances of the days around it decide which reading is right. If several are still possible and one of them fits the payments, `check` is `matches`.
+- Without a balance close by, `opening` and `closing` are calculated from another balance, as far back as the payments are known. `known_from` is the first day with a payment, if earlier ones of the month can be missing.
+
+**Each holder.** `holders` takes the current accounts of one holder together. A transfer between two of them isn't listed if both sides are in the month. `month` and `year` say by how much the money on the current, savings and other accounts and the debt on the cards changed, in the month and since 1 January. If `complete` is false, payments since then can be missing. A joint account is its own group and is never split.
+
+**Known limit.** Hestia has kept the balances of each day only since migration `0060` (December 2026), so there is no check for earlier months.
+
 ### Card exposure release gate
 
 P1 through P4 return `card_exposure: {status: "unavailable", amount: null, as_of_date: null}` and show **Niedostępne / Unavailable**. These phases perform no card coverage inference or exposure migration. Stored balances have a type, signed amount, currency and optional reference date. The transaction component stores `last_success`. Acquisition supplies UTC dates to the provider and the store consumes the validated request window without retaining it as coverage proof. A successful fetch just after Warsaw midnight may still end on the prior UTC calendar date. `hestia/budget/runtime.py:181–186`, `hestia/budget/normalize.py:254–271,342–370`, `hestia/budget/store.py:398–420,450–475`, `hestia/db.py:314–332`, `hestia/budget/views.py:207–230`

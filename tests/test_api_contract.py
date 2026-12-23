@@ -62,6 +62,12 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.119.0 (#563): the money flow of the accounts.
+        added = paths.pop("/api/budget/analytics/money-flow")
+        self.assertEqual(set(added), {"get"})
+        self.assertIn(api_contract.MONEY_FLOW_VERSION_LABEL, added["get"]["description"])
+        for name in ("", "Account", "Change", "Holder", "Line", "Total"):
+            del schemas["BudgetAnalyticsMoneyFlow" + name]
         # 0.117.0 (#557): a member's own MCP connector clients.
         client = schemas["McpClient"]
         self.assertNotIn("owner", client["required"])
