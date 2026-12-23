@@ -790,7 +790,7 @@ export interface paths {
         };
         /**
          * Read the owner-private monthly budget dashboard
-         * @description Pure read-only single-snapshot monthly budget dashboard evaluated in Europe/Warsaw from one UTC instant. Computes booked configured start budget, adjusted category spending and limits, rent/mortgage pass-through, unresolved transfer and repayment candidate provisional flags, previous-month expected income estimates (including cross-account salary matching), and spending pace. Legacy card_exposure stays unavailable for 0.47.0 compatibility; additive card_debt computes credit card debt as max(0, credit_limit - ITAV) in the budget currency from owner-set limits and fresh ITAV balances. Makes no bank requests and no database writes.
+         * @description Pure read-only single-snapshot monthly budget dashboard evaluated in Europe/Warsaw from one UTC instant. Computes booked configured start budget, adjusted category spending and limits, rent/mortgage pass-through, unresolved transfer and repayment candidate provisional flags, previous-month expected income estimates (including cross-account salary matching), and spending pace. Legacy card_exposure stays unavailable for 0.47.0 compatibility; additive card_debt computes credit card debt as max(0, credit_limit - ITAV) in the budget currency from owner-set limits and fresh ITAV balances. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.
          */
         get: operations["getBudgetAnalyticsMonthlyBudget"];
         put?: never;
@@ -810,7 +810,7 @@ export interface paths {
         };
         /**
          * Read the owner-private monthly budget dashboard and chart series
-         * @description Pure read-only single-snapshot monthly budget dashboard and chart series evaluated in Europe/Warsaw from one UTC instant. Returns the MonthlyBudget dashboard alongside cumulative daily spending through cutoff and 6 or 12 historical monthly category/income buckets computed with each month's configured income window. Returns series=null when unconfigured. Makes no bank requests and no database writes.
+         * @description Pure read-only single-snapshot monthly budget dashboard and chart series evaluated in Europe/Warsaw from one UTC instant. Returns the MonthlyBudget dashboard alongside cumulative daily spending through cutoff and 6 or 12 historical monthly category/income buckets computed with each month's configured income window. Returns series=null when unconfigured. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.
          */
         get: operations["getBudgetAnalyticsMonthlyBudgetCharts"];
         put?: never;
@@ -5169,6 +5169,224 @@ export interface components {
             month: string;
         };
         /**
+         * BudgetAnalyticsMonthForecast
+         * @description The month-end forecast, the same for every client. month_end.remaining is budget minus spent, unsettled.amount,
+         *     fixed.budget_amount and everyday.expected. Clients show these figures and calculate nothing.
+         */
+        BudgetAnalyticsMonthForecast: {
+            /**
+             * Budget
+             * @description summary.start_budget plus expected_income. Rent never counts, before or after it arrives.
+             */
+            budget: string;
+            /**
+             * Days
+             * @description From today to the last day of the month, for a chart.
+             */
+            days: components["schemas"]["BudgetAnalyticsMonthForecastDay"][];
+            everyday: components["schemas"]["BudgetAnalyticsMonthForecastEveryday"];
+            /**
+             * Expected Income
+             * @description Income of this month's budget that has not arrived yet.
+             */
+            expected_income: string;
+            fixed: components["schemas"]["BudgetAnalyticsMonthForecastFixed"];
+            month_end: components["schemas"]["BudgetAnalyticsMonthForecastMonthEnd"];
+            /** Runs Out On */
+            runs_out_on: string | null;
+            /** @description Null if no selected account has this currency. */
+            savings: components["schemas"]["BudgetAnalyticsMonthForecastSavings"] | null;
+            /**
+             * Spent
+             * @description The same as summary.spent.
+             */
+            spent: string;
+            /**
+             * Status
+             * @description already_reached: the booked spending alone uses up the budget. runs_out: the forecast does, on runs_out_on.
+             * @enum {string}
+             */
+            status: "no_budget" | "already_reached" | "runs_out" | "within_budget";
+            unsettled: components["schemas"]["BudgetAnalyticsMonthForecastUnsettled"];
+        };
+        /**
+         * BudgetAnalyticsMonthForecastDay
+         * @description The month's spending by the end of one day. Its fixed payments are the step between before and after.
+         */
+        BudgetAnalyticsMonthForecastDay: {
+            /** After */
+            after: string;
+            /** Before */
+            before: string;
+            /** Date */
+            date: string;
+        };
+        /**
+         * BudgetAnalyticsMonthForecastEveryday
+         * @description Spending that is neither a fixed payment nor labelled as a one-off, minus refunds.
+         */
+        BudgetAnalyticsMonthForecastEveryday: {
+            /**
+             * Daily
+             * @description spent divided by days, rounded to 2 decimals. Never below 0.
+             */
+            daily: string;
+            /**
+             * Days
+             * @description 30, or fewer if the history is shorter.
+             */
+            days: number;
+            /**
+             * Days Left
+             * @description Days of the month after today.
+             */
+            days_left: number;
+            /**
+             * End
+             * @description Last day the pace is taken from: yesterday.
+             */
+            end: string;
+            /**
+             * Expected
+             * @description Everyday spending still to come: the pace for every day of days_left, and what today still lacks to it.
+             */
+            expected: string;
+            /**
+             * Spent
+             * @description Everyday spending in those days. Below 0 if there were more refunds than purchases.
+             */
+            spent: string;
+            /**
+             * Start
+             * @description First day the pace is taken from.
+             */
+            start: string;
+        };
+        /** BudgetAnalyticsMonthForecastFixed */
+        BudgetAnalyticsMonthForecastFixed: {
+            /** Amount */
+            amount: string;
+            /** Budget Amount */
+            budget_amount: string;
+            /** Items */
+            items: components["schemas"]["BudgetAnalyticsMonthForecastPayment"][];
+        };
+        /** BudgetAnalyticsMonthForecastHolder */
+        BudgetAnalyticsMonthForecastHolder: {
+            /** @description Null: the accounts without a holder, and payments whose account isn't known. */
+            holder: components["schemas"]["BudgetAccountHolder"] | null;
+            /**
+             * Left Now
+             * @description Current accounts minus card debt and income for a later month, as in left_now of the money overview. Null if a balance or a card limit is unknown.
+             */
+            left_now: string | null;
+            /**
+             * Spare
+             * @description left_now minus still_to_pay: what can go to savings. Below 0: so much is missing.
+             */
+            spare: string | null;
+            /**
+             * Still To Pay
+             * @description Everyday spending and fixed payments that still have to leave the accounts this month. Mortgages count in full, and what is already blocked doesn't count again.
+             */
+            still_to_pay: string;
+        };
+        /** BudgetAnalyticsMonthForecastMonthEnd */
+        BudgetAnalyticsMonthForecastMonthEnd: {
+            /**
+             * Remaining
+             * @description Below 0: so much is missing.
+             */
+            remaining: string;
+            /** Spent */
+            spent: string;
+        };
+        /**
+         * BudgetAnalyticsMonthForecastPayment
+         * @description A mortgage or a recurring payment that is still expected this month.
+         */
+        BudgetAnalyticsMonthForecastPayment: {
+            /**
+             * Amount
+             * @description What leaves the account.
+             */
+            amount: string;
+            /**
+             * Approximate
+             * @description The days of this recurring payment vary.
+             */
+            approximate: boolean;
+            /**
+             * Budget Amount
+             * @description What it takes from the budget. Rent covers mortgages, so this can be less than amount, or 0.
+             */
+            budget_amount: string;
+            /** Expected Date */
+            expected_date: string;
+            /** Label */
+            label: string;
+            /**
+             * Overdue
+             * @description expected_date has passed and no such debit is known. days adds the payment today.
+             */
+            overdue: boolean;
+            /**
+             * Schedule Id
+             * @description The mortgage schedule. Null for a recurring payment.
+             */
+            schedule_id: string | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "mortgage" | "recurring";
+        };
+        /** BudgetAnalyticsMonthForecastSavings */
+        BudgetAnalyticsMonthForecastSavings: {
+            /**
+             * Holders
+             * @description The same by holder, adding up to the total. Everyday spending is divided by whose accounts it left. Empty while no account has a holder.
+             */
+            holders: components["schemas"]["BudgetAnalyticsMonthForecastHolder"][];
+            /**
+             * Left Now
+             * @description Current accounts minus card debt and income for a later month, as in left_now of the money overview. Null if a balance or a card limit is unknown.
+             */
+            left_now: string | null;
+            /**
+             * Spare
+             * @description left_now minus still_to_pay: what can go to savings. Below 0: so much is missing.
+             */
+            spare: string | null;
+            /**
+             * Status
+             * @description partial: a balance is out of date, or an amount is unknown.
+             * @enum {string}
+             */
+            status: "available" | "partial";
+            /**
+             * Still To Pay
+             * @description Everyday spending and fixed payments that still have to leave the accounts this month. Mortgages count in full, and what is already blocked doesn't count again.
+             */
+            still_to_pay: string;
+        };
+        /**
+         * BudgetAnalyticsMonthForecastUnsettled
+         * @description Purchases that current accounts have blocked and the bank has not booked yet.
+         */
+        BudgetAnalyticsMonthForecastUnsettled: {
+            /**
+             * Amount
+             * @description Fixed payments due by today are left out if they fit into what their account has blocked: they are in fixed, and nothing counts twice.
+             */
+            amount: string;
+            /**
+             * Complete
+             * @description False if an account can't tell. A bank never tells for a credit card.
+             */
+            complete: boolean;
+        };
+        /**
          * BudgetAnalyticsMonthlyBudget
          * @description Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot.
          */
@@ -5199,6 +5417,8 @@ export interface components {
              */
             evaluation_timezone: "Europe/Warsaw";
             expected_income: components["schemas"]["BudgetAnalyticsMonthlyBudgetExpectedIncome"] | null;
+            /** @description The month-end forecast of the current month. Null for a past month, without a configured budget, and until there are 14 days of history. Omitted before 0.111.0. */
+            forecast?: components["schemas"]["BudgetAnalyticsMonthForecast"] | null;
             pace: components["schemas"]["BudgetAnalyticsMonthlyBudgetPace"] | null;
             pass_through: components["schemas"]["BudgetAnalyticsMonthlyBudgetPassThrough"] | null;
             /** Period */

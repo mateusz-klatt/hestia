@@ -300,7 +300,14 @@ MONEY_VERSION_LABEL = "0.109.0"
 #          ``holder`` and ``holders`` on the money overview. No migration.
 ACCOUNT_HOLDER_VERSION_LABEL = "0.110.0"
 ACCOUNT_HOLDER_VERSION = tuple(int(part) for part in ACCOUNT_HOLDER_VERSION_LABEL.split("."))
-CONTRACT_VERSION = ACCOUNT_HOLDER_VERSION_LABEL
+# 0.111.0: ``forecast`` on the current month's budget (#561): one month-end forecast for every client, with the
+#          amount that can go to savings. Negotiated via X-Hestia-Contract-Version. No migration.
+MONTH_FORECAST_VERSION_LABEL = "0.111.0"
+MONTH_FORECAST_VERSION = tuple(int(part) for part in MONTH_FORECAST_VERSION_LABEL.split("."))
+CONTRACT_VERSION = MONTH_FORECAST_VERSION_LABEL
+_MONTH_FORECAST_NOTE = (
+    f" From {MONTH_FORECAST_VERSION_LABEL}, X-Hestia-Contract-Version adds forecast to the current month: what will be "
+    "left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.")
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -3949,6 +3956,116 @@ class BudgetAnalyticsMonthlyBudgetCardDebt(BaseModel):
     ] = None
 
 
+class BudgetAnalyticsMonthForecastUnsettled(BaseModel):
+    """Purchases that current accounts have blocked and the bank has not booked yet."""
+    model_config = _READ
+    amount: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        description="Fixed payments due by today are left out if they fit into what their account has blocked: they "
+                    "are in fixed, and nothing counts twice.")]
+    complete: Annotated[bool, Field(
+        description="False if an account can't tell. A bank never tells for a credit card.")]
+
+
+class BudgetAnalyticsMonthForecastPayment(BaseModel):
+    """A mortgage or a recurring payment that is still expected this month."""
+    model_config = _READ
+    source: Literal["mortgage", "recurring"]
+    schedule_id: Annotated[str | None, Field(description="The mortgage schedule. Null for a recurring payment.")]
+    label: Annotated[str, Field(max_length=256)]
+    amount: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(description="What leaves the account.")]
+    budget_amount: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        description="What it takes from the budget. Rent covers mortgages, so this can be less than amount, or 0.")]
+    expected_date: str
+    overdue: Annotated[bool, Field(
+        description="expected_date has passed and no such debit is known. days adds the payment today.")]
+    approximate: Annotated[bool, Field(description="The days of this recurring payment vary.")]
+
+
+class BudgetAnalyticsMonthForecastFixed(BaseModel):
+    model_config = _READ
+    amount: BudgetAnalyticsMonthlyBudgetMoney
+    budget_amount: BudgetAnalyticsMonthlyBudgetMoney
+    items: list[BudgetAnalyticsMonthForecastPayment]
+
+
+class BudgetAnalyticsMonthForecastEveryday(BaseModel):
+    """Spending that is neither a fixed payment nor labelled as a one-off, minus refunds."""
+    model_config = _READ
+    start: Annotated[str, Field(description="First day the pace is taken from.")]
+    end: Annotated[str, Field(description="Last day the pace is taken from: yesterday.")]
+    days: Annotated[int, Field(ge=14, le=30, description="30, or fewer if the history is shorter.")]
+    spent: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        description="Everyday spending in those days. Below 0 if there were more refunds than purchases.")]
+    daily: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        description="spent divided by days, rounded to 2 decimals. Never below 0.")]
+    days_left: Annotated[int, Field(ge=0, le=30, description="Days of the month after today.")]
+    expected: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        description="Everyday spending still to come: the pace for every day of days_left, and what today still lacks "
+                    "to it.")]
+
+
+class BudgetAnalyticsMonthForecastMonthEnd(BaseModel):
+    model_config = _READ
+    spent: BudgetAnalyticsMonthlyBudgetMoney
+    remaining: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(description="Below 0: so much is missing.")]
+
+
+class BudgetAnalyticsMonthForecastDay(BaseModel):
+    """The month's spending by the end of one day. Its fixed payments are the step between before and after."""
+    model_config = _READ
+    date: str
+    before: BudgetAnalyticsMonthlyBudgetMoney
+    after: BudgetAnalyticsMonthlyBudgetMoney
+
+
+class BudgetAnalyticsMonthForecastSpare(BaseModel):
+    model_config = _READ
+    left_now: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="Current accounts minus card debt and income for a later month, as in left_now of the money "
+                    "overview. Null if a balance or a card limit is unknown.")]
+    still_to_pay: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        description="Everyday spending and fixed payments that still have to leave the accounts this month. Mortgages "
+                    "count in full, and what is already blocked doesn't count again.")]
+    spare: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="left_now minus still_to_pay: what can go to savings. Below 0: so much is missing.")]
+
+
+class BudgetAnalyticsMonthForecastHolder(BudgetAnalyticsMonthForecastSpare):
+    holder: Annotated[BudgetAccountHolder | None, Field(
+        description="Null: the accounts without a holder, and payments whose account isn't known.")]
+
+
+class BudgetAnalyticsMonthForecastSavings(BudgetAnalyticsMonthForecastSpare):
+    status: Annotated[Literal["available", "partial"], Field(
+        description="partial: a balance is out of date, or an amount is unknown.")]
+    holders: Annotated[list[BudgetAnalyticsMonthForecastHolder], Field(
+        description="The same by holder, adding up to the total. Everyday spending is divided by whose accounts it "
+                    "left. Empty while no account has a holder.")]
+
+
+class BudgetAnalyticsMonthForecast(BaseModel):
+    """The month-end forecast, the same for every client. month_end.remaining is budget minus spent, unsettled.amount,
+    fixed.budget_amount and everyday.expected. Clients show these figures and calculate nothing."""
+    model_config = _READ
+    status: Annotated[Literal["no_budget", "already_reached", "runs_out", "within_budget"], Field(
+        description="already_reached: the booked spending alone uses up the budget. runs_out: the forecast does, on "
+                    "runs_out_on.")]
+    budget: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        description="summary.start_budget plus expected_income. Rent never counts, before or after it arrives.")]
+    expected_income: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        description="Income of this month's budget that has not arrived yet.")]
+    spent: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(description="The same as summary.spent.")]
+    unsettled: BudgetAnalyticsMonthForecastUnsettled
+    fixed: BudgetAnalyticsMonthForecastFixed
+    everyday: BudgetAnalyticsMonthForecastEveryday
+    month_end: BudgetAnalyticsMonthForecastMonthEnd
+    runs_out_on: str | None
+    days: Annotated[list[BudgetAnalyticsMonthForecastDay], Field(
+        min_length=1, max_length=31, description="From today to the last day of the month, for a chart.")]
+    savings: Annotated[BudgetAnalyticsMonthForecastSavings | None, Field(
+        description="Null if no selected account has this currency.")]
+
+
 class BudgetAnalyticsMonthlyBudget(BaseModel):
     """Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot."""
     model_config = _READ
@@ -3974,6 +4091,9 @@ class BudgetAnalyticsMonthlyBudget(BaseModel):
         BudgetAnalyticsMonthlyBudgetCardDebt | None,
         Field(default=None, json_schema_extra=_OMIT),
     ] = None
+    forecast: Annotated[BudgetAnalyticsMonthForecast | None, Field(default=None, json_schema_extra=_OMIT, description=(
+        "The month-end forecast of the current month. Null for a past month, without a configured budget, and until "
+        f"there are 14 days of history. Omitted before {MONTH_FORECAST_VERSION_LABEL}."))] = None
 
 
 class BudgetAnalyticsMoneyIncome(BaseModel):
@@ -7738,7 +7858,7 @@ def _analytics_paths():
             "(including cross-account salary matching), and spending pace. Legacy card_exposure stays unavailable "
             "for 0.47.0 compatibility; additive card_debt computes credit card debt as max(0, credit_limit - ITAV) "
             "in the budget currency from owner-set limits and fresh ITAV balances. "
-            "Makes no bank requests and no database writes."
+            "Makes no bank requests and no database writes." + _MONTH_FORECAST_NOTE
         )),
         "money": ("Read the money on the selected accounts", (
             f"Available from {MONEY_VERSION_LABEL}. Returns each selected account with its available and booked "
@@ -7752,6 +7872,7 @@ def _analytics_paths():
             "from one UTC instant. Returns the MonthlyBudget dashboard alongside cumulative daily spending through "
             "cutoff and 6 or 12 historical monthly category/income buckets computed with each month's configured income "
             "window. Returns series=null when unconfigured. Makes no bank requests and no database writes."
+            + _MONTH_FORECAST_NOTE
         )),
     }
     for path, (summary, description) in read_overrides.items():
