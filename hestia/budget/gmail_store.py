@@ -4,9 +4,11 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
+from functools import partial
 import hmac
 import json
 import logging
+import time
 import uuid
 
 from sqlalchemy import and_, case, delete, func, or_, select, text, update
@@ -22,13 +24,14 @@ from .receipt_parser import fold_text
 from .receipt_fx import (merge_receipt_conversion, read_receipt_conversion, receipt_conversion_key,
                          write_receipt_conversion)
 from .receipt_reconcile import audit_payload, erase_receipt_audit, reconcile_receipt_links, write_audit
-from .store import BudgetStore
+from .store import WRITE_PAUSE, BudgetStore
 from .views import BudgetHTTPStore
 
 DAY = 86400
 IMPORT_TTL = 30 * DAY
 PROVENANCE_TTL = 400 * DAY
 MAX_PENDING_IMPORTS = 200
+MATCH_ATTEMPTS = 3
 MAX_GATEWAY_REFS = 4
 GMAIL_MESSAGE_DOMAIN = b"hestia/budget/gmail-msg-id/v1\0"
 RFC_MESSAGE_DOMAIN = b"hestia/budget/gmail-rfc-msg-id/v1\0"
@@ -927,7 +930,7 @@ class GmailStore(BudgetStore):
                     if updated != prior:
                         write_receipt_conversion(session, owner, receipt.id, updated)
                         if receipt.linked_account_id is not None:
-                            reconcile_receipt_links(session, owner, now)
+                            reconcile_receipt_links(session, owner, now, [receipt.id])
                 return "skipped_duplicate"
         return None
 
@@ -1061,9 +1064,45 @@ class GmailStore(BudgetStore):
             return True
         return False
 
+    def _settle_cards(self, owner, save):
+        """Match without the write lock, then let ``save`` use the result in short write transactions."""
+        settled = 0
+        for _ in range(MATCH_ATTEMPTS):
+            matches = gmail_card_import.match_ahead(self.sessions, owner)
+            try:
+                while True:
+                    count, _, done = save(matches=matches)
+                    settled += count
+                    if done:
+                        return settled
+                    time.sleep(WRITE_PAUSE)
+            except gmail_card_import.LedgerChanged:
+                continue
+        # Nothing is lost: the documents keep waiting, and every completed sync settles all of them.
+        log.warning("Gmail card matching left for the next sync: the bank ledger changed %d times", MATCH_ATTEMPTS)
+        save()
+        return settled
+
     def commit(self, owner, generation, changes, pending=(), *, starting_recovery=False, starting_incremental=False,
                retry_skipped_before=None, settle_cards=False, enforce_pending_cap=True, parser_abort=None):
         """Commit up to one chunk; never advance a page past an uncommitted message."""
+        if not settle_cards:
+            return self._save(owner, generation, changes, pending, starting_recovery=starting_recovery,
+                              starting_incremental=starting_incremental, retry_skipped_before=retry_skipped_before,
+                              enforce_pending_cap=enforce_pending_cap, parser_abort=parser_abort)
+        imported, skipped, drained = 0, 0, True
+        if pending:
+            # Save the last messages like any other chunk, so that matching finds them in the database.
+            imported, skipped, drained = self._save(
+                owner, generation, {}, pending, retry_skipped_before=retry_skipped_before,
+                enforce_pending_cap=enforce_pending_cap,
+            )
+        finish = partial(self._save, owner, generation, changes if drained else {}, starting_recovery=starting_recovery,
+                         starting_incremental=starting_incremental, parser_abort=parser_abort)
+        return imported + self._settle_cards(owner, finish), skipped, drained
+
+    def _save(self, owner, generation, changes, pending=(), *, matches=None, starting_recovery=False,
+              starting_incremental=False, retry_skipped_before=None, enforce_pending_cap=True, parser_abort=None):
         imported = skipped = 0
         drained = True
         new_reasons = []
@@ -1143,9 +1182,9 @@ class GmailStore(BudgetStore):
                 source.trust_path, source.outcome, source.receipt_id = item.trust_path, outcome, receipt_id
                 source.created_at = now
             scanned = imported + skipped + len(staged)
-            if settle_cards:
-                session.flush()
-                imported += gmail_card_import.settle(self, session, owner, now)
+            if matches is not None:
+                settled, drained = gmail_card_import.settle(self, session, owner, now, matches)
+                imported += settled
             if row.sync_phase in ("backfill", "full_resync"):
                 row.batch_processed_count += scanned
             if starting_incremental:
@@ -1204,12 +1243,12 @@ class GmailStore(BudgetStore):
         return imported, skipped, drained
 
     def retain(self, owner, generation, *, settle_cards=None):
+        if settle_cards:
+            self.commit(owner, generation, {}, settle_cards=True)
         with self.transaction() as session:
             BudgetHTTPStore._owner(session, owner)
             self._active(self._state(session, owner), generation)
             now = self.clock()
-            if settle_cards:
-                gmail_card_import.settle(self, session, owner, now)
-            elif settle_cards is False:
+            if settle_cards is False:
                 gmail_card_import.forget_waiting(session, owner)
             retain_imports(session, owner, now)

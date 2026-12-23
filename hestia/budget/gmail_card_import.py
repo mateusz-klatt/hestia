@@ -6,20 +6,23 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, delete, func, or_, select, tuple_
+from sqlalchemy import and_, case, delete, func, or_, select, text, tuple_
+from sqlalchemy.orm import aliased
 
 from ..db import AppMeta, BudgetAnalyticsAudit, BudgetGmailMessage, BudgetReceipt, BudgetReceiptLine
 from .analytics_core import AnalyticsError, canonical_money
 from .gmail_document import ImportedDocument
 from .gmail_payment import _payee_key
 from .gmail_trust import FORWARD_TRUST_PATHS
-from .receipt_fx import merge_receipt_conversion, read_receipt_conversion
+from .receipt_fx import merge_receipt_conversion, parse_receipt_conversion, receipt_conversion_key
 from .receipt_parser import merchant_word_tokens
 from .receipt_reconcile import _latch_receipt_source_changed, audit_payload, evidence_json, write_audit
 
 _PREFIX = "budget_gmail_card_wait:"
 _GMAIL_IMPORT_ACTOR = "gmail_import"
 _LINK_BATCH_SIZE = 400
+# Each link takes a few milliseconds of the write lock.
+_LINKS_PER_PASS = 20
 _WARSAW = ZoneInfo("Europe/Warsaw")
 
 
@@ -173,6 +176,7 @@ def _gmail_receipt_audit(action):
 def _pending_receipts(session, owner):
     from .gmail_store import _document_number_key
 
+    conversion = aliased(AppMeta)
     imported = BudgetReceipt.status == "imported"
     version_two_invoice = and_(BudgetReceipt.version == 2, BudgetReceipt.document_kind == "invoice")
     auto_promoted = and_(version_two_invoice, func.json_extract(AppMeta.value, "$.auto_promoted_version") == 2)
@@ -187,10 +191,13 @@ def _pending_receipts(session, owner):
             func.json_extract(BudgetAnalyticsAudit.after_json, "$.linked") == 0,
         ).exists(),
     )
-    return session.execute(select(BudgetReceipt, BudgetGmailMessage.internal_date, auto_eligible).outerjoin(
+    return session.execute(select(
+        BudgetReceipt, BudgetGmailMessage.internal_date, conversion.value, auto_eligible,
+    ).outerjoin(
         BudgetGmailMessage, (BudgetGmailMessage.receipt_id == BudgetReceipt.id)
         & (BudgetGmailMessage.owner == BudgetReceipt.owner)).outerjoin(
-        AppMeta, AppMeta.key == _document_number_key(BudgetReceipt.id)).where(
+        AppMeta, AppMeta.key == _document_number_key(BudgetReceipt.id)).outerjoin(
+        conversion, conversion.key == receipt_conversion_key(BudgetReceipt.id)).where(
         BudgetReceipt.owner == owner, or_(pending, reopened),
         BudgetReceipt.gateway.is_(None), BudgetReceipt.evidence_for_receipt_id.is_(None),
         BudgetReceipt.linked_account_id.is_(None), BudgetReceipt.forwarded_manually == 0,
@@ -251,21 +258,49 @@ def _duplicate_rfc(store, session, owner, rfc_hmac):
     ).limit(1)) is not None
 
 
+def _recorded_rfcs(session, owner, rfcs):
+    recorded = set()
+    for start in range(0, len(rfcs), _LINK_BATCH_SIZE):
+        recorded.update(session.scalars(select(BudgetGmailMessage.rfc_message_id_hmac).where(
+            BudgetGmailMessage.owner == owner,
+            BudgetGmailMessage.rfc_message_id_hmac.in_(rfcs[start:start + _LINK_BATCH_SIZE]),
+        )))
+    return recorded
+
+
+def _recorded_numbers(session, owner):
+    from .gmail_store import _document_number_key
+
+    rows = session.execute(select(
+        func.lower(BudgetReceipt.invoice_number), func.json_extract(AppMeta.value, "$.number_hmac"),
+    ).outerjoin(AppMeta, AppMeta.key == _document_number_key(BudgetReceipt.id)).where(BudgetReceipt.owner == owner))
+    return {value for row in rows for value in row}
+
+
+def _document_copies(rows):
+    return [(meta, data, ImportedDocument(**data["invoice"])) for meta, data in rows]
+
+
 def _waiting_documents(store, session, owner, now):
     staged = _staged_groups(session, owner, for_matching=True)
-    shared_rfcs = {rfc for (_, rfc), keys in _groups_by_rfc(staged).items() if len(keys) > 1}
+    rfc_groups = _groups_by_rfc(staged)
+    shared_rfcs = {rfc for (_, rfc), keys in rfc_groups.items() if len(keys) > 1}
+    # Two queries for the whole queue rule out most documents, so few need the exact lookups below.
+    rfcs = _recorded_rfcs(session, owner, sorted(rfc for _, rfc in rfc_groups))
+    numbers = _recorded_numbers(session, owner)
     groups = {}
     pruned = []
     for key, rows in staged.items():
-        copies = [(meta, data, ImportedDocument(**data["invoice"])) for meta, data in rows]
+        copies = _document_copies(rows)
         # Pruning a conflicting copy could make the remaining copy look corroborated.
         if len(_matching_variants(copies)) > 1:
             groups[key] = copies
             continue
         _, data, invoice = copies[0]
-        if any(_duplicate_rfc(store, session, owner, data["rfc"]) for _, data, _ in copies):
+        outcome = None
+        if any(copy["rfc"] in rfcs and _duplicate_rfc(store, session, owner, copy["rfc"]) for _, copy, _ in copies):
             outcome = "skipped_duplicate"
-        else:
+        elif not numbers.isdisjoint(((invoice.invoice_number or "").casefold(), data["provenance"]["number_hmac"])):
             outcome = _existing_document(session, owner, invoice, data["provenance"])
         if outcome:
             pruned.extend((meta, data, outcome) for meta, data, _ in copies)
@@ -307,7 +342,17 @@ def _record_claims(claims, claims_by_document, document, candidates):
             claims[tx_key].setdefault(document, candidate)
 
 
-def _waiting_candidates(session, owner, copies, *, shared_rfcs):
+def _receipt_candidates(session, owner, receipt, stamp, conversion, matches):
+    # The receipt candidate store also uses Gmail ledger retention.
+    from .gmail_card_match import card_purchase_candidates
+
+    return card_purchase_candidates(
+        session, owner, receipt_document(receipt, fx_fields=parse_receipt_conversion(conversion, owner)),
+        received_date=None if stamp is None else _received_date(stamp), include_receipt_id=receipt.id, matches=matches,
+    )
+
+
+def _waiting_candidates(session, owner, copies, matches, *, shared_rfcs=frozenset()):
     from .gmail_card_match import card_purchase_candidates
 
     variants = _matching_variants(copies)
@@ -315,7 +360,7 @@ def _waiting_candidates(session, owner, copies, *, shared_rfcs):
     candidates = []
     for data, invoice in variants.values():
         candidates.extend(card_purchase_candidates(
-            session, owner, invoice, received_date=_received_date(data["received"]),
+            session, owner, invoice, received_date=_received_date(data["received"]), matches=matches,
         ))
     return not contested, candidates
 
@@ -390,31 +435,52 @@ def _reopen_competing_links(session, owner, now, claims, receipts, waiting):
                 _latch_receipt_source_changed(session, owner, row, now, unlink=True, actor=_GMAIL_IMPORT_ACTOR)
 
 
-def settle(store, session, owner, now):
-    # The receipt candidate store also uses Gmail ledger retention.
-    from .gmail_card_match import card_purchase_candidates
+class LedgerChanged(Exception):
+    """The bank ledger is newer than the snapshot that the matches were computed from."""
 
+
+def match_ahead(sessions, owner):
+    """Compare every open document with the bank ledger on a read snapshot, without the write lock."""
+    from .gmail_card_match import CardMatches
+
+    with sessions() as session:
+        session.execute(text("BEGIN"))
+        matches = CardMatches(session, owner)
+        for receipt, stamp, conversion, _ in _pending_receipts(session, owner):
+            _receipt_candidates(session, owner, receipt, stamp, conversion, matches)
+        for rows in _staged_groups(session, owner, for_matching=True).values():
+            _waiting_candidates(session, owner, _document_copies(rows), matches)
+    return matches
+
+
+def settle(store, session, owner, now, matches=None):
+    """Link documents whose only plausible debit is free. Returns the new receipts and whether nothing is left to link.
+
+    ``matches`` from match_ahead say which debits fit a document. Everything else is read here, under the write lock.
+    """
+    from .gmail_card_match import CardMatches
+
+    if matches is None:
+        matches = CardMatches(session, owner)
+    elif not matches.refresh(session):
+        raise LedgerChanged
     expire_waiting(session, owner, now)
     claims = defaultdict(dict)
     claims_by_document = defaultdict(set)
     receipts = {}
     claim_only = set()
-    for receipt, stamp, auto_eligible in _pending_receipts(session, owner):
+    for receipt, stamp, conversion, auto_eligible in _pending_receipts(session, owner):
         document = ("receipt", receipt.id)
         receipts[receipt.id] = receipt
         if not auto_eligible:
             claim_only.add(document)
-        conversion = read_receipt_conversion(session, owner, receipt.id)
-        candidates = card_purchase_candidates(
-            session, owner, receipt_document(receipt, fx_fields=conversion),
-            received_date=None if stamp is None else _received_date(stamp), include_receipt_id=receipt.id,
-        )
+        candidates = _receipt_candidates(session, owner, receipt, stamp, conversion, matches)
         _record_claims(claims, claims_by_document, document, candidates)
 
     waiting, shared_rfcs = _waiting_documents(store, session, owner, now)
     for key, copies in waiting.items():
         document = ("waiting", key)
-        can_settle, candidates = _waiting_candidates(session, owner, copies, shared_rfcs=shared_rfcs)
+        can_settle, candidates = _waiting_candidates(session, owner, copies, matches, shared_rfcs=shared_rfcs)
         _record_claims(claims, claims_by_document, document, candidates)
         if not can_settle:
             claim_only.add(document)
@@ -423,7 +489,7 @@ def settle(store, session, owner, now):
     # unavailable for this pass even when the original receipt is reopened.
     _reopen_competing_links(session, owner, now, claims, receipts, waiting)
 
-    created = 0
+    created = linked = 0
     for claimers in claims.values():
         if len(claimers) != 1:
             continue
@@ -431,6 +497,9 @@ def settle(store, session, owner, now):
         match = candidate.available_purchase
         if match is None or document in claim_only or len(claims_by_document[document]) != 1:
             continue
+        if linked == _LINKS_PER_PASS:
+            return created, False
+        linked += 1
         kind, key = document
         if kind == "receipt":
             receipt = receipts[key]
@@ -438,4 +507,4 @@ def settle(store, session, owner, now):
             receipt = _import_copies(store, session, owner, waiting[key], now)
             created += 1
         _confirm(session, owner, receipt, match, now)
-    return created
+    return created, True
