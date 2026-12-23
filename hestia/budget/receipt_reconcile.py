@@ -296,17 +296,18 @@ def _latch_receipt_source_changed(session, owner, row, now, *, linked=None, unli
     write_audit(session, owner, row, "source_changed", before, after, now)
 
 
-def _reconcile_one_to_one(session, owner, now):
+def _outdated_links(session, owner, only):
+    """Yield each receipt whose stored link differs from the bank data, with new evidence if only its format is old."""
     linked = list(session.scalars(select(Receipt).where(
         Receipt.owner == owner, Receipt.status.in_(("confirmed", "needs_review")),
-        Receipt.linked_account_id.is_not(None),
+        Receipt.linked_account_id.is_not(None), *(() if only is None else (Receipt.id.in_(only),)),
     )))
     if not linked:
-        return 0
+        return
     keys = sorted({(row.linked_account_id, row.linked_entry_ref) for row in linked})
     transactions = _linked_transactions(session, owner, keys)
     reserved = _reserved(session, owner, keys)
-    changed = 0
+    card_matches = None
     for row in linked:
         if row.status != "confirmed":
             continue
@@ -353,24 +354,25 @@ def _reconcile_one_to_one(session, owner, now):
             ):
                 continue
             if any(row.linked_evidence == evidence_json({**evidence, "gmail_card": True}) for evidence in evidences):
-                from .gmail_card_match import still_matches_card
-                if still_matches_card(session, row):
+                from .gmail_card_match import CardMatches, still_matches_card
+                card_matches = card_matches or CardMatches(session, owner)
+                if still_matches_card(session, row, card_matches):
                     continue
             upgraded = _match_legacy_evidence(row.linked_evidence, evidences)
             if upgraded is not None:
-                row.linked_evidence = upgraded
+                yield row, upgraded
                 continue
-        _latch_receipt_source_changed(session, owner, row, now)
-        changed += 1
-    return changed
+        yield row, None
 
 
-def _reconcile_groups(session, owner, now):
+def _outdated_groups(session, owner, only):
+    """Yield each group that no longer agrees with the bank data, with its members and its evidence receipt."""
     groups = list(session.scalars(select(ReceiptLinkGroup).where(
         ReceiptLinkGroup.owner == owner, ReceiptLinkGroup.status == "confirmed",
+        *(() if only is None else (ReceiptLinkGroup.id.in_(only),)),
     ).order_by(ReceiptLinkGroup.id)))
     if not groups:
-        return 0
+        return
     keys = sorted({(group.account_id, group.entry_reference) for group in groups})
     transactions = _linked_transactions(session, owner, keys, require_enabled=True)
     reserved = _reserved(session, owner, keys)
@@ -390,7 +392,6 @@ def _reconcile_groups(session, owner, now):
             Receipt.owner == owner, Receipt.id.in_(evidence_ids),
         ))
     }
-    changed = 0
     for group in groups:
         key = (group.account_id, group.entry_reference)
         transaction = None if key in reserved else transactions.get(key)
@@ -411,29 +412,47 @@ def _reconcile_groups(session, owner, now):
                 ))
             except (AnalyticsError, ValueError, TypeError, RecursionError):
                 expected = None
-        if current is not None and current == group.linked_fingerprint and expected == group.linked_evidence:
-            continue
-        before = group_audit_payload(group, "source_changed", len(members))
-        group.status, group.version, group.updated_at = "needs_review", group.version + 1, now
-        # Flush group status before latching evidence_receipt_id so trigger allows evidence -> needs_review.
-        session.flush()
-        write_group_audit(session, owner, group.id, "source_changed", before,
-                          group_audit_payload(group, "source_changed", len(members)), now)
-        for receipt in (*members, *(() if evidence_row is None else (evidence_row,))):
-            if receipt.status != "needs_review":
-                _latch_receipt_source_changed(session, owner, receipt, now, linked=True)
-        changed += 1
-    return changed
+        if current is None or current != group.linked_fingerprint or expected != group.linked_evidence:
+            yield group, members, evidence_row
 
 
-def reconcile_receipt_links(session, owner, now):
+def _latch_group_source_changed(session, owner, group, members, evidence_row, now):
+    before = group_audit_payload(group, "source_changed", len(members))
+    group.status, group.version, group.updated_at = "needs_review", group.version + 1, now
+    # Flush group status before latching evidence_receipt_id so trigger allows evidence -> needs_review.
+    session.flush()
+    write_group_audit(session, owner, group.id, "source_changed", before,
+                      group_audit_payload(group, "source_changed", len(members)), now)
+    for receipt in (*members, *(() if evidence_row is None else (evidence_row,))):
+        if receipt.status != "needs_review":
+            _latch_receipt_source_changed(session, owner, receipt, now, linked=True)
+
+
+def outdated_receipt_links(session, owner):
+    """IDs of the receipts and groups that reconcile_receipt_links would change. Only reads."""
+    return [row.id for row, _ in _outdated_links(session, owner, None)] + [
+        group.id for group, _, _ in _outdated_groups(session, owner, None)]
+
+
+def reconcile_receipt_links(session, owner, now, only=None):
+    """Send links that no longer agree with the bank data to review. ``only`` limits it to these receipts and groups."""
     try:
         if type(now) not in (int, float) or not math.isfinite(now) or now < 0:
             raise ValueError
     except (ValueError, OverflowError):
         raise AnalyticsError("budget_analytics_unavailable", 503) from None
     session.flush()
-    return _reconcile_one_to_one(session, owner, now) + _reconcile_groups(session, owner, now)
+    changed = 0
+    for row, upgraded in _outdated_links(session, owner, only):
+        if upgraded is not None:
+            row.linked_evidence = upgraded
+            continue
+        _latch_receipt_source_changed(session, owner, row, now)
+        changed += 1
+    for group, members, evidence_row in _outdated_groups(session, owner, only):
+        _latch_group_source_changed(session, owner, group, members, evidence_row, now)
+        changed += 1
+    return changed
 
 
 _BASE_EVIDENCE_KEYS = frozenset(_EVIDENCE_KEYS) - {"creditor_digest", "debtor_digest"}

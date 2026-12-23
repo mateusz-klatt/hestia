@@ -110,8 +110,12 @@ class BudgetJobRunner:
                 store = self._store()
                 store.interrupt_orphans()
                 store.prune()
-                job = None if self.stopping.is_set() else store.claim_next()
+                if self.stopping.is_set():
+                    return None
+                job = store.claim_next()
                 if job is None:
+                    # Idle: finish the link checks that a crash or a busy database has left open.
+                    store.check_receipt_links()
                     return None
                 return self._execute(store, config, job)
         except BudgetBusyError:
