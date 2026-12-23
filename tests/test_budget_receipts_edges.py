@@ -637,7 +637,8 @@ class StoreEdgeTests(AnalyticsCase):
                        {"status": "nope"}, {"linked": "yes"}):
             with self.subTest(values=values), self.assertRaises(ReceiptError):
                 self.receipts.list("owner", values)
-        for values in ({}, {"query": "   "}, {"query": "x" * 129}):
+        # Accents alone would match every receipt, and SQLite can't hold a lone surrogate.
+        for values in ({}, {"query": "   "}, {"query": "x" * 129}, {"query": " \u0301"}, {"query": "x\ud800"}):
             with self.subTest(values=values), self.assertRaises(ReceiptError):
                 self.receipts.search("owner", values)
         self.assertTrue(self.receipts.list("owner", {"status": "draft"})["receipts"])

@@ -16,7 +16,7 @@ from tests.test_mcp_rpc import _Rpc
 
 LISTED = {"receipt_id", "status", "document_kind", "receipt_kind", "raw_shop_name", "display_shop_name", "raw_nip",
           "receipt_date", "receipt_time", "total_amount", "currency", "payment_method", "invoice_number", "due_date",
-          "linked", "difference"}
+          "linked", "line_count", "difference"}
 
 
 def identifier(number):
@@ -119,12 +119,23 @@ class ReceiptReadTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         for refused in (
             {"query": "milk", "month": "2026-11"}, {"query": "milk", "status": "draft"},
             {"query": "milk", "document_kind": "receipt"}, {"query": "milk", "linked": "linked"},
-            {"query": ""}, {"query": " "}, {"month": "2026-13"}, {"status": "imported"}, {"linked": True},
+            {"query": ""}, {"query": " "}, {"query": " \u0301"}, {"query": "shop\ud800"},
+            {"month": "2026-13"}, {"status": "imported"}, {"linked": True},
             {"document_kind": "payment_confirmation"}, {"limit": 0}, {"limit": 51}, {"limit": "5"}, {"cursor": "x"},
             {"owner": "bob"},
         ):
             with self.subTest(refused=refused):
                 self.assert_error(await self.call("list_receipts", refused), "invalid_arguments")
+
+    async def test_a_search_never_confirms_a_number_that_the_answer_hides(self):
+        self.save(BAKERY, raw_shop_name="Alpha 400000123456", items=[("Synthetic bread", "10.00")])
+        self.save(MARKET, raw_shop_name="Beta Market", receipt_date="2026-11-19",
+                  items=[("Synthetic card 500000123456", "4.00"), ("Synthetic milk", "6.00")])
+        self.assertNotIn("4000", (await self.read("list_receipts"))["receipts"][0]["raw_shop_name"])
+        for query, expected in (("4000", []), ("alpha", []), ("5000", []), ("card", []), ("milk", [MARKET]),
+                                ("synthetic", [BAKERY, MARKET])):
+            with self.subTest(query=query):
+                self.assertEqual(await self.ids({"query": query}), expected)
 
     async def test_pages_of_the_list_and_of_the_search(self):
         for number in range(1, 24):
@@ -147,7 +158,10 @@ class ReceiptReadTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         listed = {row["receipt_id"]: row for row in (await self.read("list_receipts"))["receipts"]}
         bakery = await self.read("get_receipt_status", {"receipt_id": BAKERY})
         self.assertEqual({frozenset(row) for row in listed.values()}, {frozenset(LISTED)})
-        self.assertEqual(bakery, {**listed[BAKERY], "line_count": 2, "lines_total": "9.5"})
+        self.assertEqual(bakery, {**listed[BAKERY], "lines_total": "9.5"})
+        # A draft without lines says so, because its difference is the whole total.
+        self.assertEqual({key: (row["line_count"], row["difference"]) for key, row in listed.items()},
+                         {INVOICE: (0, "-10"), DRAFT: (0, "-10"), BAKERY: (2, "-0.5"), MARKET: (1, "0")})
         self.assertEqual(bakery, {
             "receipt_id": BAKERY, "status": "confirmed", "document_kind": "receipt", "receipt_kind": "purchase",
             "raw_shop_name": "Alpha Bakery", "display_shop_name": "Alpha Bakery", "raw_nip": NIP,
@@ -212,10 +226,28 @@ class ReceiptReadTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(mcp_tools, "live_permissions", return_value=frozenset({mcp_tools.RECEIPTS_VIEW})):
             for name, arguments in calls:
                 self.assert_error(await self.call(name, arguments, token=budget_only), "forbidden")
+        self.assertEqual(self.rows(db.BudgetAnalyticsAudit), [])
         viewer = self.sign_in("receipt_viewer")
         self.assertEqual(await self.tool_names(viewer), names)
         self.assertEqual(len((await self.read("list_receipts", token=viewer))["receipts"]), 4)
         self.assertEqual((await self.read("get_receipt_status", {"receipt_id": BAKERY}, token=viewer))["line_count"], 2)
+        # The owner can see who else reads the receipts. Their own reads don't count.
+        await self.ids()
+        self.assertEqual(
+            {(row.owner, row.subject_id, row.action, json.loads(row.after_json)["via"])
+             for row in self.rows(db.BudgetAnalyticsAudit)},
+            {("alice", "receipt_viewer", "receipts/" + part, "browser") for part in ("list", "status")})
+        # A cursor works only for the person who got it.
+        tokens = (None, viewer)
+        cursors = [(await self.read("list_receipts", {"limit": 2}, token=token))["next_cursor"] for token in tokens]
+        for reader, token in enumerate(tokens):
+            for holder, cursor in enumerate(cursors):
+                with self.subTest(reader=reader, holder=holder):
+                    page = await self.call("list_receipts", {"limit": 2, "cursor": cursor}, token=token)
+                    if reader == holder:
+                        self.assertEqual(len(page["structuredContent"]["receipts"]), 2)
+                    else:
+                        self.assert_error(page, "invalid_arguments")
 
     async def test_reading_deletes_nothing_that_has_expired(self):
         now = web._now()
@@ -236,13 +268,11 @@ class ReceiptReadTests(_Rpc, unittest.IsolatedAsyncioTestCase):
         db.Base.metadata.create_all(audit)
         self.addCleanup(audit.dispose)
         self.client.server.app[web._RT_KEY].audit_engine = audit
-        await self.ids()  # saves when the connection was last used
         writer = sqlite3.connect(str(self.path), timeout=0.1, isolation_level=None)
         self.addCleanup(writer.close)
         writer.execute("BEGIN IMMEDIATE")
-        with mock.patch.object(mcp_oauth, "_LAST_USED_RESOLUTION", 86400.0):
-            self.assertEqual(len(await self.ids()), 4)
-            self.assertEqual((await self.read("get_receipt_status", {"receipt_id": BAKERY}))["line_count"], 2)
+        self.assertEqual(len(await self.ids()), 4)
+        self.assertEqual((await self.read("get_receipt_status", {"receipt_id": BAKERY}))["line_count"], 2)
 
 
 if __name__ == "__main__":

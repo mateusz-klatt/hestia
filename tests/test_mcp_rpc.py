@@ -579,7 +579,7 @@ class HelperTests(McpServiceBase):
         self.assertIsNone(mcp_tools.arguments(tool, []))
         self.assertIsNone(mcp_tools.arguments(tool, {}))
         for invalid in ({"limit": True}, {"limit": 101}, {"query": 5}, {"kind": "gift"}, {"period": "26"},
-                        {"query": ""}, {"cursor": "x" * 8193}, {"other": "x"}):
+                        {"query": ""}, {"query": "x\x00"}, {"query": "x\ud800"}, {"cursor": "x" * 8193}, {"other": "x"}):
             with self.subTest(invalid=invalid):
                 self.assertIsNone(mcp_tools.arguments(tool, {"period": "2026", **invalid}))
         self.assertEqual(mcp_tools.arguments(tool, {"period": "2026-11", "limit": 5, "kind": "income"}),
