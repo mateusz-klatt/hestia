@@ -135,7 +135,7 @@ Running unconstrained subset-sum across all unlinked receipts and transactions i
 
 ### Bank transaction changes (`reconcile_receipt_links`)
 
-`BudgetStore.commit_snapshot` and `BudgetStore.import_snapshot` (`hestia/budget/store.py`) reconcile groups inside `BEGIN IMMEDIATE`.
+`BudgetStore.import_snapshot` (`hestia/budget/store.py`) reconciles groups inside its `BEGIN IMMEDIATE` transaction. `BudgetStore.commit_snapshot` does it right after its transaction, in short ones of its own (#604, `docs/BUDGET_RECEIPTS.md` §4.4).
 
 1. Load active `BudgetReceiptLinkGroup` rows (`status == 'confirmed'`) for `owner`, batch-loading `(account_id, entry_reference)` transactions and `budget_transfer_legs`.
 2. Recompute `current_fp = _fingerprint(transaction)` (`None` if missing, `account/connection` disabled, `uncertain=True`, non-`BOOK`, or reserved in `budget_transfer_legs`) and canonical group `linked_evidence` (bank evidence digests + `current_fp` + sorted member `(receipt_id, total_amount, raw_shop_name, raw_nip)` + `fee_amount` + `evidence_receipt_id`).

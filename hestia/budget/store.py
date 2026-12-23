@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import date
 import json
+import logging
 import math
 import re
 import time
@@ -11,7 +12,7 @@ import uuid
 from collections import Counter
 from contextlib import contextmanager
 
-from sqlalchemy import func, select, text
+from sqlalchemy import delete, func, select, text
 
 from .. import authz, store_sql
 from ..db import BudgetAccount as Account, BudgetConnection as Connection
@@ -27,8 +28,9 @@ from .bank_metadata import apply_bank_metadata
 from .ingress_credential import verify_bound_credential
 from .client import _reject_constant, _unique_error_fields, safe_http_status, safe_provider_error
 from .analytics_reconcile import reconcile_transfers
-from .receipt_reconcile import reconcile_receipt_links
+from .receipt_reconcile import outdated_receipt_links, reconcile_receipt_links
 
+log = logging.getLogger("hestia.budget.store")
 ACCOUNT_KINDS = frozenset({"current", "savings", "credit_card", "other"})
 OPERATIONS = ("transactions", "balances")
 STALE_AFTER = {"transactions": 129600, "balances": 86400}
@@ -36,6 +38,12 @@ MAX_CREDIT_LIMIT = "10000000"
 MAX_CREDIT_LIMIT_CHARS = 80
 CREDIT_LIMIT_META_PREFIX = "budget_account_credit_limit:"
 LEDGER_COVERAGE_META_PREFIX = "budget_account_ledger_coverage:"
+RECEIPT_LINKS_META_PREFIX = "budget_receipt_links_unchecked:"
+# Comparing one link again can take up to 20 ms of the write lock.
+RECEIPT_LINK_BATCH = 10
+# A connection that waits for the write lock looks again every 100 ms. It would miss a shorter gap between two
+# transactions and wait for both.
+WRITE_PAUSE = 0.15
 _ACCOUNT_ID_RE = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z", re.ASCII)
 _CREDIT_LIMIT_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?\Z", re.ASCII)
 _CREDIT_LIMIT_CURRENCY_RE = re.compile(r"[A-Z]{3}\Z", re.ASCII)
@@ -737,7 +745,39 @@ class BudgetStore:
                     row.failures, row.last_error = 0, None
                     set_diagnostic(row)
             reconcile_transfers(session, row.owner, now)
-            reconcile_receipt_links(session, row.owner, now)
+            # Comparing the receipt links is slow, so it follows without the write lock. The mark survives a crash.
+            mark = RECEIPT_LINKS_META_PREFIX + row.owner, str(uuid.uuid4())
+            session.merge(AppMeta(key=mark[0], value=mark[1]))
+        self._check_receipt_links(*mark)
+
+    def check_receipt_links(self):
+        """Finish the receipt link checks that saved snapshots still need after a crash or a failure."""
+        with self.sessions() as session:
+            marks = session.execute(select(AppMeta.key, AppMeta.value).where(
+                AppMeta.key.startswith(RECEIPT_LINKS_META_PREFIX, autoescape=True))).all()
+        for key, value in marks:
+            self._check_receipt_links(key, value)
+
+    def _check_receipt_links(self, key, value):
+        owner = key.removeprefix(RECEIPT_LINKS_META_PREFIX)
+        try:
+            with self.sessions() as session:
+                session.execute(text("BEGIN"))
+                outdated = outdated_receipt_links(session, owner)
+            while True:
+                batch, outdated = outdated[:RECEIPT_LINK_BATCH], outdated[RECEIPT_LINK_BATCH:]
+                with self.transaction() as session:
+                    # Compared again on the current rows, so a change made since the scan always wins.
+                    reconcile_receipt_links(session, owner, self.clock(), batch)
+                    if not outdated:
+                        # A newer snapshot has replaced the value and needs its own check.
+                        session.execute(delete(AppMeta).where(AppMeta.key == key, AppMeta.value == value))
+                        return
+                time.sleep(WRITE_PAUSE)
+        except Exception as exc:
+            # The snapshot is saved, so its caller must not see this as a failed import. The mark stays, and the
+            # next job round or sync checks the links again.
+            log.warning("Receipt link check postponed (%s)", type(exc).__name__)
 
     @staticmethod
     def _components_succeeded_at(session, account_ids):

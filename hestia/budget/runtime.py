@@ -272,6 +272,7 @@ def run_once(config, *, path=None, clock=time.time, client_factory=EnableBanking
             authz.require_supported_policy_phase(session)
         store = BudgetStore(sessions, clock=clock)
         store.configure(config)
+        store.check_receipt_links()
         from .consent_runtime import resolve_config
 
         config = resolve_config(config, path=target, clock=clock)

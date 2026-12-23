@@ -100,6 +100,15 @@ class GmailCardCopySettlementTests(AnalyticsCase):
     def _commit(self, *items, settle_cards=True):
         return self.gmail.commit(OWNER, 1, {}, items, settle_cards=settle_cards)
 
+    def test_a_document_without_a_number_is_no_copy_of_another_one_without_a_number(self):
+        invoice = ImportedDocument("Cedar Tools", None, None, "7.5", "PLN", "2026-11-23", None, "receipt", True, None)
+        self._add_card("first-debit", day="2026-11-03")
+        self._add_card("second-debit")
+        for mail_id, day in (("first", "2026-11-03"), ("second", "2026-11-23")):
+            self._commit(self._staged_pending(mail_id, replace(invoice, issue_date=day), received_day=day))
+        self.assertEqual({(row.status, row.invoice_number, row.linked_entry_ref) for row in self.rows(db.BudgetReceipt)},
+                         {("confirmed", None, "first-debit"), ("confirmed", None, "second-debit")})
+
     def test_shared_rfc_message_id_does_not_confirm_distinct_staged_documents(self):
         low_id, high_id = _ordered_mail_ids()
         shared_rfc = "<shared-envelope@example.test>"
