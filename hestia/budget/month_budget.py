@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import calendar
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
@@ -22,6 +22,7 @@ import math
 import os
 import re
 from types import MappingProxyType
+from typing import NamedTuple
 import unicodedata
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -167,6 +168,12 @@ def load_month_config(environ: Mapping[str, str] | None = None) -> Mapping[str, 
     if raw is None or raw == "":
         return None
     return _parse_month_config_text(raw)
+
+
+def owner_month_settings(owner: str) -> MonthBudgetSettings | None:
+    """The month settings of one owner, or ``None`` without a configured month budget."""
+    configs = load_month_config()
+    return None if configs is None else configs.get(owner)
 
 
 def validate_monthly_budget_query(period: str | None, currency: str | None) -> tuple[str | None, str]:
@@ -610,14 +617,14 @@ def _calendar_expected_date(day: int, period: str) -> str:
     return date(year, month, min(day, last_day)).isoformat()
 
 
-def _clamp_expected_date(day: int, period: str, income_start: str, income_end: str) -> str:
-    expected = _calendar_expected_date(day, period)
-    return min(max(expected, income_start), income_end)
+def _window_expected_date(day: int, income_start: str, income_end: str) -> str:
+    """The date in the income window that falls on ``day``. A shorter month ends earlier."""
+    expected = _calendar_expected_date(day, income_start[:7])
+    return expected if expected >= income_start else _calendar_expected_date(day, income_end[:7])
 
 
 def _expected_income_for_category(
     category_id: str,
-    period: str,
     income_start: str,
     income_end: str,
     prior_rows: list[_IncomeCredit],
@@ -633,7 +640,7 @@ def _expected_income_for_category(
                 items.append({
                     "category_id": category_id,
                     "amount": row.amount,
-                    "expected_date": _clamp_expected_date(row.day, period, income_start, income_end),
+                    "expected_date": _window_expected_date(row.day, income_start, income_end),
                     "source": "previous_month",
                 })
             else:
@@ -716,7 +723,7 @@ def _expected_income_for_category(
         items.append({
             "category_id": category_id,
             "amount": row.amount,
-            "expected_date": _clamp_expected_date(row.day, period, income_start, income_end),
+            "expected_date": _window_expected_date(row.day, income_start, income_end),
             "source": "previous_month",
         })
     return items, partial
@@ -729,8 +736,7 @@ def _compute_expected_income(
     income_start: str,
     income_end: str,
     income_category_ids: tuple[str, ...],
-    prior_by_cat: Mapping[str, list[_IncomeCredit]],
-    current_by_cat: Mapping[str, list[_IncomeCredit]],
+    income: IncomeMonths,
 ) -> dict:
     if period != current_month:
         return {"status": "historical", "total": None, "items": []}
@@ -742,13 +748,13 @@ def _compute_expected_income(
     any_partial = False
     items: list[dict] = []
     for category_id in sorted(income_category_ids):
-        prior_rows = prior_by_cat.get(category_id, [])
+        prior_rows, current_rows = (income.credits(category_id, _shift_period(period, offset)) for offset in (-1, 0))
         if not prior_rows:
             any_missing = True
             continue
         any_prior = True
         cat_items, cat_partial = _expected_income_for_category(
-            category_id, period, income_start, income_end, prior_rows, current_by_cat.get(category_id, []),
+            category_id, income_start, income_end, prior_rows, current_rows,
         )
         any_partial = any_partial or cat_partial
         items.extend(cat_items)
@@ -915,6 +921,123 @@ def _income_period_for_posting_date(posting_date: str, start_day: int) -> str:
     if start_day > 1 and int(posting_date[8:10]) >= start_day:
         return _shift_period(period, 1)
     return period
+
+
+def income_period(row: Mapping, posting_date: str, start_day: int) -> str:
+    """The month that an income counts towards: the one the owner chose, or the one whose window has its date."""
+    return (core.active_budget_period(row.get("annotation"))
+            or _income_period_for_posting_date(posting_date, start_day))
+
+
+def income_period_choices(posting_date: str, start_day: int) -> tuple[str, str, str]:
+    """The months that the owner can choose for an income: the one of its date and the two next to it."""
+    period = _income_period_for_posting_date(posting_date, start_day)
+    return _shift_period(period, -1), period, _shift_period(period, 1)
+
+
+class _Income(NamedTuple):
+    posting_date: str
+    amount: str
+    row: Mapping
+
+
+class IncomeMonths:
+    """The booked income by category and by the month that it counts towards (#562)."""
+
+    def __init__(self, start_day: int):
+        self._start_day = start_day
+        self._entries: dict[tuple[str, str], list[_Income]] = defaultdict(list)
+
+    def add(self, row: Mapping, category_id: str, posting_date: str, amount: str) -> str:
+        """Take one income and return its month."""
+        period = income_period(row, posting_date, self._start_day)
+        if core.compare_money(amount, _ZERO) > 0:
+            self._entries[category_id, period].append(_Income(posting_date, amount, row))
+        return period
+
+    def credits(self, category_id: str, period: str) -> list[_IncomeCredit]:
+        """The income of one month, as the evidence for what the next one can expect."""
+        credits = []
+        for posting_date, amount, row in self._entries.get((category_id, period), ()):
+            payer = _normalize_debtor_name(row["metadata"])
+            pay_date = self._pay_date(category_id, period, posting_date, payer)
+            credits.append(_IncomeCredit(
+                row["account_id"], row["entry_reference"], amount, date.fromisoformat(pay_date).day, payer))
+        return credits
+
+    def _in_window(self, period: str, posting_date: str) -> bool:
+        return _income_period_for_posting_date(posting_date, self._start_day) == period
+
+    def _pay_date(self, category_id: str, period: str, posting_date: str, payer: str) -> str:
+        """A date with the payer's usual pay day. One early or late payment doesn't change it."""
+        if self._in_window(period, posting_date):
+            return posting_date
+        start, end = _income_window(period, self._start_day)
+        usual = [other.posting_date for (category, month), entries in self._entries.items() if category == category_id
+                 for other in entries if self._in_window(month, other.posting_date)
+                 and _normalize_debtor_name(other.row["metadata"]) == payer]
+        return max(usual, default=min(max(posting_date, start), end))
+
+    def suggestions(self, period: str) -> list[dict]:
+        """Payments that may belong to the month next to theirs, if one of these months is ``period``.
+
+        The sign is a payer with one payment a month who paid twice for one month and not at all for the next one,
+        or not at all for the one before. A payment whose month the owner has chosen is never questioned, and one with
+        a stale annotation has to be reviewed first.
+        """
+        found = [
+            _income_suggestion(category_id, entry, month, target)
+            for category_id, by_month in self._payers({_shift_period(period, offset) for offset in range(-3, 3)})
+            for month in (_shift_period(period, offset) for offset in (-1, 0, 1))
+            for entry, target in _misplaced(by_month, month)
+            if period in (month, target)
+        ]
+        return sorted(found, key=lambda item: (item["posted_on"], item["account_id"], item["entry_reference"]))
+
+    def _payers(self, months: Collection[str]) -> Iterator[tuple[str, dict[str, list[_Income]]]]:
+        """The category and the payments by month, for every payer with a name and every account."""
+        payers: dict[tuple[str, str, str], dict[str, list[_Income]]] = defaultdict(lambda: defaultdict(list))
+        for (category_id, month), entries in self._entries.items():
+            for entry in entries if month in months else ():
+                payer = _normalize_debtor_name(entry.row["metadata"])
+                payers[category_id, entry.row["account_id"], payer][month].append(entry)
+        return ((category_id, by_month) for (category_id, _, payer), by_month in payers.items() if payer)
+
+
+def _misplaced(by_month: Mapping[str, list[_Income]], month: str) -> list[tuple[_Income, str]]:
+    """The payment of ``month`` that looks early or late, with the month without one that it may be for."""
+    def paid(offset: int) -> list[_Income]:
+        return by_month.get(_shift_period(month, offset), [])
+
+    pair = sorted(paid(0), key=lambda entry: (entry.posting_date, entry.row["entry_reference"]))
+    if len(pair) != 2:
+        return []
+    if len(paid(-1)) == 1 and not paid(1):
+        entry, usual, target = pair[1], paid(-1)[0], 1
+    elif len(paid(-2)) == 1 and not paid(-1):
+        entry, usual, target = pair[0], paid(-2)[0], -1
+    else:
+        return []
+    # An extra payment, such as a bonus, is usually much smaller than the salary.
+    small = core.compare_money(_add_money(entry.amount, entry.amount), usual.amount) < 0
+    annotation = entry.row["annotation"]
+    if small or annotation["stale"] or annotation.get("budget_period") is not None:
+        return []
+    return [(entry, _shift_period(month, target))]
+
+
+def _income_suggestion(category_id: str, entry: _Income, period: str, target: str) -> dict:
+    return {
+        "account_id": entry.row["account_id"],
+        "entry_reference": entry.row["entry_reference"],
+        "fingerprint": entry.row["financial_fp"],
+        "annotation": entry.row["annotation"],
+        "category_id": category_id,
+        "amount": entry.amount,
+        "posted_on": entry.posting_date,
+        "period": period,
+        "suggested_period": target,
+    }
 
 
 def _finalize_pass_through(
@@ -1114,6 +1237,7 @@ def _evaluate_monthly_budget_core(
     closed_accounts: frozenset[str] = frozenset(),
     forecast=None,
     month_result=None,
+    include_income_suggestions: bool = False,
 ) -> tuple[dict, dict | None]:
     requested_period, target_currency = validate_monthly_budget_query(period, currency)
     evaluation_date, current_month = warsaw_date(evaluated_at)
@@ -1172,8 +1296,7 @@ def _evaluate_monthly_budget_core(
     purchase_date_fallback_count = 0
     ordinary_by_date: dict[str, list[str]] = defaultdict(list)
     observers = [observer for observer in (forecast, month_result) if observer is not None]
-    prior_income_by_cat: dict[str, list[_IncomeCredit]] = defaultdict(list)
-    current_income_by_cat: dict[str, list[_IncomeCredit]] = defaultdict(list)
+    income = IncomeMonths(income_window_start_day)
     prior_rent_credits: list[tuple[str, int]] = []
 
     for row in transactions:
@@ -1229,7 +1352,7 @@ def _evaluate_monthly_budget_core(
         cal_bucket = buckets.get(cal_period)
         in_calendar = cal_bucket is not None and cal_bucket.start <= report_date <= cal_bucket.cutoff
         inc_period = (
-            _income_period_for_posting_date(posting_date, income_window_start_day)
+            income.add(row, cat_id, posting_date, amount)
             if configured and direction == "CRDT" and kind == "income" and cat_id in income_set
             else None
         )
@@ -1293,19 +1416,8 @@ def _evaluate_monthly_budget_core(
                     inc_bucket.has_affecting_unexcluded = True
                     if unresolved:
                         inc_bucket.record_pending(row_key)
-                    if inc_period == effective_period == current_month:
-                        current_income_by_cat[cat_id].append(_IncomeCredit(
-                            acct_id, row["entry_reference"], amount,
-                            date.fromisoformat(posting_date).day, _normalize_debtor_name(row["metadata"]),
-                        ))
                 inc_bucket.start_budget_amounts.append(amount)
 
-        if (inc_period == prev_period and effective_period == current_month
-                and settings.income_category_ids and core.compare_money(amount, _ZERO) > 0):
-            prior_income_by_cat[cat_id].append(_IncomeCredit(
-                acct_id, row["entry_reference"], amount,
-                date.fromisoformat(posting_date).day, _normalize_debtor_name(row["metadata"]),
-            ))
         if (include_expected_rent_pass_through and rent_cat_id is not None
                 and direction == "CRDT" and kind == "income" and cat_id == rent_cat_id
                 and posting_date[:7] == prev_period and effective_period == current_month
@@ -1358,6 +1470,8 @@ def _evaluate_monthly_budget_core(
     }
     if month_result is not None:
         envelope.update(month_result=None, savings_transfers=month_result.savings_transfers())
+    if include_income_suggestions:
+        envelope["income_suggestions"] = income.suggestions(effective_period)
 
     if not configured:
         unconfigured = {
@@ -1431,7 +1545,7 @@ def _evaluate_monthly_budget_core(
     summary = {"start_budget": start_budget, "spent": spent, "remaining": remaining}
     expected_income = _compute_expected_income(
         effective_period, current_month, evaluation_date, income_start, income_end,
-        settings.income_category_ids, prior_income_by_cat, current_income_by_cat,
+        settings.income_category_ids, income,
     )
     exclude_expected = _ZERO
     if expected_rent_item is not None:
@@ -1540,6 +1654,7 @@ def evaluate_monthly_budget(
     closed_accounts: frozenset[str] = frozenset(),
     forecast=None,
     month_result=None,
+    include_income_suggestions: bool = False,
 ) -> dict:
     """Pure single-snapshot evaluation for ``GET /api/budget/analytics/monthly-budget``.
 
@@ -1559,6 +1674,7 @@ def evaluate_monthly_budget(
         mortgage_debit_evidence=mortgage_debit_evidence,
         include_expected_rent_pass_through=include_expected_rent_pass_through,
         closed_accounts=closed_accounts, forecast=forecast, month_result=month_result,
+        include_income_suggestions=include_income_suggestions,
     )
     return budget
 
@@ -1589,6 +1705,7 @@ def evaluate_monthly_budget_charts(
     closed_accounts: frozenset[str] = frozenset(),
     forecast=None,
     month_result=None,
+    include_income_suggestions: bool = False,
 ) -> dict:
     """Pure single-snapshot evaluation for ``GET /api/budget/analytics/monthly-budget/charts``."""
     if type(history) is not int or history not in ALLOWED_HISTORY_MONTHS:
@@ -1603,5 +1720,6 @@ def evaluate_monthly_budget_charts(
         mortgage_debit_evidence=mortgage_debit_evidence,
         include_expected_rent_pass_through=include_expected_rent_pass_through,
         closed_accounts=closed_accounts, forecast=forecast, month_result=month_result,
+        include_income_suggestions=include_income_suggestions,
     )
     return {"budget": budget, "series": series}

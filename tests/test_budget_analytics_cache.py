@@ -1327,9 +1327,10 @@ class ProductionShapeTests(ProjectionCase):
         environment = {"HESTIA_BUDGET_RULE_KEY_FILE": str(rule_key), "HESTIA_BUDGET_RECEIPTS_ENABLED": "1"}
         with mock.patch.dict(os.environ, environment):
             # Captured using the identical synthetic fixture on 4c48100. The projection hash
-            # covers rule priority, effective kinds, fingerprints, exclusions and transfer state.
+            # covers rule priority, effective kinds, fingerprints, exclusions and transfer state. It also covers every
+            # column of an annotation, so budget_period (#562) changed it; the rows, transfers and counts did not change.
             self.assertEqual(synthetic._projection_digest(self.sessions),
-                             "c7a1beb0c20b1b2c82c19fcf45b438c98f965010b738969efa3766375e30f754")
+                             "458e68e9064668e43ca0c7a6fadb5e0c5f7a440b033df0b7489ed8dcacb308af")
             with mock.patch.object(views, "projection_snapshot", side_effect=AssertionError("scanned unchanged ledger")):
                 panel = store.uncategorised(synthetic.OWNER)
             # The panel now groups eligible debits by merchant and currency.

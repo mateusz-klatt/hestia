@@ -810,7 +810,7 @@ export interface paths {
         };
         /**
          * Read the owner-private monthly budget dashboard
-         * @description Pure read-only single-snapshot monthly budget dashboard evaluated in Europe/Warsaw from one UTC instant. Computes booked configured start budget, adjusted category spending and limits, rent/mortgage pass-through, unresolved transfer and repayment candidate provisional flags, previous-month expected income estimates (including cross-account salary matching), and spending pace. Legacy card_exposure stays unavailable for 0.47.0 compatibility; additive card_debt computes credit card debt as max(0, credit_limit - ITAV) in the budget currency from owner-set limits and fresh ITAV balances. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients. From 0.113.0, X-Hestia-Contract-Version adds month_result, which says how to settle an ended month with savings, and savings_transfers, which says what moved to and from savings. Neither changes summary.remaining.
+         * @description Pure read-only single-snapshot monthly budget dashboard evaluated in Europe/Warsaw from one UTC instant. Computes booked configured start budget, adjusted category spending and limits, rent/mortgage pass-through, unresolved transfer and repayment candidate provisional flags, previous-month expected income estimates (including cross-account salary matching), and spending pace. Legacy card_exposure stays unavailable for 0.47.0 compatibility; additive card_debt computes credit card debt as max(0, credit_limit - ITAV) in the budget currency from owner-set limits and fresh ITAV balances. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients. From 0.113.0, X-Hestia-Contract-Version adds month_result, which says how to settle an ended month with savings, and savings_transfers, which says what moved to and from savings. Neither changes summary.remaining. From 0.116.0, X-Hestia-Contract-Version adds income_suggestions: payments that may belong to the month next to the one they count towards. Hestia never moves them by itself.
          */
         get: operations["getBudgetAnalyticsMonthlyBudget"];
         put?: never;
@@ -830,7 +830,7 @@ export interface paths {
         };
         /**
          * Read the owner-private monthly budget dashboard and chart series
-         * @description Pure read-only single-snapshot monthly budget dashboard and chart series evaluated in Europe/Warsaw from one UTC instant. Returns the MonthlyBudget dashboard alongside cumulative daily spending through cutoff and 6 or 12 historical monthly category/income buckets computed with each month's configured income window. Returns series=null when unconfigured. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients. From 0.113.0, X-Hestia-Contract-Version adds month_result, which says how to settle an ended month with savings, and savings_transfers, which says what moved to and from savings. Neither changes summary.remaining.
+         * @description Pure read-only single-snapshot monthly budget dashboard and chart series evaluated in Europe/Warsaw from one UTC instant. Returns the MonthlyBudget dashboard alongside cumulative daily spending through cutoff and 6 or 12 historical monthly category/income buckets computed with each month's configured income window. Returns series=null when unconfigured. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients. From 0.113.0, X-Hestia-Contract-Version adds month_result, which says how to settle an ended month with savings, and savings_transfers, which says what moved to and from savings. Neither changes summary.remaining. From 0.116.0, X-Hestia-Contract-Version adds income_suggestions: payments that may belong to the month next to the one they count towards. Hestia never moves them by itself.
          */
         get: operations["getBudgetAnalyticsMonthlyBudgetCharts"];
         put?: never;
@@ -4175,6 +4175,11 @@ export interface components {
         };
         /** BudgetAnalyticsAnnotation */
         BudgetAnalyticsAnnotation: {
+            /**
+             * Budget Period
+             * @description The month that somebody chose for this income. Omitted before 0.116.0.
+             */
+            budget_period?: string | null;
             /** Category Id */
             category_id: string | null;
             /** Display Label */
@@ -4194,6 +4199,11 @@ export interface components {
         BudgetAnalyticsAnnotationRequest: {
             /** Account Id */
             account_id: string;
+            /**
+             * Budget Period
+             * @description The month (YYYY-MM) that an income counts towards: one of counts_towards.choices. Null returns to the month of its date, omitted changes nothing. Requires 0.116.0.
+             */
+            budget_period?: string | null;
             /** Category Id */
             category_id: string | null;
             /** Entry Reference */
@@ -4228,6 +4238,11 @@ export interface components {
         BudgetAnalyticsAnnotationSaved: {
             /** Account Id */
             account_id: string;
+            /**
+             * Budget Period
+             * @description The month that somebody chose for this income. Omitted before 0.116.0.
+             */
+            budget_period?: string | null;
             /** Category Id */
             category_id: string | null;
             /** Changed */
@@ -4403,6 +4418,24 @@ export interface components {
              * @default null
              */
             parent_id: string | null;
+        };
+        /**
+         * BudgetAnalyticsCountsTowards
+         * @description The month (YYYY-MM) whose budget an income is part of.
+         */
+        BudgetAnalyticsCountsTowards: {
+            /**
+             * Automatic
+             * @description The month that the date alone gives. period differs if it was changed.
+             */
+            automatic: string;
+            /**
+             * Choices
+             * @description The months that annotation.budget_period accepts, in order.
+             */
+            choices: string[];
+            /** Period */
+            period: string;
         };
         /**
          * BudgetAnalyticsCurrency
@@ -4997,6 +5030,38 @@ export interface components {
             /** Currency */
             currency: string;
         };
+        /**
+         * BudgetAnalyticsIncomeSuggestion
+         * @description An income that may belong to another month: its payer paid twice for one month and not at all for the other.
+         *
+         *     To answer, send the annotation request with this annotation and fingerprint, and with suggested_period or period as
+         *     budget_period. Either one ends the suggestion.
+         */
+        BudgetAnalyticsIncomeSuggestion: {
+            /** Account Id */
+            account_id: string;
+            /** Amount */
+            amount: string;
+            annotation: components["schemas"]["BudgetAnalyticsAnnotation"];
+            /** Category Id */
+            category_id: string;
+            /** Entry Reference */
+            entry_reference: string;
+            /** Fingerprint */
+            fingerprint: string;
+            /**
+             * Period
+             * @description The month (YYYY-MM) that it counts towards now.
+             */
+            period: string;
+            /** Posted On */
+            posted_on: string;
+            /**
+             * Suggested Period
+             * @description The month without a payment, right before or after period.
+             */
+            suggested_period: string;
+        };
         /** BudgetAnalyticsLeg */
         BudgetAnalyticsLeg: {
             /** Account Id */
@@ -5545,6 +5610,11 @@ export interface components {
             expected_income: components["schemas"]["BudgetAnalyticsMonthlyBudgetExpectedIncome"] | null;
             /** @description The month-end forecast of the current month. Null for a past month, without a configured budget, and until there are 14 days of history. Omitted before 0.111.0. */
             forecast?: components["schemas"]["BudgetAnalyticsMonthForecast"] | null;
+            /**
+             * Income Suggestions
+             * @description Only those that concern the response's month, as period or as suggested_period. Omitted before 0.116.0.
+             */
+            income_suggestions?: components["schemas"]["BudgetAnalyticsIncomeSuggestion"][];
             /** @description The result of the ended month. Null without a configured budget, or if that month had no income in this currency. Omitted before 0.113.0. */
             month_result?: components["schemas"]["BudgetAnalyticsMonthResult"] | null;
             pace: components["schemas"]["BudgetAnalyticsMonthlyBudgetPace"] | null;
@@ -6685,6 +6755,8 @@ export interface components {
             counterparty_account?: string | null;
             /** Counterparty Account Key */
             counterparty_account_key?: string | null;
+            /** @description Null for an entry that isn't income of the monthly budget. Omitted before 0.116.0. */
+            counts_towards?: components["schemas"]["BudgetAnalyticsCountsTowards"] | null;
             /**
              * Credit Debit Indicator
              * @enum {string}
@@ -13616,7 +13688,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. budget_period, the month that an income counts towards, requires 0.116.0. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -16757,7 +16829,7 @@ export interface operations {
                 cursor?: string;
             };
             header?: {
-                /** @description Negotiate linked receipt summaries on transaction rows starting at 0.60.0. Earlier versions or an omitted header omit the receipt key entirely. */
+                /** @description Negotiate linked receipt summaries on transaction rows starting at 0.60.0. Earlier versions or an omitted header omit the receipt key entirely. From 0.116.0, counts_towards says which month's budget an income is part of. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -16852,7 +16924,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Negotiate linked receipt summaries on transaction rows starting at 0.60.0. Earlier versions or an omitted header omit the receipt key entirely. */
+                /** @description Negotiate linked receipt summaries on transaction rows starting at 0.60.0. Earlier versions or an omitted header omit the receipt key entirely. From 0.116.0, counts_towards says which month's budget an income is part of. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

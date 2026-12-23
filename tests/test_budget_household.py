@@ -620,6 +620,39 @@ class HouseholdAPITests(unittest.IsolatedAsyncioTestCase):
             "status": "unavailable", "to_savings": None, "from_savings": None, "net": None,
             "unknown": {"outgoing": "700", "incoming": "0"}})
 
+    async def test_spouse_sees_an_income_in_the_month_that_the_owner_chose(self):
+        from datetime import datetime, timezone
+        from hestia import api_contract
+        from hestia.budget import analytics_views
+
+        newest = {"X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION}
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetTransaction, (self.alice_id, "alice-entry"))
+            salary = json.loads(row.payload_json) | {
+                "entry_reference": "alice-salary", "amount": "100", "credit_debit_indicator": "CRDT",
+                "booking_date": "2026-11-24"}
+            session.add(db.BudgetTransaction(
+                account_id=self.alice_id, entry_reference="alice-salary", payload_json=json.dumps(salary),
+                observed_at=row.observed_at, uncertain=False, source=row.source, api_observed_at=row.api_observed_at))
+        config = json.dumps({"alice": {"income_category_ids": [self.salary["id"]], "income_window_start_day": 26}})
+        now = datetime(2026, 12, 3, 12, tzinfo=timezone.utc).timestamp()
+        store = BudgetAnalyticsStore(self.sessions, cursor_secret=SECRET)
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: config}), \
+                mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=now):
+            for version, (chosen, expected) in enumerate(((None, ["100", "0"]), ("2026-12", ["0", "100"]))):
+                store.annotate("alice", self.alice_id, "alice-salary", mode="manual", category_id=self.salary["id"],
+                               kind="income", expected_version=version, budget_period=chosen,
+                               expected_fingerprint=financial_fingerprint(salary))
+                found = []
+                for period in ("2026-11", "2026-12"):
+                    response = await self.fetch("monthly-budget", params={"period": period},
+                                                headers=self.grant_headers(extra=newest))
+                    spouse = await response.json()
+                    api_contract.BudgetHouseholdMonthlyBudget.model_validate(spouse)
+                    self.assertNotIn("income_suggestions", spouse["budget"])
+                    found.append(spouse["budget"]["summary"]["start_budget"])
+                self.assertEqual(found, expected)
+
     async def test_spouse_views_omit_counterparty_account_fields(self):
         mask = "PL** … 1234"
         digest = "cd" * 32

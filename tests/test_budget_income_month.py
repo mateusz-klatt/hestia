@@ -1,0 +1,552 @@
+"""The month that an income counts towards, chosen by the owner or suggested by Hestia (#562). Synthetic data only."""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+from alembic import command
+from alembic.autogenerate import compare_metadata
+from alembic.runtime.migration import MigrationContext
+from sqlalchemy.exc import IntegrityError
+
+from hestia import api_contract, db, web
+from hestia.budget import analytics_views as views
+from hestia.budget import month_budget
+from hestia.budget.analytics_core import AnalyticsError, financial_fingerprint
+from hestia.budget.config import BudgetConfigError
+from hestia.budget.normalize import AccountSnapshot, Snapshot
+from tests import test_budget_analytics_api as analytics_api_tests
+from tests import test_budget_api as fixture
+from tests import test_budget_cashflow as flow
+from tests import test_budget_money as overview
+from tests.migration_head import HEAD
+from tests.test_budget_analytics_store import AnalyticsCase
+from tests.test_budget_analytics_views import ProjectionCase
+from tests.test_budget_month import _tx
+from tests.test_budget_month_result import ResultCase, at, moving, spend
+from tests.test_budget_store import transaction
+
+# A salary of 8000 comes on the 28th. From the 26th on, an income is for the next month.
+SETTINGS = month_budget.MonthBudgetSettings(income_category_ids=("cat-salary",), income_window_start_day=26)
+TWO_KINDS = month_budget.MonthBudgetSettings(income_category_ids=("cat-gift", "cat-salary"), income_window_start_day=26)
+SALARY, EARLY = "2026-11-27", "2026-12-23"
+
+
+def annotated(chosen=None, stale=False):
+    return {"version": 1 if chosen or stale else 0, "mode": "auto", "category_id": None, "kind": "auto",
+            "stale": stale, "label": None, "budget_period": chosen}
+
+
+def paid(day, amount="8000", payer="Synthetic Employer", *, account="daily", chosen=None, stale=False,
+         category="cat-salary", kind="income"):
+    """A booked income. ``chosen`` is the month that the owner picked for it."""
+    return _tx(account, f"{payer}-{day}-{amount}", amount=amount, direction="CRDT", booking_date=day, kind=kind,
+               category_id=category, metadata={"debtor_name": payer}, annotation=annotated(chosen, stale),
+               observed_at=at("2026-09-01"))
+
+
+USUAL = (paid("2026-10-28"), paid(SALARY))
+
+
+class IncomeMonthCase(ResultCase):
+    def evaluate(self, *rows, settings=SETTINGS, charts=True, **options):
+        return super().evaluate(*rows, settings=settings, charts=charts, **options)
+
+    def income(self, *rows, today="2027-01-03", months=("2026-11", "2026-12", "2027-01")):
+        """The booked income of each month."""
+        return [self.evaluate(*rows, today=today, period=month)["summary"]["start_budget"] for month in months]
+
+
+class ChosenMonthTests(IncomeMonthCase):
+    def test_an_early_and_a_late_salary_move_and_come_back(self):
+        for name, rows, chosen, automatic, moved in (
+            ("early", lambda chosen: (*USUAL, paid(EARLY, "8100", chosen=chosen)), "2027-01",
+             ["8000", "16100", "0"], ["8000", "8000", "8100"]),
+            ("late", lambda chosen: (paid("2026-10-24"), paid("2026-11-26", "8100", chosen=chosen), paid("2026-12-24")),
+             "2026-11", ["0", "16100", "0"], ["8100", "8000", "0"]),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.income(*rows(None)), automatic)
+                self.assertEqual(self.income(*rows(chosen)), moved)
+
+    def test_a_changed_payment_goes_back_to_the_month_of_its_date(self):
+        moved = paid(EARLY, chosen="2027-01", stale=True)
+        self.assertEqual(self.income(*USUAL, moved), ["8000", "16000", "0"])
+
+    def test_only_the_budget_income_moves(self):
+        gift = paid(EARLY, "50", chosen="2027-01", category="cat-food")
+        refund = paid(EARLY, "50", chosen="2027-01", category="cat-food", kind="refund")
+        before = self.evaluate(*USUAL, period="2026-12")
+        self.assertEqual(self.evaluate(*USUAL, gift, period="2026-12")["summary"], before["summary"])
+        self.assertEqual(self.evaluate(*USUAL, refund, period="2026-12")["summary"]["spent"], "-50")
+
+    def test_the_history_shows_the_income_in_the_chosen_month(self):
+        def history(chosen):
+            rows = [*USUAL, paid(EARLY, chosen=chosen)]
+            series = month_budget.evaluate_monthly_budget_charts(
+                owner="owner", period="2027-01", currency="PLN", evaluated_at=at("2027-01-03"), transactions=rows,
+                transfers=(), scan_limited=False, categories=[{"id": name, "name": name} for name in
+                                                              ("cat-gift", "cat-salary")],
+                rules=(), identities={"daily": []}, limits=(), account_component_timestamps={"daily": at("2027-01-03")},
+                account_kinds={}, settings=SETTINGS, history=6, one_off_secret=b"synthetic")["series"]
+            return [json.dumps(series).count(f'"{amount}"') for amount in ("16000", "8000")]
+
+        self.assertGreater(history(None)[0], 0)
+        self.assertEqual(history("2027-01")[0], 0)
+        self.assertGreater(history("2027-01")[1], history(None)[1])
+
+
+class ExpectedIncomeTests(IncomeMonthCase):
+    def expected(self, *rows, today):
+        found = self.evaluate(*rows, today=today)["expected_income"]
+        return found["total"], [(item["amount"], item["expected_date"]) for item in found["items"]]
+
+    def test_an_early_salary_is_not_expected_again(self):
+        # Two payments for December and none for January make two salaries seem to be missing.
+        self.assertEqual(self.expected(*USUAL, paid(EARLY), today="2027-01-03")[0], "16000")
+        self.assertEqual(self.expected(*USUAL, paid(EARLY, chosen="2027-01"), today="2027-01-03"), ("0", []))
+
+    def test_an_unusual_pay_day_does_not_become_the_usual_one(self):
+        moved = paid(EARLY, chosen="2027-01")
+        self.assertEqual(self.expected(*USUAL, moved, today="2027-01-30"), ("0", []))
+        self.assertEqual(self.expected(*USUAL, moved, today="2027-02-01"), ("8000", [("8000", "2027-01-27")]))
+        # Another payer's date says nothing about it. Without an ordinary payment it is the nearest day of the window.
+        other = paid("2026-11-29", payer="Synthetic Office")
+        self.assertEqual(self.expected(other, moved, today="2027-02-01"), ("8000", [("8000", "2027-01-26")]))
+        late = paid("2026-12-27", chosen="2026-12")
+        self.assertEqual(self.expected(late, today="2027-01-03"), ("8000", [("8000", "2027-01-25")]))
+
+
+class SuggestionTests(IncomeMonthCase):
+    def suggestions(self, *rows, period="2026-12", today="2027-01-03", **options):
+        budget = month_budget.evaluate_monthly_budget(
+            owner="owner", period=period, currency="PLN", evaluated_at=at(today), transactions=rows, transfers=(),
+            scan_limited=False, categories=[{"id": name, "name": name, "archived": False} for name in
+                                            ("cat-gift", "cat-salary")],
+            rules=(), identities={"daily": [], "joint": []}, limits=(),
+            account_component_timestamps={"daily": at(today), "joint": at(today)}, account_kinds={},
+            **{"settings": SETTINGS, "include_income_suggestions": True, **options})
+        api_contract.BudgetAnalyticsMonthlyBudget.model_validate(json.loads(json.dumps(budget)))
+        return budget.get("income_suggestions")
+
+    def test_an_early_and_a_late_payment_are_suggested_in_both_months(self):
+        early = paid(EARLY, "4000.00")
+        late = paid("2026-11-26", "8100")
+        for name, rows, entry, target, amount in (
+            ("early", (*USUAL, early), early, "2027-01", "4000"),
+            ("late", (paid("2026-10-24"), late, paid("2026-12-24")), late, "2026-11", "8100"),
+        ):
+            with self.subTest(name):
+                expected = [{
+                    "account_id": "daily", "entry_reference": entry["entry_reference"],
+                    "fingerprint": entry["financial_fp"], "annotation": annotated(), "category_id": "cat-salary",
+                    "amount": amount, "posted_on": entry["payload"]["booking_date"], "period": "2026-12",
+                    "suggested_period": target}]
+                for month in ("2026-10", "2026-11", "2026-12", "2027-01"):
+                    self.assertEqual(self.suggestions(*rows, period=month),
+                                     expected if month in ("2026-12", target) else [], month)
+
+    def test_nothing_is_suggested_when_the_payments_look_right(self):
+        early = paid(EARLY)
+        for name, rows in {
+            "one payment a month": USUAL,
+            "the next month has its own": (*USUAL, early, paid("2026-12-28")),
+            "a small bonus": (*USUAL, paid(EARLY, "3999.99")),
+            "the same payer pays twice a month": (paid("2026-10-28"), paid("2026-11-12"), paid(SALARY), early),
+            "three payments": (*USUAL, paid("2026-12-10"), early),
+            "no earlier payment to compare with": (paid(SALARY), early),
+            "another payer": (*USUAL, paid(EARLY, payer="Synthetic Office")),
+            "another account": (*USUAL, paid(EARLY, account="joint")),
+            "payers without a name": (paid("2026-10-28", payer=""), paid(SALARY, payer=""), paid(EARLY, payer="")),
+            "no income of the budget": (*USUAL, paid(EARLY, kind="refund")),
+            "moved": (*USUAL, paid(EARLY, chosen="2027-01")),
+            "left where it is on purpose": (*USUAL, paid(EARLY, chosen="2026-12")),
+            "changed since it was annotated": (*USUAL, paid(EARLY, stale=True)),
+            "a late payment left on purpose": (
+                paid("2026-10-24"), paid("2026-11-26", chosen="2026-12"), paid("2026-12-24")),
+        }.items():
+            for month in ("2026-11", "2026-12", "2027-01"):
+                with self.subTest(name, month=month):
+                    self.assertEqual(self.suggestions(*rows, period=month), [])
+        self.assertEqual(self.suggestions(*USUAL, paid(EARLY, category="cat-gift"), settings=TWO_KINDS), [])
+
+    def test_a_moved_payment_counts_like_the_others(self):
+        # January has the early payment and an ordinary one, and none is left for February.
+        rows = (*USUAL, paid(EARLY, chosen="2027-01"), paid("2027-01-20"))
+        found = self.suggestions(*rows, period="2027-01", today="2027-01-30")
+        self.assertEqual([(item["posted_on"], item["suggested_period"]) for item in found], [("2027-01-20", "2027-02")])
+
+    def test_several_suggestions_are_in_the_order_of_the_dates(self):
+        rows = [paid(day, payer=payer) for payer, days in (
+            ("Synthetic Office", ("2026-10-28", SALARY, EARLY)),
+            ("Synthetic Employer", ("2026-10-27", SALARY, "2026-12-22"))) for day in days]
+        self.assertEqual([item["posted_on"] for item in self.suggestions(*rows)], ["2026-12-22", EARLY])
+
+    def test_they_are_only_there_for_who_asks_and_empty_without_a_configured_budget(self):
+        rows = (*USUAL, paid(EARLY))
+        self.assertIsNone(self.suggestions(*rows, include_income_suggestions=False))
+        self.assertEqual(self.suggestions(*rows, settings=None), [])
+
+
+class SettledMonthTests(IncomeMonthCase):
+    def test_moving_an_income_changes_what_an_ended_month_left(self):
+        spent = spend("7000", "2026-12-10")
+        settled = {"on": "2027-01-02", "amount": "9000"}
+        for chosen, mark, amount, move in ((None, None, "9000", moving("to_savings", "9000")),
+                                           ("2027-01", None, "1000", moving("to_savings", "1000")),
+                                           (None, settled, "9000", None),
+                                           # 8000 too much went to savings, because the salary was for January.
+                                           ("2027-01", settled, "1000", moving("from_savings", "8000"))):
+            with self.subTest(chosen=chosen, settled=mark):
+                result = self.evaluate(*USUAL, paid(EARLY, chosen=chosen), spent, settled=mark)["month_result"]
+                self.assertEqual((result["period"], result["amount"], result["move"], result["settled"]),
+                                 ("2026-12", amount, move, mark))
+
+
+class MoneyTests(unittest.TestCase):
+    """The overview's settings: income from the 18th on is for the next month."""
+
+    def left(self, *incomes, today="2026-12-19", fetched="2026-12-19", **changes):
+        now, fetched_at = at(today), at(fetched, 11)
+        coverage = {"balances_at": fetched_at, "transactions_at": fetched_at, "date_from": "2026-09-21",
+                    "date_to": fetched}
+        account = overview.account(
+            balances=[overview.balance("ITAV", "10000")], fetched_at=fetched_at, transactions_fetched_at=fetched_at,
+            **{"ledger_coverage": coverage, **changes})
+        rows = [overview.credit("6000", "salary", day) | {"annotation": annotated(chosen)} for day, chosen in incomes]
+        with mock.patch.object(overview, "NOW", now):
+            found = overview.evaluate([account], rows)["accounts"][0]
+        return found["for_later"], found["left_now"]
+
+    def test_an_income_moved_to_a_later_month_is_not_left_for_this_one(self):
+        self.assertEqual(self.left(("2026-12-15", None)), ("0", "10000"))
+        self.assertEqual(self.left(("2026-12-15", "2027-01")), ("6000", "4000"))
+        self.assertEqual(self.left(("2026-12-18", None)), ("6000", "4000"))
+        self.assertEqual(self.left(("2026-12-18", "2026-12")), ("0", "10000"))
+
+    def test_before_the_window_opens_the_balance_must_be_as_new_as_the_moved_income(self):
+        moved = ("2026-12-15", "2027-01")
+        self.assertEqual(self.left(moved, today="2026-12-16", fetched="2026-12-16"), ("6000", "4000"))
+        self.assertEqual(self.left(moved, today="2026-12-16", fetched="2026-12-14"), (None, None))
+        self.assertEqual(self.left(("2026-12-15", None), today="2026-12-16", fetched="2026-12-14"), ("0", "10000"))
+        # The transactions were read after the balance, so the payment may be missing in the balance.
+        self.assertEqual(self.left(moved, today="2026-12-16", fetched="2026-12-16", ledger_coverage=None), (None, None))
+
+
+class CashflowTests(unittest.TestCase):
+    """The projection's settings: income from the 18th on is for the next month. Today is 19 December."""
+
+    def salaries(self, *incomes):
+        rows = [flow._tx(f"salary-{day}", "6000.00", day) | {"annotation": annotated(chosen)}
+                for day, chosen in incomes]
+        found = flow._evaluate(transactions=rows, horizon_days=65)
+        dated = [(day["date"], event["budget_period"], event["amount"]) for day in found["days"]
+                 for event in day["events"] if event["source"] == "expected_income"]
+        return dated, "undated_expected_income" in found["freshness"]["reasons"]
+
+    def test_a_moved_salary_is_not_expected_again_and_keeps_the_usual_day(self):
+        before = (("2026-10-19", None), ("2026-11-19", None))
+        # Two salaries for December and none for January: Hestia can't tell when the next ones come.
+        self.assertEqual(self.salaries(*before, ("2026-12-16", None)), ([], True))
+        self.assertEqual(self.salaries(*before, ("2026-12-16", "2027-01")), (
+            [("2027-01-19", "2027-02", "6000"), ("2027-02-19", "2027-03", "6000")], False))
+
+
+class StoredCase(ProjectionCase):
+    """The salaries of November, December and January. The last one came on 23 December. Today is 3 January."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = at("2027-01-03")
+        views.clear_projection_cache()
+        self.addCleanup(views.clear_projection_cache)
+        self.salary = self.store.create_category("owner", "Synthetic salary")["id"]
+        for day in ("2026-10-28", SALARY, EARLY):
+            self.receive(day)
+        self.configure(26)
+
+    def receive(self, day, *, kind="income", category_id=None):
+        self.add_transaction("a", day, amount="8000", booking_date=day, credit_debit_indicator="CRDT")
+        self.metadata("a", day, {"debtor_name": "Synthetic Employer"})
+        self.annotation(reference=day, category_id=category_id or self.salary, kind=kind)
+
+    def configure(self, start_day):
+        config = {"owner": {"income_category_ids": [self.salary], "income_window_start_day": start_day}}
+        patcher = mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: json.dumps(config)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def choose(self, period, reference=EARLY, **changes):
+        """Choose the month in the way a client does: everything else stays as the ledger shows it."""
+        row = self.output(reference, include_income_months=True)
+        annotation = row["annotation"]
+        saved = self.store.annotate(
+            "owner", row["account_id"], reference, **{
+                "mode": annotation["mode"], "category_id": annotation["category_id"], "kind": annotation["kind"],
+                "expected_version": annotation["version"], "expected_fingerprint": row["fingerprint"],
+                "budget_period": period, **changes})
+        api_contract.BudgetAnalyticsAnnotationSaved.model_validate(saved)
+        return saved
+
+    def months(self):
+        return [self.store.monthly_budget("owner", period=period)["summary"]["start_budget"]
+                for period in ("2026-11", "2026-12", "2027-01")]
+
+    def suggestions(self, period="2026-12"):
+        options = {"period": period, "include_income_suggestions": True}
+        found = self.store.monthly_budget("owner", **options)
+        self.assertEqual(self.store.monthly_budget_charts("owner", **options)["budget"], found)
+        api_contract.BudgetAnalyticsMonthlyBudget.model_validate(json.loads(json.dumps(found)))
+        return found["income_suggestions"]
+
+    def counts_towards(self, reference=EARLY, **options):
+        row = self.output(reference, include_income_months=True, **options)
+        api_contract.BudgetAnalyticsTransaction.model_validate(json.loads(json.dumps(row)))
+        return row["annotation"]["budget_period"], row["counts_towards"]
+
+
+class ChoiceTests(StoredCase):
+    def test_the_suggestion_can_be_accepted_or_refused_and_the_choice_taken_back(self):
+        self.assertEqual(self.months(), ["8000", "16000", "0"])
+        suggestion, = self.suggestions()
+        self.assertEqual(self.suggestions("2027-01"), [suggestion])
+        row = self.output(EARLY)
+        self.assertEqual((suggestion["entry_reference"], suggestion["fingerprint"], suggestion["annotation"]),
+                         (EARLY, row["fingerprint"], row["annotation"] | {"budget_period": None}))
+        for period, months in ((suggestion["suggested_period"], ["8000", "8000", "8000"]),
+                               (suggestion["period"], ["8000", "16000", "0"])):
+            with self.subTest(period=period):
+                saved = self.choose(period)
+                self.assertEqual((saved["budget_period"], saved["changed"]), (period, True))
+                self.assertEqual((self.months(), self.suggestions(), self.suggestions("2027-01")), (months, [], []))
+        self.assertIsNone(self.choose(None)["budget_period"])
+        self.assertEqual(self.suggestions()[0]["entry_reference"], EARLY)
+
+    def test_the_transactions_say_which_month_an_income_counts_towards(self):
+        choices = ["2026-11", "2026-12", "2027-01"]
+        automatic = {"period": "2026-12", "automatic": "2026-12", "choices": choices}
+        self.assertEqual(self.counts_towards(), (None, automatic))
+        self.choose("2027-01")
+        moved = automatic | {"period": "2027-01"}
+        self.assertEqual(self.counts_towards(), ("2027-01", moved))
+        by_key, = self.store.transactions_by_keys(
+            "owner", row_keys=[f"{self.accounts['a']}/{EARLY}"], include_income_months=True)["transactions"]
+        self.assertEqual((by_key["annotation"]["budget_period"], by_key["counts_towards"]), ("2027-01", moved))
+        for row in (self.output(EARLY), self.store.transactions_by_keys(
+                "owner", row_keys=[f"{self.accounts['a']}/{EARLY}"])["transactions"][0]):
+            self.assertNotIn("counts_towards", row)
+            self.assertNotIn("budget_period", row["annotation"])
+
+    def test_a_broken_configuration_only_hides_the_months_in_the_list(self):
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: "{"}):
+            self.assertEqual(self.counts_towards(), (None, None))
+            self.assertRaises(BudgetConfigError, self.store.monthly_budget, "owner")
+
+    def test_a_choice_stays_valid_when_the_start_day_changes(self):
+        self.choose("2026-11")
+        self.configure(1)
+        self.assertEqual(self.counts_towards(), ("2026-11", {
+            "period": "2026-11", "automatic": "2026-12", "choices": ["2026-11", "2026-12", "2027-01"]}))
+        self.configure(20)
+        self.assertEqual(self.counts_towards(), ("2026-11", {
+            "period": "2026-11", "automatic": "2027-01", "choices": ["2026-11", "2026-12", "2027-01", "2027-02"]}))
+        self.assertFalse(self.choose("2026-11")["changed"])
+        self.assertTrue(self.choose("2026-11", mode="auto", category_id=None, kind="auto")["changed"])
+
+    def test_a_payment_that_changed_counts_towards_the_month_of_its_date(self):
+        self.rule(category=self.salary, kind="income", value="synthetic")
+        self.choose("2027-01", mode="auto", category_id=None, kind="auto")
+        self.assertEqual(self.months(), ["8000", "8000", "8000"])
+        self.change_transaction("a", EARLY, amount="8001", remittance_information=["Synthetic salary"])
+        self.assertEqual(self.months(), ["8000", "16001", "0"])
+        chosen, counted = self.counts_towards()
+        self.assertEqual((chosen, counted["period"], counted["automatic"]), ("2027-01", "2026-12", "2026-12"))
+        self.assertEqual(self.suggestions(), [])
+
+    def test_other_entries_do_not_count_towards_a_month(self):
+        other = self.store.create_category("owner", "Synthetic gifts")["id"]
+        self.receive("2026-12-02", category_id=other)
+        self.receive("2026-12-03", kind="refund")
+        for reference in ("2026-12-02", "2026-12-03"):
+            self.assertEqual(self.counts_towards(reference), (None, None))
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: ""}):
+            self.assertEqual(self.counts_towards(), (None, None))
+
+
+class StoreTests(AnalyticsCase):
+    """The entry "credit" of account b came on 2026-12-01."""
+
+    def setUp(self):
+        super().setUp()
+        config = json.dumps({"owner": {"income_category_ids": ["synthetic"], "income_window_start_day": 26}})
+        patcher = mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: config})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_a_month_needs_a_row_and_an_omitted_one_stays(self):
+        def save(version, **changes):
+            saved = self.annotation(account="b", reference="credit", mode="auto", expected_version=version, **changes)
+            return saved["changed"], saved["version"], saved["budget_period"], saved["label"]
+
+        self.assertEqual(save(0, budget_period=None), (False, 0, None, None))
+        self.assertEqual(self.rows(db.BudgetAnnotation), [])
+        self.assertEqual(save(0, budget_period="2026-11"), (True, 1, "2026-11", None))
+        self.assertEqual(save(1, budget_period="2026-11"), (False, 1, "2026-11", None))
+        self.assertEqual(save(1), (False, 1, "2026-11", None))
+        self.assertEqual(save(1, label="Synthetic"), (True, 2, "2026-11", "Synthetic"))
+        self.assertEqual(save(2, budget_period="2027-01"), (True, 3, "2027-01", "Synthetic"))
+        self.assertEqual(save(3, budget_period=None), (True, 4, None, "Synthetic"))
+        audit = [(json.loads(row.before_json or "{}") or {}, json.loads(row.after_json)) for row in
+                 self.rows(db.BudgetAnalyticsAudit)]
+        self.assertEqual([(before.get("budget_period"), after["budget_period"]) for before, after in audit],
+                         [(None, "2026-11"), ("2026-11", "2026-11"), ("2026-11", "2027-01"), ("2027-01", None)])
+
+    def test_only_an_income_can_be_moved_and_only_to_the_next_month(self):
+        self.add_transaction("b", "undated", credit_debit_indicator="CRDT", booking_date=None, value_date=None)
+        for reference, period in (("credit", "2026-10"), ("credit", "2027-02"), ("credit", "2026-13"),
+                                  ("credit", "december"), ("credit", ""), ("credit", 202612), ("undated", "2026-12")):
+            with self.subTest(reference=reference, period=period), self.assertRaises(AnalyticsError) as refused:
+                self.annotation(account="b", reference=reference, mode="auto", budget_period=period)
+            self.assertEqual((refused.exception.code, refused.exception.status),
+                             ("budget_analytics_invalid_request", 400))
+        with self.assertRaises(AnalyticsError):
+            self.annotation(account="a", reference="debit", mode="auto", budget_period="2026-12")
+        for config in ("", json.dumps({"other": {"income_category_ids": ["synthetic"]}})):
+            with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: config}), \
+                    self.assertRaises(AnalyticsError):
+                self.annotation(account="b", reference="credit", mode="auto", budget_period="2026-12")
+        self.assertEqual(self.rows(db.BudgetAnnotation), [])
+        for version, period in enumerate(("2026-11", "2026-12", "2027-01")):
+            self.assertEqual(self.annotation(account="b", reference="credit", mode="auto", expected_version=version,
+                                             budget_period=period)["budget_period"], period)
+
+
+class APITests(unittest.IsolatedAsyncioTestCase):
+    """A salary came on 23 December. Income from the 26th on is for the next month. Today is 3 January."""
+    base = analytics_api_tests.BudgetAnalyticsAPITests
+    rows, token, headers, get, post = base.rows, base.token, base.headers, base.get, base.post
+
+    async def asyncSetUp(self):
+        await self.base.asyncSetUp(self)
+        saved = await self.post("category-create", {"name": "Synthetic salary"})
+        self.category = (await saved.json())["category"]["id"]
+        self.salary = transaction("synthetic-salary", amount="8000", credit_debit_indicator="CRDT", booking_date=EARLY)
+        self.store.commit_snapshot("bank", Snapshot(web._now() + 31536000, (
+            AccountSnapshot(fixture.PRIVATE_A, (), (self.salary,)),
+            AccountSnapshot("ALICE-SYNTHETIC-CREDIT", (), (self.credit,))), "2026-01-01", "2026-12-31"))
+        config = {"alice": {"income_category_ids": [self.category], "income_window_start_day": 26}}
+        for patcher in (mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: json.dumps(config)}),
+                        mock.patch.object(views.BudgetAnalyticsViews, "_now", return_value=at("2027-01-03"))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    async def choose(self, version, expected_version, *, status=200, **changes):
+        response = await self.post("annotation", {
+            "account_id": self.alice_id, "entry_reference": "synthetic-salary", "mode": "manual", "kind": "income",
+            "category_id": self.category, "expected_version": expected_version,
+            "expected_fingerprint": financial_fingerprint(self.salary), **changes,
+        }, headers=self.headers(origin=True) | version)
+        body = await response.json()
+        self.assertEqual(response.status, status, body)
+        return body["error"] if status != 200 else body["annotation"]
+
+    async def read(self, version):
+        """The salary as both transaction lists show it, and the suggestions of the month and of its charts."""
+        headers = self.headers(origin=True) | version
+        found = [await self.get("transactions", params={"period": "2026-12"}, headers=headers),
+                 await self.post("transactions-by-keys", {"row_keys": [f"{self.alice_id}/synthetic-salary"]},
+                                 headers=headers)]
+        rows = []
+        for response in found:
+            body = await response.json()
+            api_contract.BudgetAnalyticsTransactions.model_validate(body)
+            row, = [item for item in body["transactions"] if item["entry_reference"] == "synthetic-salary"]
+            rows.append((row["annotation"].get("budget_period", "absent"), row.get("counts_towards", "absent")))
+        self.assertEqual(rows[0], rows[1])
+        month = await (await self.get("monthly-budget", headers=headers)).json()
+        charts = await (await self.get("monthly-budget/charts", headers=headers)).json()
+        self.assertEqual(month.get("income_suggestions"), charts["budget"].get("income_suggestions"))
+        return *rows[0], month["summary"]["start_budget"], month.get("income_suggestions", "absent")
+
+    async def test_older_versions_neither_see_nor_change_the_month(self):
+        header = "X-Hestia-Contract-Version"
+        newer = {header: api_contract.INCOME_MONTH_VERSION_LABEL}
+        older = ({}, {header: "0.60.0"}, {header: "0.{}.0".format(api_contract.INCOME_MONTH_VERSION[1] - 1)})
+        for version in older:
+            for value in ("2027-01", None):
+                self.assertEqual(await self.choose(version, 0, status=400, budget_period=value),
+                                 "budget_analytics_invalid_request")
+        self.assertEqual(await self.choose(newer, 0, status=400, budget_period="2026-13"), "budget_invalid_request")
+        self.assertEqual(self.rows(db.BudgetAnnotation), [])
+        self.assertIsNone((await self.choose(newer, 0))["budget_period"])
+        counted = {"period": "2026-12", "automatic": "2026-12", "choices": ["2026-11", "2026-12", "2027-01"]}
+        self.assertEqual(await self.read(newer), (None, counted, "0", []))
+        saved = await self.choose(newer, 1, budget_period="2027-01")
+        self.assertEqual((saved["budget_period"], saved["version"]), ("2027-01", 2))
+        self.assertEqual(await self.read(newer), ("2027-01", counted | {"period": "2027-01"}, "8000", []))
+        for version, options in enumerate(older, start=2):
+            # The older client changes something else, and the month stays.
+            answer = await self.choose(options, version, label=f"Synthetic {version}")
+            self.assertEqual((answer["changed"], "budget_period" in answer), (True, False))
+            self.assertEqual(await self.read(options), ("absent", "absent", "8000", "absent"))
+        self.assertEqual([row.budget_period for row in self.rows(db.BudgetAnnotation)], ["2027-01"])
+
+
+class MigrationTests(unittest.TestCase):
+    def test_the_column_is_added_in_place_and_accepts_only_months(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        engine = db.make_engine(Path(directory.name) / "synthetic.db")
+        self.addCleanup(engine.dispose)
+
+        def migrate(step, revision):
+            with engine.begin() as connection:
+                step(db._alembic_config(connection), revision)
+
+        def run(statement):
+            with engine.begin() as connection:
+                result = connection.exec_driver_sql(statement)
+                return result.fetchall() if result.returns_rows else None
+
+        def schema():
+            return run("SELECT type, name, sql FROM sqlite_master WHERE tbl_name = 'budget_annotations' ORDER BY name")
+
+        migrate(command.upgrade, "0061")
+        for statement in (
+            "users (username, password_hash, role) VALUES ('alice', 'h', 'admin')",
+            "budget_connections (id, owner, application_id, bank_name, country, enabled, next_attempt, failures) "
+            "VALUES ('c1', 'alice', 'app', 'bank', 'PL', 1, 0, 0)",
+            "budget_accounts (id, connection_id, owner, identification_hash, enabled, balances_json) "
+            "VALUES ('a1', 'c1', 'alice', 'hash', 1, '[]')",
+            "budget_transactions (account_id, entry_reference, payload_json, observed_at, uncertain) "
+            "VALUES ('a1', 'kept', '{}', 1, 0)",
+            "budget_annotations (account_id, entry_reference, owner, mode, category_id, kind, ledger_fingerprint, "
+            "version, updated_at, label) "
+            "VALUES ('a1', 'kept', 'alice', 'manual', NULL, 'income', 'fp', 3, 1, 'Synthetic')",
+        ):
+            run("INSERT INTO " + statement)
+        before, row = schema(), run("SELECT * FROM budget_annotations")
+        triggers = [item for item in before if item[0] == "trigger"]
+        self.assertTrue(triggers)
+        migrate(command.upgrade, "0062")
+        self.assertEqual(run("SELECT * FROM budget_annotations"), [(*row[0], None)])
+        self.assertEqual([item for item in schema() if item[0] == "trigger"], triggers)
+        for value in ("'2026-01'", "'2026-12'", "NULL"):
+            run(f"UPDATE budget_annotations SET budget_period = {value}")
+        for value in ("''", "'2026-00'", "'2026-13'", "'2026-1'", "'2026-1x'", "'x026-10'", "'2026-10-01'", "'202610'"):
+            with self.subTest(value=value), self.assertRaises(IntegrityError):
+                run(f"UPDATE budget_annotations SET budget_period = {value}")
+        with engine.connect() as connection:
+            context = MigrationContext.configure(connection, opts={"compare_type": True})
+            self.assertEqual(compare_metadata(context, db.Base.metadata), [])
+        migrate(command.downgrade, "0061")
+        self.assertEqual((schema(), run("SELECT * FROM budget_annotations")), (before, row))
+        migrate(command.upgrade, HEAD)
+
+
+if __name__ == "__main__":
+    unittest.main()

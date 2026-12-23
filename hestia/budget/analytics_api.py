@@ -107,7 +107,7 @@ _MONTH_PACE_EVIDENCE_VERSION = (0, 80, 0)
 _MORTGAGE_AUTO_PAID_VERSION = (0, 88, 0)
 _EXPECTED_RENT_PASS_THROUGH_VERSION = (0, 89, 0)
 _NEGOTIATED_OPS = frozenset({
-    "inbox", "inbox-mark", "transactions", _TRANSACTIONS_BY_KEYS_OP, "mortgages",
+    "inbox", "inbox-mark", "transactions", _TRANSACTIONS_BY_KEYS_OP, "annotation", "mortgages",
     _MORTGAGE_CANDIDATES_OP, "mortgage-save", "forecast", "recurring", "quarantine", _UNCATEGORISED_OP,
     _MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP, _MONEY_OP, *_QUARANTINE_WRITES,
 })
@@ -424,7 +424,8 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                 if operation == "inbox":
                     query = {**query, "include_appointments": version >= _APPOINTMENTS_INBOX_VERSION}
                 elif operation == "transactions" and version >= _LINK_INDICATORS_VERSION:
-                    query = {**query, "include_receipts": True}
+                    query = {**query, "include_receipts": True,
+                             "include_income_months": version >= api_contract.INCOME_MONTH_VERSION}
                 elif operation == "quarantine" and version >= _QUARANTINE_DISMISS_VERSION:
                     query["include_import_keys"] = True
                 elif operation == "recurring" and version >= _MONTH_PACE_EVIDENCE_VERSION:
@@ -437,6 +438,8 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                         query["include_forecast"] = True
                     if version >= api_contract.MONTH_RESULT_VERSION:
                         query["include_month_result"] = True
+                    if version >= api_contract.INCOME_MONTH_VERSION:
+                        query["include_income_suggestions"] = True
                 elif operation in ("mortgages", "forecast"):
                     query = {**query, "include_match_references": version >= _MORTGAGE_REFERENCES_VERSION}
                     if operation == "mortgages":
@@ -474,7 +477,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                 model = (api_contract.BudgetAnalyticsTransactionsByKeysRequest
                          if operation == _TRANSACTIONS_BY_KEYS_OP else WRITES[operation][0])
                 parsed = model.model_validate(body)
-                # Annotation: an omitted label stays, and null or "" clears it. Category update: an omitted
+                # Annotation: an omitted label or month stays, and null or "" clears it. Category update: an omitted
                 # parent_id stays, and null detaches. An omitted mortgage match_references keeps the links.
                 values = ({"entries": body["entries"]} if operation == "translation-import"
                           else parsed.model_dump(
@@ -483,8 +486,12 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                     values["include_appointments"] = version >= _APPOINTMENTS_INBOX_VERSION
                 elif operation == _TRANSACTIONS_BY_KEYS_OP and version >= _LINK_INDICATORS_VERSION:
                     values["include_receipts"] = True
+                    values["include_income_months"] = version >= api_contract.INCOME_MONTH_VERSION
                 elif (operation == "mortgage-save" and "match_references" in values
                       and version < _MORTGAGE_REFERENCES_VERSION):
+                    raise AnalyticsError()
+                elif (operation == "annotation" and "budget_period" in values
+                      and version < api_contract.INCOME_MONTH_VERSION):
                     raise AnalyticsError()
                 owner = api._principal(request, auth_enabled)
                 secret = api._secret(session_secret)
@@ -505,6 +512,8 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                         slot.schedule_owners(committed_owners)
                     if operation == "mortgage-save" and version < _MORTGAGE_REFERENCES_VERSION:
                         result["schedule"].pop("match_references", None)
+                    if operation == "annotation" and version < api_contract.INCOME_MONTH_VERSION:
+                        del result["annotation"]["budget_period"]
             return web.json_response(result, headers=api.PRIVATE_HEADERS)
         except AnalyticsError as exc:
             return api._error(exc.status, exc.code)

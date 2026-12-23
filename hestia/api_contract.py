@@ -316,7 +316,12 @@ MONTH_RESULT_VERSION = tuple(int(part) for part in MONTH_RESULT_VERSION_LABEL.sp
 #          X-Hestia-Contract-Version. No migration.
 RECEIPT_CANDIDATE_TEXT_VERSION_LABEL = "0.114.0"
 RECEIPT_CANDIDATE_TEXT_VERSION = tuple(int(part) for part in RECEIPT_CANDIDATE_TEXT_VERSION_LABEL.split("."))
-CONTRACT_VERSION = RECEIPT_CANDIDATE_TEXT_VERSION_LABEL
+# 0.116.0: the month that an income counts towards (#562): ``budget_period`` on the annotation, ``counts_towards`` on
+#          the transactions and ``income_suggestions`` on the monthly budget, negotiated via X-Hestia-Contract-Version
+#          (migration 0062).
+INCOME_MONTH_VERSION_LABEL = "0.116.0"
+INCOME_MONTH_VERSION = tuple(int(part) for part in INCOME_MONTH_VERSION_LABEL.split("."))
+CONTRACT_VERSION = INCOME_MONTH_VERSION_LABEL
 _MONTH_FORECAST_NOTE = (
     f" From {MONTH_FORECAST_VERSION_LABEL}, X-Hestia-Contract-Version adds forecast to the current month: what will be "
     "left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.")
@@ -325,6 +330,9 @@ _MONTH_RESULT_NOTE = (
     "month with savings, and savings_transfers, which says what moved to and from savings. Neither changes "
     "summary.remaining.")
 _MCP_AUTOMATIONS_NOTE = f" Likewise for allow_automations: {MCP_AUTOMATIONS_VERSION_LABEL} or later."
+_INCOME_MONTH_NOTE = (
+    f" From {INCOME_MONTH_VERSION_LABEL}, X-Hestia-Contract-Version adds income_suggestions: payments that may belong "
+    "to the month next to the one they count towards. Hestia never moves them by itself.")
 OPENAPI_PATH = Path(__file__).resolve().parent.parent / "docs" / "api" / "openapi.json"
 
 # De-duplicated string literals (SonarPython S1192): the OpenAPI content-type, the paths reused
@@ -2638,6 +2646,10 @@ class BudgetAnalyticsAnnotationRequest(BaseModel):
     # Omitted leaves the stored label unchanged. Null or blank clears it. The default stays out of the
     # schema so generated clients treat the field as optional.
     label: Annotated[str | None, Field(max_length=80, json_schema_extra=_OMIT)] = None
+    budget_period: Annotated[str | None, Field(
+        pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$", json_schema_extra=_OMIT,
+        description="The month (YYYY-MM) that an income counts towards: one of counts_towards.choices. Null returns to "
+                    f"the month of its date, omitted changes nothing. Requires {INCOME_MONTH_VERSION_LABEL}.")] = None
 
 
 class BudgetCategoryTranslationDeleteRequest(BaseModel):
@@ -2843,6 +2855,11 @@ class BudgetAnalyticsCategoryColorSpreadResult(BaseModel):
     categories: list[BudgetAnalyticsCategory]
 
 
+_AnnotationBudgetPeriod = Annotated[str | None, Field(
+    default=None, json_schema_extra=_OMIT,
+    description=f"The month that somebody chose for this income. Omitted before {INCOME_MONTH_VERSION_LABEL}.")]
+
+
 class BudgetAnalyticsAnnotationSaved(BaseModel):
     model_config = _READ
     account_id: str
@@ -2855,6 +2872,7 @@ class BudgetAnalyticsAnnotationSaved(BaseModel):
     updated_at: float | None
     label: Annotated[str | None, Field(json_schema_extra=_OMIT)] = None
     display_label: Annotated[str | None, Field(default=None, json_schema_extra=_OMIT)] = None
+    budget_period: _AnnotationBudgetPeriod = None
     changed: bool
 
 
@@ -2970,6 +2988,16 @@ class BudgetAnalyticsAnnotation(BaseModel):
     stale: bool
     label: Annotated[str | None, Field(json_schema_extra=_OMIT)] = None
     display_label: Annotated[str | None, Field(default=None, json_schema_extra=_OMIT)] = None
+    budget_period: _AnnotationBudgetPeriod = None
+
+
+class BudgetAnalyticsCountsTowards(BaseModel):
+    """The month (YYYY-MM) whose budget an income is part of."""
+    model_config = _READ
+    period: str
+    automatic: Annotated[str, Field(
+        description="The month that the date alone gives. period differs if it was changed.")]
+    choices: Annotated[list[str], Field(description="The months that annotation.budget_period accepts, in order.")]
 
 
 class BudgetAnalyticsEffective(BaseModel):
@@ -3018,6 +3046,10 @@ class BudgetAnalyticsTransaction(BudgetTransaction):
     counterparty_account: Annotated[str | None, Field(json_schema_extra=_OMIT)] = None
     transfer: BudgetAnalyticsTransactionTransfer
     receipt: Annotated[BudgetAnalyticsTransactionReceipt | None, Field(default=None, json_schema_extra=_OMIT)] = None
+    counts_towards: Annotated[BudgetAnalyticsCountsTowards | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="Null for an entry that isn't income of the monthly budget. "
+                    f"Omitted before {INCOME_MONTH_VERSION_LABEL}.")] = None
 
 
 class BudgetAnalyticsPeriod(BaseModel):
@@ -4156,6 +4188,24 @@ class BudgetAnalyticsSavingsTransfers(BaseModel):
     unknown: BudgetAnalyticsSavingsUnknown
 
 
+class BudgetAnalyticsIncomeSuggestion(BaseModel):
+    """An income that may belong to another month: its payer paid twice for one month and not at all for the other.
+
+    To answer, send the annotation request with this annotation and fingerprint, and with suggested_period or period as
+    budget_period. Either one ends the suggestion.
+    """
+    model_config = _READ
+    account_id: str
+    entry_reference: str
+    fingerprint: str
+    annotation: BudgetAnalyticsAnnotation
+    category_id: str
+    amount: BudgetAnalyticsMonthlyBudgetMoney
+    posted_on: str
+    period: Annotated[str, Field(description="The month (YYYY-MM) that it counts towards now.")]
+    suggested_period: Annotated[str, Field(description="The month without a payment, right before or after period.")]
+
+
 class BudgetAnalyticsMonthlyBudget(BaseModel):
     """Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot."""
     model_config = _READ
@@ -4190,6 +4240,10 @@ class BudgetAnalyticsMonthlyBudget(BaseModel):
             f"currency. Omitted before {MONTH_RESULT_VERSION_LABEL}."))] = None
     savings_transfers: Annotated[BudgetAnalyticsSavingsTransfers, Field(
         default=None, json_schema_extra=_OMIT, description=f"Omitted before {MONTH_RESULT_VERSION_LABEL}.")] = None
+    income_suggestions: Annotated[list[BudgetAnalyticsIncomeSuggestion], Field(
+        default=None, json_schema_extra=_OMIT, description=(
+            "Only those that concern the response's month, as period or as suggested_period. "
+            f"Omitted before {INCOME_MONTH_VERSION_LABEL}."))] = None
 
 
 class BudgetAnalyticsMonthSettlement(BaseModel):
@@ -7868,7 +7922,9 @@ def _analytics_paths():
     tx_contract_version = {
         "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
         "description": "Negotiate linked receipt summaries on transaction rows starting at 0.60.0. "
-                       "Earlier versions or an omitted header omit the receipt key entirely.",
+                       "Earlier versions or an omitted header omit the receipt key entirely. "
+                       f"From {INCOME_MONTH_VERSION_LABEL}, counts_towards says which month's budget an income is "
+                       "part of.",
         "schema": {"type": "string", "pattern": r"^0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$"},
     }
     quarantine_contract_version = {
@@ -7988,6 +8044,7 @@ def _analytics_paths():
             "for 0.47.0 compatibility; additive card_debt computes credit card debt as max(0, credit_limit - ITAV) "
             "in the budget currency from owner-set limits and fresh ITAV balances. "
             "Makes no bank requests and no database writes." + _MONTH_FORECAST_NOTE + _MONTH_RESULT_NOTE
+            + _INCOME_MONTH_NOTE
         )),
         "money": ("Read the money on the selected accounts", (
             f"Available from {MONEY_VERSION_LABEL}. Returns each selected account with its available and booked "
@@ -8001,7 +8058,7 @@ def _analytics_paths():
             "from one UTC instant. Returns the MonthlyBudget dashboard alongside cumulative daily spending through "
             "cutoff and 6 or 12 historical monthly category/income buckets computed with each month's configured income "
             "window. Returns series=null when unconfigured. Makes no bank requests and no database writes."
-            + _MONTH_FORECAST_NOTE + _MONTH_RESULT_NOTE
+            + _MONTH_FORECAST_NOTE + _MONTH_RESULT_NOTE + _INCOME_MONTH_NOTE
         )),
     }
     for path, (summary, description) in read_overrides.items():
@@ -8093,6 +8150,8 @@ def _analytics_paths():
             }],
             "requestBody": {"required": True, "content": {_APP_JSON: {"schema": _ref(request)}}},
             "responses": _analytics_responses(model)}}
+    paths[prefix + "annotation"]["post"]["parameters"][0]["description"] += (
+        f" budget_period, the month that an income counts towards, requires {INCOME_MONTH_VERSION_LABEL}.")
     paths[prefix + "mortgage-save"]["post"]["parameters"] = [{
         **mortgage_contract_version,
         "description": mortgage_contract_version["description"] + _ANALYTICS_EDIT_VERSION_NOTE,
