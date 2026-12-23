@@ -14,12 +14,14 @@ from hestia.budget.gmail_store import GmailStore, PendingMessage
 from hestia.budget.jobs import BudgetJobRunner
 from hestia.budget.normalize import AccountSnapshot, Snapshot
 from hestia.budget.receipt_transaction_search import ReceiptTransactionSearch
+from hestia.budget.views import BudgetHTTPStore
 from tests.test_budget_analytics_store import AnalyticsCase
 
 OWNER = "owner"
 SHOP = "Cedar Tools"
 DAY = "2026-11-23"
 CARD_LINES = ["Płatność kartą", SHOP]
+POSTPONED = "WARNING:hestia.budget.store:Receipt link check postponed (%s)"
 
 
 class Crash(BaseException):
@@ -302,10 +304,10 @@ class ReceiptWriteLockTests(AnalyticsCase):
         with mock.patch.object(store_module, "reconcile_receipt_links", side_effect=busy), \
                 self.assertLogs("hestia.budget.store", "WARNING") as captured:
             self.commit_bank(debit, {**debit, "entry_reference": "twin"})
-        self.assertEqual(captured.output,
-                         ["WARNING:hestia.budget.store:Receipt link check postponed (OperationalError)"])
+        self.assertEqual(captured.output, [POSTPONED % "OperationalError"])
         self.assertIsNotNone(self.transaction(reference="twin"))
         self.assertEqual(len(self.unchecked()), 1)
+        self.now += 60
         self.store.check_receipt_links()
         self.assertEqual(self.saved(), {"TEST/1": ("needs_review", "7.5", "sale", 3)})
         self.assertEqual(self.unchecked(), [])
@@ -342,3 +344,141 @@ class ReceiptWriteLockTests(AnalyticsCase):
         self.assertEqual({(status, version) for status, _, _, version in self.saved().values()}, {("needs_review", 2)})
         audits = [row.subject_id for row in self.rows(db.BudgetAnalyticsAudit) if row.action == "source_changed"]
         self.assertEqual(sorted(audits), sorted(f"receipt-{number}" for number in range(count)))
+
+    # A link check that keeps failing (#620)
+
+    @contextmanager
+    def failing_links(self, broken_owner=OWNER):
+        """No check of this owner's links succeeds. Collects the minutes at which one was tried."""
+        start, tries, scan = self.now, [], store_module.outdated_receipt_links
+
+        def broken(session, owner):
+            if owner != broken_owner:
+                return scan(session, owner)
+            tries.append((self.now - start) / 60)
+            raise ValueError(f"private details of {owner}")
+
+        with mock.patch.object(store_module, "outdated_receipt_links", broken), \
+                self.assertLogs("hestia.budget.store", "WARNING") as captured:
+            yield tries
+        self.assertEqual(captured.output, [POSTPONED % "ValueError"] * len(tries))
+
+    def idle(self, minutes):
+        """What the job runner does each minute while no job waits."""
+        runner = BudgetJobRunner(self.path, clock=lambda: self.now, config_loader=lambda: self.config)
+        for _ in range(minutes):
+            self.now += 60
+            self.assertIsNone(runner.step())
+
+    def shown(self, owner=OWNER):
+        store = BudgetHTTPStore(self.sessions, clock=lambda: self.now, cursor_secret=b"write-lock-test")
+        return store.receipt_link_check_failing(owner)
+
+    def leave_links_unchecked(self, *transactions):
+        """The process ends after the bank import, before it has checked the links."""
+        with mock.patch.object(store_module, "outdated_receipt_links", side_effect=Crash), self.assertRaises(Crash):
+            self.commit_bank(*transactions)
+
+    def test_a_link_check_that_always_fails_is_tried_less_and_less_often(self):
+        debit = self.link_automatically()
+        with self.failing_links() as tries:
+            self.commit_bank(debit)
+            self.idle(160)
+        self.assertEqual(tries, [0, 1, 6, 36, 96, 156])
+
+    def test_a_failing_link_check_is_shown_until_it_succeeds(self):
+        debit = self.link_automatically()
+        twin = {**debit, "entry_reference": "twin"}
+        self.assertFalse(self.shown())
+        with self.failing_links():
+            self.commit_bank(debit, twin)
+            self.idle(5)
+            self.assertFalse(self.shown())
+            self.idle(1)
+            self.assertTrue(self.shown())
+        self.idle(29)
+        self.assertTrue(self.shown())
+        self.assertEqual(self.saved(), {"TEST/1": ("confirmed", "7.5", "sale", 2)})
+        self.idle(1)
+        self.assertFalse(self.shown())
+        self.assertEqual(self.saved(), {"TEST/1": ("needs_review", "7.5", "sale", 3)})
+        self.assertEqual(self.unchecked(), [])
+        with self.failing_links():
+            self.commit_bank(debit, twin)
+        self.assertFalse(self.shown())  # A success ends the count.
+
+    def test_a_new_bank_import_checks_the_links_again_at_once(self):
+        debit = self.link_automatically()
+        with self.failing_links() as tries:
+            self.commit_bank(debit)
+            self.idle(10)
+            self.assertTrue(self.shown())
+            self.commit_bank(debit)
+            self.assertTrue(self.shown())  # Only a successful check may end the warning.
+            self.idle(10)
+        self.assertEqual(tries, [0, 1, 6, 10, 11, 16])
+        self.commit_bank(debit)
+        self.assertFalse(self.shown())
+        self.assertEqual(self.unchecked(), [])
+
+    def test_a_failing_link_check_does_not_affect_another_owner(self):
+        debit = self.link_automatically()
+        with self.failing_links("other") as tries:
+            self.store.commit_snapshot("other-bank", Snapshot(
+                self.now + 10000, (AccountSnapshot("foreign", None, ()),), "2026-01-01", "2026-12-31"))
+            self.idle(35)
+            self.leave_links_unchecked(debit, {**debit, "entry_reference": "twin"})
+            self.idle(1)
+        # Both checks were due in the last round, and the failing one came first.
+        self.assertEqual(tries, [0, 1, 6, 36])
+        self.assertEqual(self.saved(), {"TEST/1": ("needs_review", "7.5", "sale", 3)})
+        self.assertEqual(self.unchecked(), [])
+        self.assertEqual((self.shown("other"), self.shown()), (True, False))
+
+    def test_a_changed_clock_brings_one_early_link_check(self):
+        debit = self.link_automatically()
+        with self.failing_links() as tries:
+            self.commit_bank(debit)
+            self.idle(40)
+            self.assertEqual(len(tries), 4)  # The next one follows after an hour.
+            for count, hours in enumerate((-1, -24 * 365, 24 * 365), 5):
+                self.now += hours * 3600
+                self.idle(30)
+                self.assertEqual(len(tries), count, hours)
+
+    def test_a_link_check_failure_that_cannot_be_saved_is_not_counted(self):
+        debit = self.link_automatically()
+        self.leave_links_unchecked(debit)
+        mark = self.unchecked()
+        busy = OperationalError("BEGIN IMMEDIATE", {}, sqlite3.OperationalError("database is locked"))
+        with mock.patch.object(self.store, "transaction", side_effect=busy), \
+                self.assertLogs("hestia.budget.store", "WARNING") as captured:
+            self.store.check_receipt_links()
+        self.assertEqual(captured.output, [POSTPONED % "OperationalError"])
+        self.assertEqual(self.unchecked(), mark)
+        self.store.check_receipt_links()
+        self.assertEqual(self.unchecked(), [])
+
+    def test_a_failed_link_check_keeps_the_mark_of_a_newer_bank_import(self):
+        debit = self.link_automatically()
+
+        def import_again(_session, _owner):
+            with self.sessions.begin() as session:
+                session.merge(db.AppMeta(key="budget_receipt_links_unchecked:owner", value="newer"))
+            raise ValueError
+
+        with mock.patch.object(store_module, "outdated_receipt_links", import_again), \
+                self.assertLogs("hestia.budget.store", "WARNING"):
+            self.commit_bank(debit)
+        self.assertEqual(self.unchecked(), ["newer"])
+
+    def test_the_mark_of_an_older_version_counts_no_failures(self):
+        with self.sessions.begin() as session:
+            session.add(db.AppMeta(key="budget_receipt_links_unchecked:owner",
+                                   value="00000000-0000-4000-8000-000000000000"))
+        self.assertFalse(self.shown())
+        with self.failing_links() as tries:
+            self.store.check_receipt_links()
+            self.idle(6)
+        self.assertEqual(tries, [0, 1, 6])
+        self.assertTrue(self.shown())

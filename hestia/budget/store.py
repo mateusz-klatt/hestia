@@ -10,9 +10,9 @@ import time
 from types import MappingProxyType
 import uuid
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, select, text, update
 
 from .. import authz, store_sql
 from ..db import BudgetAccount as Account, BudgetConnection as Connection
@@ -40,6 +40,10 @@ MAX_CREDIT_LIMIT_CHARS = 80
 CREDIT_LIMIT_META_PREFIX = "budget_account_credit_limit:"
 LEDGER_COVERAGE_META_PREFIX = "budget_account_ledger_coverage:"
 RECEIPT_LINKS_META_PREFIX = "budget_receipt_links_unchecked:"
+# Seconds to wait after the first, second, third and every later failed link check.
+RECEIPT_LINK_WAITS = (60, 300, 1800, 3600)
+# The owner sees the problem after this many failed link checks in a row.
+RECEIPT_LINK_FAILURES_SHOWN = 3
 # Comparing one link again can take up to 20 ms of the write lock.
 RECEIPT_LINK_BATCH = 10
 # A connection that waits for the write lock looks again every 100 ms. It would miss a shorter gap between two
@@ -80,6 +84,29 @@ class BudgetPausedError(BudgetStoreError):
 
 def _json(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def _link_check_state(value):
+    """What the mark of an unfinished link check says about failures. An older version saved only an id."""
+    try:
+        return json.loads(value)
+    except ValueError:
+        return {"failures": 0, "failed_at": None, "shown": False}
+
+
+def _link_check_waits(value, now):
+    state = _link_check_state(value)
+    if state["failed_at"] is None:
+        return False
+    wait = RECEIPT_LINK_WAITS[min(state["failures"], len(RECEIPT_LINK_WAITS)) - 1]
+    # If the clock was set back, the check is due. Otherwise it could wait much longer than planned.
+    return 0 <= now - state["failed_at"] < wait
+
+
+def link_check_failing(session, owner):
+    """Whether the owner should know that links between receipts and payments may be out of date."""
+    mark = session.get(AppMeta, RECEIPT_LINKS_META_PREFIX + owner)
+    return mark is not None and _link_check_state(mark.value)["shown"]
 
 
 def credit_limit_meta_key(account_id: str) -> str:
@@ -747,17 +774,21 @@ class BudgetStore:
                     set_diagnostic(row)
             reconcile_transfers(session, row.owner, now)
             # Comparing the receipt links is slow, so it follows without the write lock. The mark survives a crash.
-            mark = RECEIPT_LINKS_META_PREFIX + row.owner, str(uuid.uuid4())
+            # The waits start again with each import, but a problem stays visible until a check succeeds.
+            mark = RECEIPT_LINKS_META_PREFIX + row.owner, _json({
+                "id": str(uuid.uuid4()), "failures": 0, "failed_at": None,
+                "shown": link_check_failing(session, row.owner)})
             session.merge(AppMeta(key=mark[0], value=mark[1]))
         self._check_receipt_links(*mark)
 
     def check_receipt_links(self):
-        """Finish the receipt link checks that saved snapshots still need after a crash or a failure."""
+        """Finish the link checks that saved snapshots still need after a crash or a failure, once they are due."""
         with self.sessions() as session:
             marks = session.execute(select(AppMeta.key, AppMeta.value).where(
                 AppMeta.key.startswith(RECEIPT_LINKS_META_PREFIX, autoescape=True))).all()
         for key, value in marks:
-            self._check_receipt_links(key, value)
+            if not _link_check_waits(value, self.clock()):
+                self._check_receipt_links(key, value)
 
     def _check_receipt_links(self, key, value):
         owner = key.removeprefix(RECEIPT_LINKS_META_PREFIX)
@@ -776,9 +807,21 @@ class BudgetStore:
                         return
                 time.sleep(WRITE_PAUSE)
         except Exception as exc:
-            # The snapshot is saved, so its caller must not see this as a failed import. The mark stays, and the
-            # next job round or sync checks the links again.
+            # The snapshot is saved, so its caller must not see this as a failed import. The mark stays, and a
+            # later job round or sync checks the links again.
             log.warning("Receipt link check postponed (%s)", type(exc).__name__)
+            self._count_link_failure(key, value)
+
+    def _count_link_failure(self, key, value):
+        state = _link_check_state(value)
+        failures = state["failures"] + 1
+        state |= {"failures": failures, "failed_at": self.clock(),
+                  "shown": state["shown"] or failures >= RECEIPT_LINK_FAILURES_SHOWN}
+        # If the database is too busy even for this, the failure isn't counted and the next idle round tries again.
+        with suppress(Exception), self.transaction() as session:
+            # The mark of a newer snapshot has another value and stays as it is.
+            mark = update(AppMeta).where(AppMeta.key == key, AppMeta.value == value)
+            session.execute(mark.values(value=_json(state)))
 
     @staticmethod
     def _components_succeeded_at(session, account_ids):
