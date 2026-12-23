@@ -1,9 +1,10 @@
 """A household member's own MCP connector clients (#557): who registers, sees, approves and ends them."""
 from __future__ import annotations
 
+import time
 from unittest import mock
 
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 
 from hestia import api_contract, authz, db, mcp_admin_api, mcp_oauth, store_sql
 from hestia.mcp_oauth import BrowserSession, OAuthError
@@ -67,6 +68,11 @@ class MemberClientTests(_Members, McpServiceBase):
     def setUp(self):
         super().setUp()
         self.add_members()
+
+    def audit_rows(self):
+        with self.sessions() as session:
+            return [(row.actor, row.action, row.target, row.detail, row.result)
+                    for row in session.scalars(select(db.Audit).order_by(db.Audit.id))]
 
     def assert_works(self, access_token, works=True):
         """Both checks of an MCP call: at its start, and again inside the tool's own transaction."""
@@ -189,6 +195,7 @@ class MemberClientTests(_Members, McpServiceBase):
         shared_id, shared_secret = self.new_client()
         shared = self.tokens(shared_id, shared_secret, user="member")[0]["access_token"]
         theirs = self.connect(*self.credentials("other"), "other")[0]["access_token"]
+        never_used = self.register("member")[0]["client_id"]
         gone = self.register("member")[0]["client_id"]
         self.assertTrue(mcp_oauth.revoke_client(gone, browser=BrowserSession("member")))
         with self.sessions() as session:
@@ -203,6 +210,8 @@ class MemberClientTests(_Members, McpServiceBase):
             self.assertEqual(session.get(db.McpOAuthGrant, grant_id).revoked_reason, mcp_oauth.REASON_PERMISSION)
             self.assertIsNotNone(session.get(db.McpOAuthClient, client_id).revoked_at)
             self.assertEqual(session.get(db.McpOAuthClient, gone).revoked_at, earlier)
+        self.assertCountEqual(self.audit_rows(), [("admin", "mcp_client_revoke", ended, "permission_removed", "ok")
+                                             for ended in (client_id, never_used)])
         self.assertEqual(self.register("member")[0]["owner"], "member")
 
     def credentials(self, user):
@@ -212,12 +221,14 @@ class MemberClientTests(_Members, McpServiceBase):
     def test_the_permission_and_the_clients_go_together_or_not_at_all(self):
         client_id, secret = self.credentials("member")
         access_token = self.connect(client_id, secret, "member")[0]["access_token"]
-        with (mock.patch.object(mcp_oauth, "_revoke_grants", side_effect=RuntimeError("synthetic failure")),
-              self.assertRaises(RuntimeError)):
-            self.allow("member", connect=False)
-        self.assert_works(access_token)
+        for step in ((mcp_oauth, "_revoke_grants"), (store_sql, "append_audit_in_session")):
+            with (self.subTest(step=step[1]), mock.patch.object(*step, side_effect=RuntimeError("synthetic failure"))):
+                with self.assertRaises(RuntimeError):
+                    self.allow("member", connect=False)
+                self.assert_works(access_token)
         self.allow("member", "ioc.view")
         self.assert_works(access_token)
+        self.assertEqual(self.audit_rows(), [])
 
     def test_the_permission_counts_on_every_path_even_without_the_editor(self):
         client_id, secret = self.credentials("member")
@@ -323,6 +334,18 @@ class MemberHttpTests(_Members, _Base):
                                               {"client_id": created.client.client_id}, "member"))
         self.assertEqual([call.args[1:3] for call in audit.call_args_list],
                          [("member", "mcp_client_create"), ("member", "mcp_client_revoke")])
+
+    async def test_only_user_administrators_read_that_a_permission_ended_a_client(self):
+        self.rt.audit_engine = self.engine
+        lost, by_hand = (self.register("member")[0]["client_id"] for _ in range(2))
+        self.assertTrue(mcp_oauth.revoke_client(by_hand))
+        store_sql.append_audit(self.engine, actor="admin", action="mcp_client_revoke", target=by_hand, ts=time.time())
+        self.allow("other", "system.audit.view")
+        self.allow("member", connect=False)
+        for user, targets in (("admin", [lost, by_hand]), ("other", [by_hand])):
+            with self.subTest(user=user):
+                events = (await self.answer(await self.get("/api/audit", user)))["events"]
+                self.assertEqual([event["target"] for event in events], targets)
 
     async def test_an_older_contract_does_not_see_the_owner(self):
         for headers in ({}, {"X-Hestia-Contract-Version": "0.112.0"}, {"X-Hestia-Contract-Version": "x"}):

@@ -1569,8 +1569,9 @@ async def _audit_feed(request):
                 can_alarm = manager and await asyncio.to_thread(_alarm_audit_allowed, actor)
         except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
             return _incompatible_bridge_response()
-        if not manager:
-            events = [mcp_automations.without_values(event) for event in events if event["action"] != "user_grants"]
+        if not manager:  # who gets or loses a permission is for user administrators only
+            events = [mcp_automations.without_values(event) for event in events
+                      if event["action"] != "user_grants" and event.get("detail") != mcp_oauth.REASON_PERMISSION]
         # connector tool calls: your own, or everybody's for a user administrator
         calls = await asyncio.to_thread(store_sql.recent_tool_calls, rt.audit_engine, actor=None if manager else actor)
         events = sorted(events + calls, key=lambda event: event["id"], reverse=True)[:store_sql.AUDIT_FEED_ROWS]
