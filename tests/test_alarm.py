@@ -37,6 +37,12 @@ def _live_token(sessions, device_id, username, now, **fields):
         session.merge(db.BudgetReceiptDeviceToken(**values))
 
 
+async def until(condition):
+    async with asyncio.timeout(10):
+        while not condition():
+            await asyncio.sleep(0.01)
+
+
 class _Clock:
     def __init__(self, value=1_700_000_000.0):
         self.value = value
@@ -1937,6 +1943,10 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(state["last_event"]["state"], "cancelled")
 
     async def test_periodic_prune_deletes_expired_events(self):
+        def pruned():
+            with self.sessions() as session:
+                return session.get(db.AlarmEventRow, "idle-old") is None
+
         with mock.patch.object(alarm, "EVALUATION_INTERVAL_S", 0.01):
             self.engine.recover()
             self.engine.recover()
@@ -1944,12 +1954,10 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                 session.add(db.AlarmEventRow(
                     id="idle-old", node=1, kind="door", occurred_at=1.0, state="fired",
                 ))
-            with self.assertLogs("hestia.alarm", level="ERROR"):
+            with self.assertLogs("hestia.alarm", level="ERROR") as logs:
                 with mock.patch.object(self.engine, "_prune_events", side_effect=RuntimeError("x")):
-                    await asyncio.sleep(0.04)
-            await asyncio.sleep(0.04)
-        with self.sessions() as session:
-            self.assertIsNone(session.get(db.AlarmEventRow, "idle-old"))
+                    await until(lambda: logs.output)
+            await until(pruned)
         await self.engine.shutdown()
 
     async def test_evaluation_retries_while_database_is_busy_and_succeeds(self):
