@@ -24,7 +24,7 @@ from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from hestia import alarm, alarm_push as push, api_contract, authz, db, proxy, push_providers, store_sql, web
 from hestia.budget import api as budget_api
 from tests.app_startup import quiet_startup
-from tests.test_alarm import _live_token
+from tests.test_alarm import _live_token, until
 
 INSTALL = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
 OTHER = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
@@ -170,12 +170,6 @@ class Household:
         self.now += after
         self.engine.report_presence("manager-phone", "manager", state)
         await self.settle()
-
-
-async def until(condition):
-    async with asyncio.timeout(3):
-        while not condition():
-            await asyncio.sleep(0.01)
 
 
 class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
@@ -2471,82 +2465,62 @@ asyncio.run(crash_after_fire())
                     db.PermissionGrant.username == "member", db.PermissionGrant.permission_id == alarm.PERMISSION_VIEW,
                 ))
 
+        def read_grants():
+            with self.sessions() as session:
+                session.scalars(select(db.PermissionGrant)).all()
+
         db_engine, _ = db.init_db()
-        in_send = False
-        before_provider_send = False
-        send_runs = 0
-        tx_id = 0
-        table_txs = {}
+        refreshing = threading.local()
+        refreshes = []
+        refreshes_before_send = []
+        revoke_first = False
+        real_refreshed = push._refreshed
 
-        def on_rollback(_conn):
-            nonlocal tx_id
-            tx_id += 1
-
-        def on_execute(_conn, _cursor, statement, *_rest):
-            if not before_provider_send:
+        def on_execute(conn, _cursor, statement, *_rest):
+            # Other workers read permissions at any time, each in its own thread. Only the refresh counts.
+            tables = getattr(refreshing, "tables", None)
+            if tables is None:
                 return
             lowered = statement.lower()
             for table in ("alarm_events", "push_tokens", "permission_grants"):
                 if f"from {table}" in lowered:
-                    table_txs.setdefault(table, set()).add(tx_id)
+                    tables.setdefault(table, set()).add(conn.get_transaction())
 
-        db_event.listen(db_engine, "rollback", on_rollback)
-        db_event.listen(db_engine, "before_cursor_execute", on_execute)
-        self.addCleanup(db_event.remove, db_engine, "rollback", on_rollback)
-        self.addCleanup(db_event.remove, db_engine, "before_cursor_execute", on_execute)
-
-        real_send = push.PushAlarmNotifier._send
-        real_run = push.PushAlarmNotifier._run
-
-        async def tracked_send(notifier, *args, **kwargs):
-            nonlocal in_send, before_provider_send
-            in_send = before_provider_send = True
+        def tracked_refreshed(*args, **kwargs):
+            if revoke_first:
+                revoke_member()
+            refreshing.tables = {}
+            refreshes.append(refreshing.tables)
             try:
-                return await real_send(notifier, *args, **kwargs)
+                other_worker = threading.Thread(target=read_grants)
+                other_worker.start()
+                other_worker.join()
+                return real_refreshed(*args, **kwargs)
             finally:
-                in_send = before_provider_send = False
-
-        async def tracked_run(notifier, fn, *args, **kwargs):
-            nonlocal send_runs
-            if in_send and before_provider_send:
-                send_runs += 1
-                if send_runs == 2:
-                    revoke_member()
-            return await real_run(notifier, fn, *args, **kwargs)
+                del refreshing.tables
 
         async def provider_send(_destination, _alert):
-            nonlocal before_provider_send
-            before_provider_send = False
+            refreshes_before_send.append(len(refreshes))
             return push_providers.ProviderResponse(200)
 
+        db_event.listen(db_engine, "before_cursor_execute", on_execute)
+        self.addCleanup(db_event.remove, db_engine, "before_cursor_execute", on_execute)
         provider = self._provider(provider_send)
-        with (mock.patch.object(push.PushAlarmNotifier, "_send", tracked_send),
-              mock.patch.object(push.PushAlarmNotifier, "_run", tracked_run)):
+        with mock.patch.object(push, "_refreshed", tracked_refreshed):
             async with self._push_web(fcm=provider) as (engine, _audit):
                 self._pending("one-snapshot")
                 engine._complete("one-snapshot", alarm.EVENT_FIRED)
                 await self._join_push(engine)
-        # Entitlement and event state must be checked in a single DB read / snapshot with no gap between them.
-        self.assertEqual(send_runs, 1)
-        self.assertEqual(set(table_txs), {"alarm_events", "push_tokens", "permission_grants"})
-        all_txs = set().union(*table_txs.values())
-        self.assertEqual(len(all_txs), 1, table_txs)
-        provider.send.assert_awaited_once()
+        # One refresh before the one send, and it reads the event, the phone and the permission in one transaction.
+        self.assertEqual(refreshes_before_send, [1])
+        self.assertEqual(set(refreshes[0]), {"alarm_events", "push_tokens", "permission_grants"})
+        self.assertEqual(len(set().union(*refreshes[0].values())), 1, refreshes[0])
         self.assertEqual(self._owed(), {})
 
-        # Revoking access right before the single snapshot stops delivery cleanly.
+        # Access revoked right before that refresh stops the delivery.
+        revoke_first = True
         provider_revoked = self._provider()
-        revoked_before_check = False
-
-        async def revoke_on_check(notifier, fn, *args, **kwargs):
-            nonlocal revoked_before_check
-            if in_send and not revoked_before_check:
-                revoked_before_check = True
-                revoke_member()
-            return await real_run(notifier, fn, *args, **kwargs)
-
-        with (mock.patch.object(push.PushAlarmNotifier, "_send", tracked_send),
-              mock.patch.object(push.PushAlarmNotifier, "_run", revoke_on_check)):
+        with mock.patch.object(push, "_refreshed", tracked_refreshed):
             async with self._push_web(fcm=provider_revoked) as (engine, audit):
                 self._pending("revoked-before-snapshot")
                 engine._complete("revoked-before-snapshot", alarm.EVENT_FIRED)

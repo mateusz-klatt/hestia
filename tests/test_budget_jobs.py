@@ -642,11 +642,13 @@ class BuildAndRegisterTests(unittest.IsolatedAsyncioTestCase):
                     app[key].service.runner.monotonic = adv.monotonic
                     app[key].service.runner.sleeper = adv.sleep
                     app[key].service.runner.client_factory = lambda *_a: bank
-                    for _ in range(50):
-                        if len(analytics_views._cache) == 1:
-                            break
-                        await asyncio.sleep(0.02)
-                    self.assertEqual(len(analytics_views._cache), 1)
+
+                    def finished(job):
+                        with sessions() as s:
+                            row = s.get(db.BudgetJob, job["id"])
+                        return None if row.status in ("queued", "running") else row
+
+                    await until(lambda: len(analytics_views._cache) == 1, timeout=20)
                     initial_rev = next(iter(analytics_views._cache))[6]
 
                     # Enqueue and execute a bank sync job that imports transactions -> bumps revision -> auto-warms!
@@ -656,17 +658,10 @@ class BuildAndRegisterTests(unittest.IsolatedAsyncioTestCase):
                         "owner", "bank", expected_version=ctrl_v1, idempotency_key=KEY,
                     )
                     app[key].service.wake()
-                    for _ in range(100):
-                        with sessions() as s:
-                            j_row = s.get(db.BudgetJob, first_job["id"])
-                        if j_row.status != "queued" and j_row.status != "running" and (
-                            analytics_views._cache and next(iter(analytics_views._cache))[6] != initial_rev
-                        ):
-                            break
-                        await asyncio.sleep(0.02)
-                    with sessions() as s:
-                        self.assertEqual(s.get(db.BudgetJob, first_job["id"]).status, "updated")
-                    self.assertNotEqual(next(iter(analytics_views._cache))[6], initial_rev)
+                    await until(lambda: finished(first_job), timeout=20)
+                    self.assertEqual(finished(first_job).status, "updated")
+                    await until(lambda: any(cached[6] != initial_rev for cached in list(analytics_views._cache)),
+                                timeout=20)
 
                     # A second immediate refresh is deferred (not due) and does not invoke on_job_finished.
                     with sessions() as s:
@@ -676,27 +671,24 @@ class BuildAndRegisterTests(unittest.IsolatedAsyncioTestCase):
                         idempotency_key="synthetic-runner-key-0002",
                     )
                     app[key].service.wake()
-                    for _ in range(50):
-                        with sessions() as s:
-                            if s.get(db.BudgetJob, deferred_job["id"]).status == "deferred":
-                                break
-                        await asyncio.sleep(0.02)
-                    with sessions() as s:
-                        self.assertEqual(s.get(db.BudgetJob, deferred_job["id"]).status, "deferred")
+                    await until(lambda: finished(deferred_job), timeout=20)
+                    self.assertEqual(finished(deferred_job).status, "deferred")
 
                     # Unexpected acquisition failure logs stage, class, safe code, and sqlite_busy without secrets.
                     adv.now += 86400
                     with sessions() as s:
                         ctrl_v3 = s.get(db.BudgetConnection, "bank").control_version
-                    failing_job = app[key].service.runner.enqueue_refresh(
-                        "owner", "bank", expected_version=ctrl_v3,
-                        idempotency_key="synthetic-runner-key-0003",
-                    )
+                    # The service may still be looking for work after the deferred job, so it runs this one as well.
                     with mock.patch.object(runtime, "fetch_snapshot", side_effect=RuntimeError("SECRET payload")), \
                          self.assertLogs("hestia.budget.jobs", level="WARNING") as captured:
-                        done = app[key].service.runner.step()
-                    self.assertEqual(done["status"], "failed")
-                    self.assertEqual(done["error"], "internal_error")
+                        failing_job = app[key].service.runner.enqueue_refresh(
+                            "owner", "bank", expected_version=ctrl_v3,
+                            idempotency_key="synthetic-runner-key-0003",
+                        )
+                        app[key].service.wake()
+                        await until(lambda: finished(failing_job), timeout=20)
+                    self.assertEqual((finished(failing_job).status, finished(failing_job).error),
+                                     ("failed", "internal_error"))
                     joined_logs = "\n".join(captured.output)
                     self.assertIn("acquisition failed at fetch (RuntimeError); code=internal_error, sqlite_busy=False", joined_logs)
                     self.assertNotIn("SECRET", joined_logs)

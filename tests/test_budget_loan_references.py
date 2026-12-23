@@ -5,7 +5,7 @@ import unittest
 
 from hestia.budget.loan_references import (
     LoanReferenceKeyError, convert_legacy_references, extract_reference_hashes, keyed_reference_hash,
-    loan_reference_candidates, mask_loan_references, normalized_loan_label,
+    loan_debit_kind, loan_reference_candidates, mask_loan_references, normalized_loan_label, schedule_label_kind,
 )
 
 _OWNER = "owner-a"
@@ -41,6 +41,45 @@ class LoanReferenceTests(unittest.TestCase):
             {"hash": _keyed(b"SYNTHETIC"), "last4": "ETIC", "label": masked},
         ])
         self.assertNotIn(_keyed(b"34567890"), extract_reference_hashes(label, owner=_OWNER, secret=_SECRET))
+
+    def test_a_fee_listed_next_to_the_instalment_does_not_turn_it_into_a_fee(self):
+        for title, kind in (
+            ("SPŁATA KREDYTU NR 1234567890 PROWIZJA 0,00", "instalment"),
+            ("SPŁATA KREDYTU 1234567890 KAPITAŁ 890,00 ODSETKI 100,00 PROWIZJA 10,00", "instalment"),
+            ("SPŁATA KREDYTU NR 1234567890\nPROWIZJA 10,00", "instalment"),
+            ("SPŁATA KREDYTU 1234567890 OPŁATA ZA OBSŁUGĘ 5,00", "instalment"),
+            ("RATA KREDYTU 1234567890, OPŁATA BANKOWA 0,00", "instalment"),
+            ("KREDYT HIPOTECZNY 1234567890\nPROWIZJA", "instalment"),
+            ("LEASING 1234567890 RATA 5/48 OPŁATA MANIPULACYJNA 12,00", "instalment"),
+            ("PROWIZJA 10,00 KAPITAŁ 890,00 SPŁATA KREDYTU 1234567890", "instalment"),
+            ("PROWIZJA PLN 0,00 SPŁATA KREDYTU 1234567890", "instalment"),
+            ("LOAN REPAYMENT REF 1234567890 CHARGES: 0.00", "instalment"),
+            ("LOAN REPAYMENT REF 1234567890 CHARGES: EUR0.00", "instalment"),
+            ("SKŁADKA UBEZPIECZENIE KREDYTU 1234567890 PROWIZJA 0,00", "insurance"),
+            # Unknown titles stay unknown, so an equal amount can still match a schedule.
+            ("SPŁATA RATY KREDYTU NR 1234567890 PROWIZJA 0,00", None),
+            ("LOAN 1234567890 PRINCIPAL 900.00 INTEREST 100.00 FEE 5.00", None),
+            # A title that names the fee as the thing charged is a fee, wherever the loan stands.
+            ("PROWIZJA ZA KREDYT NR 1234567890", "fee"),
+            ("KREDYT 1234567890\nPROWIZJA ZA PRZEWALUTOWANIE", "fee"),
+            ("KREDYT 1234567890 PROWIZJA OD NADPŁATY", "fee"),
+            ("KREDYT 1234567890 OPŁATA ZA OBSŁUGĘ", "fee"),
+            ("PROWIZJA 10,00 ZA SPŁATĘ KREDYTU 1234567890", "fee"),
+            ("LOAN SERVICING FEE 0.50", "fee"),
+            ("LOAN SERVICING FEE 05", "fee"),
+        ):
+            with self.subTest(title=title):
+                self.assertEqual(loan_debit_kind(normalized_loan_label(title)), kind)
+
+    def test_a_schedule_label_names_a_fee_a_loan_or_neither(self):
+        for label, kind in (
+            ("Opłata za obsługę kredytu", "fee"), ("Mortgage servicing fee", "fee"), ("Service charge", "fee"),
+            ("Kredyt na dom", "loan"), ("Kredyt hipoteczny (rata + prowizja)", "loan"), ("Leasing", "loan"),
+            ("Mortgage and servicing fee", "loan"), ("Monthly repayment", "loan"), ("Polisa na życie", "loan"),
+            ("Dom", None), ("Wspólnota mieszkaniowa", None),
+        ):
+            with self.subTest(label=label):
+                self.assertEqual(schedule_label_kind(normalized_loan_label(label)), kind)
 
     def test_short_tokens_plain_words_and_dates_are_not_references(self):
         label = "November rent on 2026-11-05, reference 2026-11, nr 1234, m0-only, 12345"

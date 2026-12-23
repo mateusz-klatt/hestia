@@ -239,6 +239,15 @@ TOOLS = {tool.name: tool for tool in (
                          "description": "Optional planned or verified hypothetical items in the projection currency.",
                      },
                  }, parser=_cashflow_arguments),
+    _budget_tool("budget_loans", "Loans and mortgages",
+                 "Configured loan and mortgage schedules, reminder statuses, upcoming instalments, matched bank "
+                 "instalments, linked loan insurance series, and unlinked recurring loan or insurance debits. "
+                 "Remaining loan principal balances are unavailable via PSD2 (principal_balance_available is false).",
+                 analytics_api._LOANS_OP, {
+                     "months": {"type": "integer", "minimum": 1, "maximum": 12,
+                                "description": "Upcoming instalment horizon in months (default 3)."},
+                     "currency": _CURRENCY,
+                 }, integers=("months",)),
     Tool(name=_SYNC_STATUS, title="Bank sync status",
          description=("When each bank connection and account was last read, what is stale, which days the stored "
                       "transactions cover, and which bank consents must be renewed. Only the owner of the ledger sees "
