@@ -16,6 +16,8 @@ top of that the tool refuses what an assistant could get wrong without anybody n
 * a ``raw`` or ``ir`` action, whose target cannot be checked, and for a rule that has one any change but switching it on
   or off (:func:`_read_only`),
 * a new value for a field that was not shown exactly (:func:`_shown`), so that no clipped text is written back,
+* more than :data:`MAX_PARTS` conditions or actions, because a run of thousands would hold up the home and flood the
+  event log,
 * more than :data:`CHANGE_LIMIT` changes an hour through one connection.
 
 The address of a phone never leaves Hestia: the tools have a reference in its place (:func:`_phone`).
@@ -62,6 +64,8 @@ MESSAGES = {
 # apart from those of mcp_rpc: a charge there drops every bucket that was idle for a minute, so no hour would add up.
 CHANGE_LIMIT = 30
 _CHANGE_WINDOW = 3600.0
+# How many conditions, and how many actions, an assistant may give an automation.
+MAX_PARTS = 20
 CHANGES = QuotaTable()
 _log = logging.getLogger(__name__)
 _AUDIT_TARGET_MAX = 256
@@ -126,7 +130,7 @@ def _patch_schema() -> dict:
                 },
             },
             "conditions": {
-                "type": "array",
+                "type": "array", "maxItems": MAX_PARTS,
                 "description": "All must hold when the trigger fires. A state test: node, field, op, value. A time "
                                "window: type time_window, start, end, days.",
                 "items": {"type": "object", "additionalProperties": False,
@@ -134,7 +138,7 @@ def _patch_schema() -> dict:
                                          "start": clock, "end": clock, "days": days}},
             },
             "actions": {
-                "type": "array", "minItems": 1,
+                "type": "array", "minItems": 1, "maxItems": MAX_PARTS,
                 "description": "What it does, in order. cover and level: node, value. switch: node, on, and endpoint "
                                "for one channel. lights: channels. thermostat: node, celsius. thermostat_power: node, "
                                "on.",
@@ -408,7 +412,11 @@ def _new_rule(known, stored, patch) -> "tuple[dict, Rule]":
         spec = {**stored, **{name: _normal(value) for name, value in patch.items()}}
         if "trigger" in patch:
             spec["trigger"] = known.addressed(spec["trigger"])
-        return spec, Rule.from_dict(spec, allow_legacy_ir_controls=True)
+        rule = Rule.from_dict(spec, allow_legacy_ir_controls=True)
+        for name in ("conditions", "actions"):
+            if name in patch and len(getattr(rule, name)) > MAX_PARTS:
+                raise ValueError(f"{name}: more than an assistant may set")
+        return spec, rule
     except (ValueError, TypeError, OverflowError, RecursionError) as exc:
         path = _PATH.match(str(exc))
         raise _Refused("invalid_arguments", path[1] if path else None) from None
@@ -583,8 +591,8 @@ async def _update(access, tool, args, rt) -> dict:
     """The ``run`` of ``automation_update``. Every attempt leaves an audit row with the assistant's client as the actor.
 
     A saved change is an ``automation_set`` in the household's history, as from the web, and :data:`CHANGE_LIMIT` of
-    them fit into an hour. Any other attempt goes to the connector's own rows, which are capped apart. So a looping
-    assistant cannot push that history out."""
+    them fit into an hour. Any other attempt goes to the connector's own rows, which are capped apart. So the calls of a
+    looping assistant cannot push that history out."""
     from .mcp_api import _client_actor
     from .proxy import _audit
 
