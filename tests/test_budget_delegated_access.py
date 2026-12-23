@@ -208,7 +208,8 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
                  "rules": None, "transfers": {"period": PERIOD}, "recurring": None,
                  "spending-limits": {"period": PERIOD}, "mortgages": None,
                  "mortgage-reference-candidates": None, "quarantine": None, "forecast": None,
-                 "monthly-budget": None, "monthly-budget/charts": None, "money": None, "uncategorised": None}
+                 "monthly-budget": None, "monthly-budget/charts": None, "money": None, "money-flow": None,
+                 "uncategorised": None}
         for operation, params in reads.items():
             response = await self.get(analytics_api.PREFIX + "/" + operation, member, params)
             self.assertEqual(response.status, 200, f"{operation}: {await response.text()}")

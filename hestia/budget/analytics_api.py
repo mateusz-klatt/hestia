@@ -36,6 +36,7 @@ MAX_TRANSACTIONS_BY_KEYS_BYTES = 1048576
 _MONTHLY_BUDGET_OP = "monthly-budget"
 _MONTHLY_BUDGET_CHARTS_OP = "monthly-budget/charts"
 _MONEY_OP = "money"
+_MONEY_FLOW_OP = "money-flow"
 _CASHFLOW_PROJECTION_OP = "cashflow-projection"
 _LOANS_OP = "loans"
 _TRANSACTIONS_BY_KEYS_OP = "transactions-by-keys"
@@ -50,7 +51,7 @@ _MORTGAGE_CANDIDATES_OP = "mortgage-reference-candidates"
 _UNCATEGORISED_OP = "uncategorised"
 READS = ("overview", "transactions", "categories", "rules", "transfers", "recurring", "spending-limits",
          "mortgages", _MORTGAGE_CANDIDATES_OP, "inbox", "quarantine", "forecast",
-         _MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP, _MONEY_OP, _UNCATEGORISED_OP)
+         _MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP, _MONEY_OP, _MONEY_FLOW_OP, _UNCATEGORISED_OP)
 WRITES = {
     "category-create": (api_contract.BudgetAnalyticsCategoryCreateRequest, "create_category", "category"),
     "category-update": (api_contract.BudgetAnalyticsCategoryUpdateRequest, "update_category", "category"),
@@ -85,8 +86,10 @@ _QUERY_FIELDS = {"overview": {"period", "currency"},
                  _LOANS_OP: {"months", "currency"},
                  _MONTHLY_BUDGET_OP: {"period", "currency"},
                  _MONTHLY_BUDGET_CHARTS_OP: {"period", "currency", "history"},
+                 _MONEY_FLOW_OP: {"period"},
                  _UNCATEGORISED_OP: {"period"}}
-_OPTIONAL_PERIOD_READS = frozenset({_MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP, _UNCATEGORISED_OP})
+_OPTIONAL_PERIOD_READS = frozenset({
+    _MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP, _MONEY_FLOW_OP, _UNCATEGORISED_OP})
 _BOUNDED_READ_CAPS = {
     "forecast": lambda: MAX_FORECAST_RESPONSE_BYTES,
     _CASHFLOW_PROJECTION_OP: lambda: MAX_FORECAST_RESPONSE_BYTES,
@@ -173,7 +176,7 @@ def query_values(operation, pairs):
         values["limit"] = int(value)
     if operation in ("forecast", _LOANS_OP):
         _forecast_query(**values)
-    elif operation == _MONTHLY_BUDGET_OP:
+    elif operation in (_MONTHLY_BUDGET_OP, _MONEY_FLOW_OP):
         _monthly_budget_query(**values)
     elif operation == _MONTHLY_BUDGET_CHARTS_OP:
         _monthly_budget_charts_query(**values)
