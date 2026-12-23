@@ -62,6 +62,18 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.111.0 (#561): the month-end forecast and the amount that can go to savings.
+        month = schemas["BudgetAnalyticsMonthlyBudget"]
+        self.assertNotIn("forecast", month["required"])
+        added = month["properties"].pop("forecast")
+        self.assertIn(api_contract.MONTH_FORECAST_VERSION_LABEL, added["description"])
+        self.assertNotIn("default", added)
+        for name in ("", "Unsettled", "Payment", "Fixed", "Everyday", "MonthEnd", "Day", "Holder", "Savings"):
+            del schemas["BudgetAnalyticsMonthForecast" + name]
+        for path in ("monthly-budget", "monthly-budget/charts"):
+            operation = paths[f"/api/budget/analytics/{path}"]["get"]
+            self.assertTrue(operation["description"].endswith(api_contract._MONTH_FORECAST_NOTE))
+            operation["description"] = operation["description"].removesuffix(api_contract._MONTH_FORECAST_NOTE)
         # 0.110.0 (#563): whose account it is.
         self.assertEqual(set(paths.pop("/api/budget/account-holder")), {"post"})
         for name, field in (("BudgetAccount", "holder"), ("BudgetAccountChanged", "holder"),
