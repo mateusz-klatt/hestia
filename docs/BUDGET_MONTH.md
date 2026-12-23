@@ -132,6 +132,7 @@ Only everyday spending is rounded, to two decimals, half-even. All other figures
 - An instalment stays overdue after it was paid if the debit came more than five days early or differs by more than 10%. The owner can mark the month as paid, correct the schedule or link the loan.
 - An overpayment or another cost in the mortgage category is taken for the instalment if it has about the same amount and comes around the due date. This ends when the instalment itself is booked.
 - A loan without a schedule is taken for a loan with one if their amounts and days are close and the second loan has no debit of its own yet. Give every loan a schedule.
+- When a loan moves to another account and both accounts paid it in the same month, the new account isn't recognised as its payer at first. The instalment then looks overdue until its month is marked as paid.
 
 ### Card exposure release gate
 
