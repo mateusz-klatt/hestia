@@ -227,8 +227,9 @@ function whatToMove(move: AnalyticsMonthResultMove, canSettle: boolean, money: (
     if (partly && isZero(now)) {
       return { text: t("budget.monthBudget.resultCovered"), nothingToMove: true, notes: [], counted: true };
     }
-    return { text: t("budget.monthBudget.resultFromSavings", { amount: money(partly ? now : amount) }),
-      notes: partly ? [t("budget.monthBudget.resultRest")] : [], counted: true };
+    const text = t("budget.monthBudget.resultFromSavings", { amount: money(partly ? now : amount) });
+    if (now === null) return { text, notes: [t("budget.monthBudget.resultCheck")], counted: false };
+    return { text, notes: partly ? [t("budget.monthBudget.resultRest")] : [], counted: true };
   }
   const text = t("budget.monthBudget.resultToSavings", { amount: money(amount) });
   if (now === null) return { text, notes: [t("budget.monthBudget.resultCheck")], counted: false };

@@ -243,13 +243,13 @@ describe("MonthSummary", () => {
     expect(headline("Result: October 2026")).toEqual({ text: "⚠ −350.00 PLN", alarm: true });
     expect(textOf(tile("Result: October 2026").querySelector(".budget-chip"))).toBe("Provisional totals");
     expect(sentences("Result: October 2026")).toEqual([
-      "Suggestion: move 350.00 PLN from savings.",
-      "Hestia never moves money itself. Already counted in “You can move to savings”.",
+      "Suggestion: move 350.00 PLN from savings. Check first how much is free on the accounts.",
+      "Hestia never moves money itself.",
       "The amount can still change until Nov 8, because banks book some purchases late.",
     ]);
     expect(buttons("Result: October 2026")).toEqual([]);
 
-    await show(monthlyBudgetOf({ month_result: monthResultOf() }), "pl");
+    await show(monthlyBudgetOf({ month_result: monthResultOf({ move: { direction: "from_savings", amount: "350", amount_now: "350" } }) }), "pl");
     expect(sentences("Wynik: październik 2026")).toEqual([
       "Propozycja: przelej 350,00 PLN z oszczędności.",
       "Hestia nigdy sama nie przelewa pieniędzy. Ta kwota jest już uwzględniona w „Możesz przelać na oszczędności”.",
@@ -309,7 +309,7 @@ describe("MonthSummary", () => {
     expect(headline("Remaining")).toEqual({ text: "⚠ −350.00 PLN", alarm: true });
     expect(lines("Remaining")).toEqual([["Budget received", "1,000.00 PLN"], ["Spent", "1,350.00 PLN"]]);
     expect(sentences("Remaining")).toEqual([
-      "Suggestion: move 350.00 PLN from savings.", "Hestia never moves money itself.",
+      "Suggestion: move 350.00 PLN from savings. Check first how much is free on the accounts.", "Hestia never moves money itself.",
       "The amount can still change until Nov 8, because banks book some purchases late.",
     ]);
     expect(textOf(tile("Remaining").querySelector(".budget-chip"))).toBe("Provisional totals");
@@ -353,13 +353,14 @@ describe("MonthSummary", () => {
 
   it("doesn't point to an amount for savings that isn't there", async () => {
     const only = "Hestia never moves money itself.";
-    await show(monthlyBudgetOf({ month_result: monthResultOf(), forecast: null }));
+    const result = monthResultOf({ move: { direction: "from_savings", amount: "350", amount_now: "350" } });
+    await show(monthlyBudgetOf({ month_result: result, forecast: null }));
     expect(sentences("Result: October 2026")[1]).toBe(only);
     const unknown = { status: "partial", left_now: null, still_to_pay: "800", spare: null, holders: [] } as const;
-    await show(monthlyBudgetOf({ month_result: monthResultOf(), forecast: monthForecastOf({ savings: { ...unknown, holders: [] } }) }));
+    await show(monthlyBudgetOf({ month_result: result, forecast: monthForecastOf({ savings: { ...unknown, holders: [] } }) }));
     expect(sentences("Result: October 2026")[1]).toBe(only);
     const missing = { status: "available", left_now: "500", still_to_pay: "800", spare: "-300" } as const;
-    await show(monthlyBudgetOf({ month_result: monthResultOf(), forecast: monthForecastOf({ savings: { ...missing, holders: [] } }) }));
+    await show(monthlyBudgetOf({ month_result: result, forecast: monthForecastOf({ savings: { ...missing, holders: [] } }) }));
     expect(sentences("Result: October 2026")[1]).toBe(`${only} Already counted in “Missing on the accounts”.`);
   });
 
