@@ -795,7 +795,7 @@ class RecordingTests(unittest.TestCase):
         order: list[str] = []
 
         async def scenario():
-            # 1. Verify proxy._serve calls stop_web before alarm_engine.shutdown and closes event_bus last.
+            # 1. Verify proxy._serve closes event_bus first and then calls stop_web, which shuts the alarm engine down.
             bus = proxy.EventBus()
             rt_order = proxy.ProxyRuntime(event_bus=bus)
 
@@ -816,7 +816,7 @@ class RecordingTests(unittest.TestCase):
                 return "handle"
 
             async def fake_stop_web(_handle):
-                self.assertFalse(bus._closing)
+                self.assertTrue(bus._closing)                # the streams end first, so the web page doesn't wait for them
                 order.append("stop_web")
 
             async def fake_engine_shutdown():
@@ -831,7 +831,6 @@ class RecordingTests(unittest.TestCase):
                 with self.assertRaises(asyncio.CancelledError):
                     await proxy._serve(rt_order, cfg)
             self.assertEqual(order, ["stop_web"])
-            self.assertTrue(bus._closing)
 
             # 2. Verify an in-flight executor-backed quorum write is joined while watching_quorum is still active
             #    and before engine.shutdown() drains the history worker.

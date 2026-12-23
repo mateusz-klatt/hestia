@@ -1627,7 +1627,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                                                          18, "door")] * 2)
         self.assertEqual([state for _, _, state in self._event_rows()], ["pending"])
 
-    async def test_concurrency_runtime_drains_fired_alarms_before_closing_the_bus(self):
+    async def test_concurrency_runtime_drains_fired_alarms_after_ending_the_streams(self):
         for startup_fails, factory in ((False, proxy._proxy_session), (True, server._standalone_session)):
             with self.subTest(startup_fails=startup_fails):
                 self.hold.clear()
@@ -1661,7 +1661,7 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
 
                 async def shutdown():
                     self.assertTrue(all(not srv.is_serving() for srv in servers))
-                    self.assertFalse(bus._closing)
+                    self.assertIs(sub.queue.get_nowait(), proxy._CLOSED_SENTINEL)
                     draining.set()
                     await real_shutdown()
 
@@ -1695,8 +1695,11 @@ class DelayTests(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(OSError if startup_fails else asyncio.CancelledError):
                         await asyncio.wait_for(running, 10)
                     self.assertEqual(stop_web.await_count, 0 if startup_fails else 1)
-                self.assertEqual(sub.queue.get_nowait()["id"], event_id)
-                self.assertIs(sub.queue.get_nowait(), proxy._CLOSED_SENTINEL)
+                # The stream has ended, so the alarm isn't sent to it. It is stored: a page or an app that connects
+                # again reads it, and a push that is still owed goes out after the next start.
+                self.assertTrue(sub.queue.empty())
+                with self.sessions() as session:
+                    self.assertEqual(session.get(db.AlarmEventRow, event_id).state, "fired")
 
     async def test_control_bind_failure_closes_device_listener_and_bus(self):
         rt = proxy.ProxyRuntime()

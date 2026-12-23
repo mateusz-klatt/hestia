@@ -2252,15 +2252,13 @@ async def _serve(rt, config, session_factory=_proxy_session) -> None:
                     srv.close()
                     srv.abort_clients()
     finally:
-        try:
-            if web_handle is not None:
-                await stop_web(web_handle)
-            else:
-                engine = getattr(rt, "alarm_engine", None)
-                if engine is not None:
-                    await engine.shutdown()
-        finally:
-            rt.event_bus.close()
+        rt.event_bus.close()                             # ends the open event streams; stop_web would wait 4 s for them
+        if web_handle is not None:
+            await stop_web(web_handle)
+        else:
+            engine = getattr(rt, "alarm_engine", None)
+            if engine is not None:
+                await engine.shutdown()
 
 
 def _resolve_cloud(config) -> "tuple[str, bool]":

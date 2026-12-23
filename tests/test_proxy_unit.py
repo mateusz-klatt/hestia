@@ -3720,13 +3720,17 @@ class StopWithOpenConnectionsTests(unittest.IsolatedAsyncioTestCase):
                 clients = [await asyncio.open_connection(*srv.sockets[0].getsockname()) for srv in servers]
                 while not rt.sessions:
                     await asyncio.sleep(0.01)
+                control_reader, control_writer = clients[1]
+                control_writer.write(b'{"op": "unknown"}\n')
+                self.assertFalse(json.loads(await control_reader.readline())["ok"])
             running.cancel()
             done, _waiting = await asyncio.wait({running}, timeout=10)
             try:
                 self.assertEqual(done, {running}, "the server still waits for its open connections")
                 self.assertTrue(running.cancelled())
                 stop_web.assert_awaited_once_with("handle")
-                self.assertEqual([await reader.read() for reader, _writer in clients], [b"", b""])
+                async with asyncio.timeout(10):
+                    self.assertEqual([await reader.read() for reader, _writer in clients], [b"", b""])
             finally:
                 for _reader, writer in clients:
                     writer.close()
