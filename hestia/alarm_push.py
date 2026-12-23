@@ -665,8 +665,8 @@ class PushAlarmNotifier:
             await self._guard(alarm.PUSH_CREDENTIAL_ENDING, self._send_warning(warning, providers), warning.device_id)
 
     async def _send_warning(self, warning, providers) -> None:
-        """Tell the member whose phone it is, or else the managers. With nobody to tell, it stays due. When that
-        changes, the tries start anew."""
+        """Tell the member whose phone it is, or else the managers. With nobody to tell, it stays due. The tries start
+        anew when it goes from one to the other."""
         own = (PushToken.username == warning.username,)
         if await self._run(_destinations, tuple(providers), *own):
             alert, recipients = push_providers.CREDENTIAL_ENDING, own

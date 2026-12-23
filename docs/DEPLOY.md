@@ -162,7 +162,8 @@ A phone's credential ends 180 days after pairing, however often it is used or ro
 again without unpairing only rotates the credential, which keeps the date. Both warnings use the same text, which asks for that
 at once and names no period. The warning goes to the phones of the member
 whose phone it is. If none of them gets alerts, it goes to the alarm managers, without a name. With nobody to tell, it
-waits. When that changes, the tries start anew. Each is sent once for a credential, and retried like the other notices. There is none if the member has since
+waits. If it goes to the managers after all, or back to the member, the tries start anew.
+Each is sent once for a credential, and retried like the other notices. There is none if the member has since
 paired a phone of the same name and the old one has not reported since. The alarm screen shows the date for each phone.
 An app that knows contract 0.115.0 can pair again by itself after that date (#606), as long as the member is signed in
 on the phone and may use a budget. A sign-in lasts 30 days; after that, the app asks for a new one first. The phone then
