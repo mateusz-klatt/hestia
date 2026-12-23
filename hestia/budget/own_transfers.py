@@ -1,0 +1,134 @@
+"""Which payments are transfers between the owner's own accounts.
+
+Used by the savings transfers of a month (#560) and by the money flow (#563), so that both say the same. The owner's
+decisions come first, then the pairs in which one side names the other's account, then equal amounts on close days.
+A payment whose other side isn't in the ledger still counts if it names an account of the owner.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+
+from . import analytics_core as core
+from .month_budget import MonthBudgetSettings
+from .transfer_match import MAX_DAYS, TransferEntry, match_transfers
+
+# Holidays can keep the two sides of a transfer apart. An equal amount alone says less, so it gets MAX_DAYS.
+_NAMED_DAYS = 7
+CURRENT, SAVINGS, CARD, UNCONFIRMED = "current", "savings", "credit_card", "unknown"
+_SET_ASIDE = frozenset({"transfer", "excluded"})
+_Key = tuple[str, str]
+
+
+@dataclass(frozen=True, repr=False)
+class Side:
+    """One side of a possible transfer: a payment that left an account of the owner or reached it."""
+
+    entry: TransferEntry
+    day: str
+    kind: str
+    category_id: str | None
+    in_budget: bool  # The budget counts it as spending, as income or against the mortgage.
+    repays_card: bool
+
+    @property
+    def leaves(self) -> bool:
+        return self.entry.direction == "DBIT"
+
+    @property
+    def set_aside(self) -> bool:
+        """The owner, a rule or Hestia says that it is neither spending nor income."""
+        return self.kind in _SET_ASIDE
+
+
+class OwnTransfers:
+    """The payments of one owner, and who is on their other side. An account that isn't in ``accounts`` is unknown."""
+
+    def __init__(self, *, owner: str, settings: MonthBudgetSettings | None, accounts: Sequence[Mapping],
+                 identities: Mapping[str, Sequence[Mapping]], transfers: Sequence[Mapping]):
+        self._owner = owner
+        self._income = set() if settings is None else set(settings.income_category_ids)
+        if settings is not None and settings.pass_through is not None:
+            self._income.add(settings.pass_through.rent_category_id)
+        self.kinds = {row["id"]: UNCONFIRMED if row["kind_confirmed_at"] is None else row["kind"] for row in accounts}
+        self._identities = {row["id"]: core.identity_pair_set(identities.get(row["id"], ())) for row in accounts}
+        self._accepted, self._rejected = self._decisions(transfers)
+        self._partners = self._accepted | {credit: debit for debit, credit in self._accepted.items()}
+        self._sides: dict[_Key, Side] = {}
+
+    @staticmethod
+    def _decisions(transfers) -> tuple[dict[_Key, _Key], set[tuple[_Key, _Key]]]:
+        """The pairs that the owner accepted and rejected. A pair stays accepted if one account isn't selected."""
+        accepted, rejected = {}, set()
+        for view in transfers:
+            debit, credit = ((view[side]["account_id"], view[side]["entry_reference"]) for side in ("debit", "credit"))
+            if view["status"] in ("accepted", "boundary"):
+                accepted[debit] = credit
+            elif view["status"] in ("rejected", "undone"):
+                rejected.add((debit, credit))
+        return accepted, rejected
+
+    def add(self, row: Mapping, *, direction: str, kind: str, category_id: str | None, amount: str, day: str) -> Side:
+        """Note one booked payment, with the kind and category it has in the budget."""
+        payload, metadata = row["payload"], row["metadata"] or {}
+        named = metadata.get("creditor_accounts" if direction == "DBIT" else "debtor_accounts", ())
+        entry = TransferEntry(self._owner, row["account_id"], row["entry_reference"], amount, payload["currency"],
+                              direction, core.effective_date(payload), row["transfer_fp"],
+                              tuple(core.identity_pair_set(named)))
+        side = self._sides[entry.key] = Side(
+            entry, day, kind, category_id,
+            in_budget=kind in ("expense", "refund") or (kind == "income" and category_id in self._income),
+            repays_card=core.is_bank_card_repayment(payload, metadata))
+        return side
+
+    def own_kind(self, side: Side) -> str:
+        return self.kinds[side.entry.account_id]
+
+    def match(self) -> tuple[list[tuple[Side, Side]], list[Side]]:
+        """The transfers with both sides in the ledger, and the sides that stay alone. Every payment is used once.
+
+        A transfer that the budget counts on one side is found as well, so that its other side isn't listed alone.
+        Raises ``TransferMatchLimitError`` if too many equal payments can't be told apart, and ``TransferInputError``
+        if a payment names more accounts than can be compared.
+        """
+        amounts = {side.entry.amount for side in self._sides.values() if not side.in_budget}
+        entries = [side.entry for side in self._sides.values() if side.entry.amount in amounts]
+        candidates = match_transfers(
+            self._owner, entries, {entry.account_id: tuple(self._identities[entry.account_id]) for entry in entries},
+            blocked_pairs=frozenset(self._rejected), reserved_entries=frozenset(self._partners), max_days=_NAMED_DAYS)
+        pairs, used = [], set()
+        for keys in (*self._accepted.items(), *map(self._keys, sorted(filter(self._is_likely, candidates), key=self._rank))):
+            if used.isdisjoint(keys) and all(key in self._sides for key in keys):
+                pairs.append(tuple(self._sides[key] for key in keys))
+                used.update(keys)
+        return pairs, [side for key, side in self._sides.items() if key not in used]
+
+    @staticmethod
+    def _keys(candidate) -> tuple[_Key, _Key]:
+        return candidate.debit_key, candidate.credit_key
+
+    @staticmethod
+    def _is_named(candidate) -> bool:
+        return candidate.source == "account_identity"
+
+    def _is_likely(self, candidate) -> bool:
+        return self._is_named(candidate) or candidate.date_distance <= MAX_DAYS
+
+    def _rank(self, candidate) -> tuple[bool, bool, int]:
+        return (not self._is_named(candidate), any(self._sides[key].in_budget for key in self._keys(candidate)),
+                candidate.date_distance)
+
+    def other_accounts(self, side: Side) -> list[str]:
+        """The account that the owner paired the payment with, or else their accounts that it names."""
+        partner = self._partners.get(side.entry.key)
+        if partner is not None:
+            return [partner[0]] if partner[0] in self.kinds else []
+        return [account_id for account_id, identities in self._identities.items()
+                if account_id != side.entry.account_id and not identities.isdisjoint(side.entry.counterparty_accounts)]
+
+    def other_kind(self, side: Side) -> str | None:
+        """The kind of the owner's account on the other side, or ``None`` if the account isn't known."""
+        kinds = {self.kinds[account_id] for account_id in self.other_accounts(side)}
+        if len(kinds) > 1:
+            return UNCONFIRMED
+        return next(iter(kinds), CARD if side.repays_card else None)
