@@ -158,6 +158,17 @@ export function isGmailRetryEligible(status: ReceiptGmailStatus | null): boolean
   return status !== null && status.enabled && status.configured && status.grant_status === "active";
 }
 
+/** How long the server keeps an unfinished draft: `RECEIPT_DRAFT_TTL_SECONDS` in `receipt_parser.py`. */
+export const RECEIPT_DRAFT_TTL_SECONDS = 14 * 24 * 60 * 60;
+
+/** When the server deletes a draft that nobody confirms. `null` for a receipt that isn't a draft. */
+export function receiptDraftDeletedAt(
+  receipt: Pick<ReceiptSummary, "status" | "created_at" | "raw_text_expires_at">,
+): number | null {
+  if (receipt.status !== "draft") return null;
+  return Math.min(receipt.created_at + RECEIPT_DRAFT_TTL_SECONDS, receipt.raw_text_expires_at ?? Infinity);
+}
+
 export const RECEIPT_STATUSES: readonly ReceiptStatus[] = ["imported", "needs_review", "confirmed", "draft"];
 const RECEIPT_NEEDS_ACTION_STATUSES: readonly ReceiptStatus[] = ["imported", "needs_review", "draft"];
 export const RECEIPT_DOCUMENT_KINDS: readonly ReceiptDocumentKind[] = ["receipt", "invoice", "payment_confirmation"];
