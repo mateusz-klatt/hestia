@@ -2234,6 +2234,13 @@ async def _start(rt, config, session_factory=_proxy_session):
     return proxy_srv, control_srv
 
 
+async def _stop_alarms(rt) -> None:
+    """The alarm's part of the stop when no web server has started. Otherwise ``stop_web`` does it."""
+    engine = getattr(rt, "alarm_engine", None)
+    if engine is not None:
+        await engine.shutdown()
+
+
 async def _serve(rt, config, session_factory=_proxy_session) -> None:
     from .web import start_web, stop_web
 
@@ -2256,9 +2263,7 @@ async def _serve(rt, config, session_factory=_proxy_session) -> None:
         if web_handle is not None:
             await stop_web(web_handle)
         else:
-            engine = getattr(rt, "alarm_engine", None)
-            if engine is not None:
-                await engine.shutdown()
+            await _stop_alarms(rt)
 
 
 def _resolve_cloud(config) -> "tuple[str, bool]":
