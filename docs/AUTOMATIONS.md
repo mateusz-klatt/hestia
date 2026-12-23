@@ -195,8 +195,13 @@ Two guards bound this:
    because the window closed.
 
 Cross-rule cycles (rule A flips X → rule B triggered by X flips Y → …) are the
-operator's responsibility; debounce keeps any runaway slow. Replacing or deleting a rule
-resets that rule's edge/debounce state, so a re-authored rule starts clean.
+operator's responsibility; debounce keeps any runaway slow.
+
+Saving a rule again doesn't make it repeat what it has just done. If only its actions or its
+debounce change, it keeps its edge/debounce state and waits for the next real edge. Any other
+change (switching it on or off, its modes, trigger or conditions) resets that state, so a
+re-authored rule starts clean. A scheduled rule that already ran in the current minute doesn't run
+a second time in it, whatever was changed. Deleting a rule drops all of its state.
 
 ## Schedules
 
@@ -302,6 +307,12 @@ otherwise): a non-CORS-simple content type forces a cross-origin preflight that 
 grants, blocking CSRF writes (e.g. a forged time rule that actuates devices) from a malicious page
 in the operator's browser. The web UI stays **loopback-only** unless `HESTIA_WEB_ALLOW_REMOTE=1`;
 it is unauthenticated, so do not expose it directly (front it with a TLS+auth reverse proxy).
+
+## AI assistants (MCP)
+
+An assistant connected through the [remote MCP connector](MCP.md) can list, read and edit existing
+rules if its client was registered for that. It cannot create, delete or run one. See
+[Changing automations](MCP.md#changing-automations).
 
 ## Persistence
 

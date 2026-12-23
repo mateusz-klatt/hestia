@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "Tekoälyliitännät",
   "mcp.allowReceipts": "Salli tämän sovelluksen lisätä kuitteja luonnoksina",
+  "mcp.allowAutomations": "Salli tämän sovelluksen muuttaa kodin automaatioita",
   "mcp.authMethod": "Tunnistautuminen tunnistepäätepisteessä",
   "mcp.clientId": "Asiakastunnus",
   "mcp.clientName": "Asiakkaan nimi",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Säilyttää yhteyden kysymättä lupaa uudelleen. Voit perua käyttöoikeuden milloin tahansa.",
   "mcp.scope.receiptsRead": "Lukea kuittejasi ja laskujasi, mukaan lukien kauppa, päivämäärä ja summa, ja hakea niitä tuotteen perusteella. Gmailista tuodut asiakirjat eivät sisälly tähän.",
   "mcp.scope.receipts": "Kirjoittaa Hestiaan: lisätä kuitteja ja laskuja budjettiisi luonnoksina. Vahvistat jokaisen Hestiassa. Kuva tai PDF menee avustajan palveluntarjoajalle, ei koskaan Hestialle, joten peitä korttinumerot ensin.",
+  "mcp.scope.automationsRead": "Lukea kotisi automaatioita: mikä ne käynnistää, niiden ehdot ja mitä ne tekevät. Sisältää laitteidesi ja huoneidesi nimet.",
+  "mcp.scope.automationsWrite": "Kirjoittaa Hestiaan: muuttaa kotisi automaatioita, jotka ohjaavat kaihtimia, lämmitystä, valoja ja kytkimiä, tai ottaa automaatio käyttöön tai pois käytöstä. Muutokset tulevat voimaan heti. Automaatioita ei voi lisätä eikä poistaa.",
   "mcp.secret": "Asiakassalaisuus",
   "mcp.secretOnce": "Tallenna salaisuus nyt. Sitä ei näytetä uudelleen.",
   "mcp.serverUrl": "MCP-palvelimen URL-osoite",

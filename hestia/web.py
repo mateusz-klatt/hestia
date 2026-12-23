@@ -44,7 +44,8 @@ from aiohttp import ClientConnectionError, web
 from alembic.util import CommandError
 from sqlalchemy.exc import SQLAlchemyError
 
-from . import api_contract, auth, auth_qr, authz, mcp_admin_api, mcp_api, mcp_oauth, mcp_rpc, store_sql
+from . import (api_contract, auth, auth_qr, authz, mcp_admin_api, mcp_api, mcp_automations, mcp_oauth, mcp_rpc,
+               store_sql)
 from .budget import api as budget_api
 from .budget import consent_api, consent_context, device_token, ingress_credential, payslip_api
 from .budget.config import BudgetConfigError
@@ -1557,7 +1558,7 @@ async def _audit_feed(request):
         except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
             return _incompatible_bridge_response()
         if not manager:
-            events = [event for event in events if event["action"] != "user_grants"]
+            events = [mcp_automations.without_values(event) for event in events if event["action"] != "user_grants"]
         # connector tool calls: your own, or everybody's for a user administrator
         calls = await asyncio.to_thread(store_sql.recent_tool_calls, rt.audit_engine, actor=None if manager else actor)
         events = sorted(events + calls, key=lambda event: event["id"], reverse=True)[:store_sql.AUDIT_FEED_ROWS]

@@ -1,4 +1,4 @@
-"""Tool catalog for the remote MCP connector: read-only, except ``receipt_add``.
+"""Tool catalog for the remote MCP connector: read-only, except ``receipt_add`` and ``automation_update``.
 
 A tool is listed and callable only while its OAuth scope is granted AND the grant's user holds
 its permission now (same rules as the matching HTTP route). Budget tools reuse the analytics read
@@ -7,7 +7,7 @@ path (:func:`hestia.budget.analytics_api._read`) with an MCP-bound ingress crede
 permissions intersected with the scope ceiling) hold for every response.
 
 ``receipt_add`` only saves a draft (:meth:`BudgetReceiptStore.add_draft`), with the same checks inside
-its write transaction.
+its write transaction. The home automation tools run in :mod:`hestia.mcp_automations`, with checks of their own.
 
 Results are sanitised (control characters stripped, long strings clipped) and size-capped. Errors
 use a closed vocabulary (:data:`ERROR_CODES`).
@@ -23,7 +23,7 @@ import re
 
 from pydantic import ValidationError
 
-from . import api_contract, authz, mcp_oauth, store_sql
+from . import api_contract, authz, mcp_automations, mcp_oauth, store_sql
 from .alarm import PERMISSION_VIEW as ALARM_VIEW
 from .budget import (analytics_api, api as budget_api, cashflow as cashflow_mod, ingress_credential, receipt_api,
                      receipt_mcp, sync_status)
@@ -47,7 +47,8 @@ _MAX_SAFE_INTEGER = 2**53 - 1
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]")
 ERROR_CODES = ("invalid_arguments", "insufficient_scope", "forbidden", "unauthorized", "not_found",
                "too_large", "unavailable", "internal_error", "invalid_nip", "invalid_amount", "possible_duplicate",
-               "idempotency_key_reused", "idempotency_key_required", "too_many_drafts", "too_many_receipts")
+               "idempotency_key_reused", "idempotency_key_required", "too_many_drafts", "too_many_receipts",
+               *mcp_automations.MESSAGES)
 _STATUS_CODES = {400: "invalid_arguments", 401: "unauthorized", 403: "forbidden", 404: "not_found",
                  413: "too_large", 500: "internal_error"}
 _MESSAGES = {
@@ -71,6 +72,7 @@ _MESSAGES = {
                                "a new key for a new receipt."),
     "too_many_drafts": "Too many receipt drafts are waiting. Ask the user to confirm or delete some in Hestia first.",
     "too_many_receipts": "Too many receipts were submitted here in the last 7 days. Try again later.",
+    **mcp_automations.MESSAGES,
 }
 _ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 # Additive. Not marked idempotent, because repeats are recognized for 7 days only.
@@ -96,6 +98,8 @@ class Tool:
     integers: frozenset = field(default_factory=frozenset)
     writes: bool = False
     parser: object = None
+    annotations: dict | None = None
+    run: object = None  # async (access, tool, args, rt) -> result: does every check itself, the scope too
 
     def descriptor(self) -> dict:
         schemes = [{"type": "oauth2", "scopes": [self.scope]}]
@@ -103,7 +107,8 @@ class Tool:
             "name": self.name, "title": self.title, "description": self.description,
             "inputSchema": {"type": "object", "properties": self.properties, "required": list(self.required),
                             "additionalProperties": False},
-            "annotations": {"title": self.title, **(_WRITE_ANNOTATIONS if self.writes else _ANNOTATIONS)},
+            "annotations": {"title": self.title,
+                            **(self.annotations or (_WRITE_ANNOTATIONS if self.writes else _ANNOTATIONS))},
             "securitySchemes": schemes,
             "_meta": {"securitySchemes": schemes},
         }
@@ -284,10 +289,12 @@ TOOLS = {tool.name: tool for tool in (
                       "do not. If the result reports a difference or a warning, show it to the user."),
          scope=mcp_oauth.SCOPE_RECEIPTS, permission=RECEIPTS_ADD, properties=_RECEIPT,
          required=("receipt_date", "total_amount", "currency"), writes=True),
+    *mcp_automations.tools(Tool),
 )}
 
 
-_TOOL_PERMISSIONS = frozenset({BUDGET_VIEW, ALARM_VIEW, RECEIPTS_VIEW, RECEIPTS_ADD})
+_TOOL_PERMISSIONS = frozenset(
+    {BUDGET_VIEW, ALARM_VIEW, RECEIPTS_VIEW, RECEIPTS_ADD, mcp_automations.CONFIGURE})
 
 
 def permissions_in(session, username) -> frozenset:
@@ -384,8 +391,8 @@ def _www_authenticate(scope) -> str:
     return f'Bearer error="insufficient_scope", resource_metadata="{metadata}", scope="{scope}"'
 
 
-def error_result(code, *, scope=None) -> dict:
-    payload = {"error": {"code": code, "message": _MESSAGES[code]}}
+def error_result(code, *, scope=None, field=None) -> dict:
+    payload = {"error": {"code": code, "message": _MESSAGES[code], **({} if field is None else {"field": field})}}
     result = {"content": [{"type": "text", "text": json.dumps(payload)}], "structuredContent": payload,
               "isError": True}
     if scope is not None:
@@ -539,12 +546,14 @@ def _failure_code(exc) -> str:
     return _STATUS_CODES.get(status, "unavailable")
 
 
-async def call(access, name, args, *, secret, alarm_engine) -> dict:
+async def call(access, name, args, *, secret, alarm_engine, rt) -> dict:
     """Run one tool for a verified access grant and return the MCP ``CallToolResult``.
 
-    ``alarm_engine`` is a zero-argument callable returning the recovered engine, or ``None``.
+    ``alarm_engine`` is a zero-argument callable returning the recovered engine, or ``None``. ``rt`` is the runtime.
     """
     tool = TOOLS[name]
+    if tool.run is not None:
+        return await tool.run(access, tool, args, rt)
     if tool.scope not in access.scopes:
         return error_result("insufficient_scope", scope=tool.scope)
     pairs = None if tool.writes else arguments(tool, args)

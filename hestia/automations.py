@@ -706,8 +706,11 @@ class AutomationEngine:
     Owns the in-memory loop-guard caches (``_last_match`` for state-trigger edges,
     ``_last_fired`` for debounce), keyed by rule id. Rule CRUD goes THROUGH the engine
     (``set_rule``/``delete_rule``) so a replaced or deleted id can never inherit stale
-    edge/debounce state. ``clock`` (monotonic, for debounce) and ``wall`` (naive-local
-    ``datetime`` now, for ``time_window`` conditions) are injectable for deterministic tests."""
+    edge/debounce state (see ``settle_runtime``). ``clock`` (monotonic, for debounce) and ``wall``
+    (naive-local ``datetime`` now, for ``time_window`` conditions) are injectable for deterministic tests."""
+
+    # What decides when a rule runs. While these stay the same, what is remembered about the rule stays true.
+    _TIMING = ("enabled", "modes", "trigger", "conditions")
 
     def __init__(self, store: "AutomationStore", clock=time.monotonic, wall=_local_now):
         self.store = store
@@ -728,11 +731,28 @@ class AutomationEngine:
         self._last_presence.pop(rule_id, None)
         self._last_gang.pop(rule_id, None)
 
+    def settle_runtime(self, rule_id, before) -> None:
+        """Settle the loop-guard state of a rule that was just saved (``before`` is the rule it replaced, or
+        None) or deleted, so that a save doesn't make a rule that has just run do so again.
+
+        New actions or another debounce leave the state alone: they count from the next real edge. After any
+        other change the rule starts clean (``reset_runtime``), because a new trigger or condition has yet to be
+        judged and a rule that was off wasn't tracked. Even then a scheduled rule keeps the minute it last ran in."""
+        rule = self.store.rules.get(rule_id)
+        if rule is not None and before is not None and all(
+                getattr(rule, name) == getattr(before, name) for name in self._TIMING):
+            return
+        slot = None if rule is None else self._last_time_fire.get(rule_id)
+        self.reset_runtime(rule_id)
+        if slot is not None:
+            self._last_time_fire[rule_id] = slot
+
     def set_rule(self, rule: "Rule") -> None:
         """In-memory create/replace (used by tests and any non-durable caller). The
         control port persists durably first — see ``proxy._commit_automation``."""
+        before = self.store.rules.get(rule.id)
         self.store.set_rule(rule)
-        self.reset_runtime(rule.id)
+        self.settle_runtime(rule.id, before)
 
     def delete_rule(self, rule_id) -> bool:
         found = self.store.delete_rule(rule_id)

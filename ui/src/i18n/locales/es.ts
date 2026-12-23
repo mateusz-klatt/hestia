@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "Conectores de IA",
   "mcp.allowReceipts": "Permitir que esta aplicación añada recibos como borradores",
+  "mcp.allowAutomations": "Permitir que esta aplicación cambie las automatizaciones de la casa",
   "mcp.authMethod": "Autenticación del punto de conexión de tokens",
   "mcp.clientId": "ID del cliente",
   "mcp.clientName": "Nombre del cliente",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Mantener la conexión sin volver a pedir permiso. Puedes revocar el acceso en cualquier momento.",
   "mcp.scope.receiptsRead": "Leer tus recibos y facturas, incluidos la tienda, la fecha y el importe, y buscar en ellos por artículo. No se incluyen los documentos importados de Gmail.",
   "mcp.scope.receipts": "Escribir en Hestia: añadir recibos y facturas a tu presupuesto como borradores. Confirmas cada uno en Hestia. La foto o el PDF se envía al proveedor del asistente, nunca a Hestia, así que tapa antes los números de tarjeta.",
+  "mcp.scope.automationsRead": "Leer las automatizaciones de tu casa: qué las pone en marcha, sus condiciones y qué hacen. Incluye los nombres de tus dispositivos y habitaciones.",
+  "mcp.scope.automationsWrite": "Escribir en Hestia: cambiar las automatizaciones de tu casa, que controlan persianas, calefacción, luces e interruptores, o activar y desactivar una automatización. Los cambios se aplican al momento. No se pueden añadir ni eliminar automatizaciones.",
   "mcp.secret": "Secreto del cliente",
   "mcp.secretOnce": "Guarda este secreto ahora. No se volverá a mostrar.",
   "mcp.serverUrl": "URL del servidor MCP",

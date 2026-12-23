@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "Konektory AI",
   "mcp.allowReceipts": "Povolit této aplikaci přidávat účtenky jako koncepty",
+  "mcp.allowAutomations": "Povolit této aplikaci měnit domácí automatizace",
   "mcp.authMethod": "Ověřování na koncovém bodu pro tokeny",
   "mcp.clientId": "ID klienta",
   "mcp.clientName": "Název klienta",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Zůstat připojený bez další žádosti o souhlas. Přístup můžete kdykoli odebrat.",
   "mcp.scope.receiptsRead": "Číst vaše účtenky a faktury včetně obchodu, data a částky a vyhledávat v nich podle položek. Doklady importované z Gmailu nejsou zahrnuty.",
   "mcp.scope.receipts": "Zapisovat do Hestie: přidávat účtenky a faktury do vašeho rozpočtu jako koncepty. Každý z nich potvrdíte v Hestii. Fotografii nebo PDF dostane poskytovatel asistenta, nikdy Hestia, proto nejdřív zakryjte čísla karet.",
+  "mcp.scope.automationsRead": "Číst vaše domácí automatizace: co je spouští, jejich podmínky a co dělají. Včetně názvů vašich zařízení a místností.",
+  "mcp.scope.automationsWrite": "Zapisovat do Hestie: měnit vaše domácí automatizace, které ovládají žaluzie, topení, světla a vypínače, nebo některou automatizaci zapnout či vypnout. Změny platí okamžitě. Automatizace nelze přidávat ani mazat.",
   "mcp.secret": "Tajný klíč klienta",
   "mcp.secretOnce": "Tajný klíč si uložte hned. Znovu se nezobrazí.",
   "mcp.serverUrl": "Adresa serveru MCP",

@@ -61,7 +61,8 @@ class ClientTests(McpServiceBase):
         with self.sessions.begin() as session:
             session.get(db.McpOAuthClient, client_id).scopes = f"{mcp_oauth.SCOPE_OFFLINE} {mcp_oauth.SCOPE_BUDGET}"
         self.assertEqual([client["scopes"] for client in mcp_oauth.list_clients()],
-                         [[mcp_oauth.SCOPE_BUDGET, mcp_oauth.SCOPE_RECEIPTS_READ, mcp_oauth.SCOPE_OFFLINE]])
+                         [[mcp_oauth.SCOPE_BUDGET, mcp_oauth.SCOPE_RECEIPTS_READ, mcp_oauth.SCOPE_AUTOMATIONS_READ,
+                           mcp_oauth.SCOPE_OFFLINE]])
 
     def test_create_list_and_revoke_clients(self):
         view, secret = mcp_oauth.create_client(
@@ -71,7 +72,7 @@ class ClientTests(McpServiceBase):
         self.assertEqual(view["name"], "Synthetic")
         self.assertEqual(view["redirect_uris"], [*mcp_oauth.PRESETS["chatgpt"], "https://assistant.example.test/second"])
         self.assertEqual(view["scopes"], [mcp_oauth.SCOPE_BUDGET, mcp_oauth.SCOPE_HOME, mcp_oauth.SCOPE_RECEIPTS_READ,
-                                          mcp_oauth.SCOPE_OFFLINE])
+                                          mcp_oauth.SCOPE_AUTOMATIONS_READ, mcp_oauth.SCOPE_OFFLINE])
         with self.sessions() as session:
             row = session.get(db.McpOAuthClient, view["client_id"])
             self.assertEqual(row.secret_hash, mcp_oauth.digest(secret))
