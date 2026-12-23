@@ -348,13 +348,72 @@ export function MonthBudgetView({ api, accounts, locale, revision, onAccessLoss,
       ) : null}
       {shown.state === "error" ? <p className="budget-notice" role="alert">{t("budget.monthBudget.error")}</p> : null}
 
-      {data === null || data.summary === null ? null : <MonthSummary data={data} summary={data.summary} locale={locale} />}
+      {data === null ? null : (
+        <>
+          {data.summary === null ? null : <MonthSummary data={data} summary={data.summary} locale={locale} />}
+          <MonthNotices data={data} onOpenMonth={onOpenMonth} />
+        </>
+      )}
       {children}
       {data === null ? null : (
         <ReadyDashboard data={data} series={series} categoryMap={categoryMap}
           categories={categories} locale={locale} onOpenMonth={onOpenMonth} />
       )}
     </section>
+  );
+}
+
+/** What can make the figures of the summary incomplete or wrong. It stands directly below them. */
+function MonthNotices({ data: { coverage, summary, ...data }, onOpenMonth }: {
+  data: AnalyticsMonthlyBudget;
+  onOpenMonth: MonthBudgetViewProps["onOpenMonth"];
+}) {
+  const uncertain = coverage.pending_transfer_rows;
+  const truncated = coverage.pending_row_keys_truncated === true;
+  return (
+    <>
+      {coverage.stale_selected_accounts > 0 ? (
+        <p className="budget-notice" role="note">
+          {t("budget.monthBudget.staleData")} · {tPlural("budget.monthBudget.staleAccounts", coverage.stale_selected_accounts)}
+        </p>
+      ) : null}
+      {summary === null ? null : (
+        <>
+          {!coverage.has_activity ? (
+            <p className="budget-notice" role="status">
+              <strong>{t("budget.monthBudget.noStoredData")}</strong> · {t("budget.monthBudget.noStoredDataDetail")}
+            </p>
+          ) : isZero(summary.start_budget) && isZero(summary.spent) && isZero(summary.remaining) ? (
+            <p className="budget-muted" role="status">{t("budget.monthBudget.observedZero")}</p>
+          ) : null}
+          {uncertain > 0 ? (
+            <p className="budget-notice" role="note">
+              {tPlural("budget.monthBudget.pendingTransfers", uncertain)}
+              {truncated
+                ? ` ${t("budget.monthBudget.provisionalTruncated", {
+                    shown: coverage.pending_row_keys?.length ?? 500, total: uncertain,
+                  })}`
+                : ""}
+              {" "}
+              <button type="button" className="budget-link"
+                onClick={() => {
+                  onOpenMonth(data.period, data.current_month, {
+                    currency: data.currency,
+                    provisionalKeys: coverage.pending_row_keys ?? [],
+                    provisionalTotal: uncertain,
+                    provisionalTruncated: truncated,
+                  });
+                }}>
+                {t("budget.monthBudget.viewTransactions")}
+              </button>
+            </p>
+          ) : null}
+          {coverage.transfer_scan_limited ? (
+            <p className="budget-notice" role="note">{t("budget.monthBudget.transferScanLimited")}</p>
+          ) : null}
+        </>
+      )}
+    </>
   );
 }
 
@@ -419,7 +478,6 @@ function ReadyDashboard({ data, series, categoryMap, categories, locale, onOpenM
   const money = (amount: string) => formatAmount(amount, data.currency, locale);
   const ledgerStamp = when(data.coverage.ledger_as_of, locale);
   const categoryColors = buildCategoryColors(isCategoryList(categories) ? categories : []);
-  const viewTransactionsText = t("budget.monthBudget.viewTransactions");
   const spendingAndLimitsTitle = t("budget.monthBudget.spendingAndLimits");
   const cardDebt: AnalyticsMonthlyBudgetCardDebt = data.card_debt ?? {
     status: data.card_exposure.status,
@@ -443,17 +501,12 @@ function ReadyDashboard({ data, series, categoryMap, categories, locale, onOpenM
             : t("budget.monthBudget.ledgerAsOfDate", { date: ledgerStamp })}
         </li>
       </ul>
-      {data.coverage.stale_selected_accounts > 0 ? (
-        <p className="budget-notice" role="note">
-          {t("budget.monthBudget.staleData")} · {tPlural("budget.monthBudget.staleAccounts", data.coverage.stale_selected_accounts)}
-        </p>
-      ) : null}
       <div className="budget-month-basis">
         <span>{t("budget.monthBudget.purchaseDateBasis", { cutoff: data.cutoff })}</span>
         {" · "}
         <button type="button" className="budget-link"
           onClick={() => { onOpenMonth(data.period, data.current_month, { currency: data.currency }); }}>
-          {viewTransactionsText}
+          {t("budget.monthBudget.viewTransactions")}
         </button>
         {data.coverage.purchase_date_fallback_count > 0 ? (
           <span className="budget-muted">
@@ -472,41 +525,6 @@ function ReadyDashboard({ data, series, categoryMap, categories, locale, onOpenM
         </>
       ) : (
         <>
-          {!data.coverage.has_activity ? (
-            <p className="budget-notice" role="status">
-              <strong>{t("budget.monthBudget.noStoredData")}</strong> · {t("budget.monthBudget.noStoredDataDetail")}
-            </p>
-          ) : isZero(data.summary.start_budget) && isZero(data.summary.spent) && isZero(data.summary.remaining) ? (
-            <p className="budget-muted" role="status">{t("budget.monthBudget.observedZero")}</p>
-          ) : null}
-
-          {data.coverage.pending_transfer_rows > 0 ? (
-            <p className="budget-notice" role="note">
-              {tPlural("budget.monthBudget.pendingTransfers", data.coverage.pending_transfer_rows)}
-              {data.coverage.pending_row_keys_truncated === true
-                ? ` ${t("budget.monthBudget.provisionalTruncated", {
-                    shown: data.coverage.pending_row_keys?.length ?? 500,
-                    total: data.coverage.pending_transfer_rows,
-                  })}`
-                : ""}
-              {" "}
-              <button type="button" className="budget-link"
-                onClick={() => {
-                  onOpenMonth(data.period, data.current_month, {
-                    currency: data.currency,
-                    provisionalKeys: data.coverage.pending_row_keys ?? [],
-                    provisionalTotal: data.coverage.pending_transfer_rows,
-                    provisionalTruncated: data.coverage.pending_row_keys_truncated === true,
-                  });
-                }}>
-                {viewTransactionsText}
-              </button>
-            </p>
-          ) : null}
-          {data.coverage.transfer_scan_limited ? (
-            <p className="budget-notice" role="note">{t("budget.monthBudget.transferScanLimited")}</p>
-          ) : null}
-
           <div className="budget-totals">
             <ExpectedIncomeCard income={data.expected_income} includesRent={isPositiveDecimal(data.pass_through?.expected_rent ?? "0")}
               currency={data.currency}

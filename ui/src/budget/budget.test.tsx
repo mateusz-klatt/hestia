@@ -1509,9 +1509,9 @@ describe("analytics views", () => {
       expect(host.textContent).not.toContain(secret);
     }
     const scrollSpy = vi.spyOn(Element.prototype, "scrollIntoView");
-    const links = [...host.querySelectorAll("button")].filter((item) => item.textContent === "View transactions");
-    expect(links).toHaveLength(2);
-    await click(links[1] as HTMLButtonElement);
+    const links = () => [...host.querySelectorAll("button")].filter((item) => item.textContent === "View transactions");
+    expect(links()).toHaveLength(2);
+    await click(links()[0] as HTMLButtonElement);
 
     expect(button("Month").getAttribute("aria-pressed")).toBe("true");
     expect(api.rules).not.toHaveBeenCalled();
@@ -1549,8 +1549,7 @@ describe("analytics views", () => {
 
     // Returning to Monthly budget and opening the general View transactions link clears the provisional filter.
     await click(button("Monthly budget"));
-    const freshLinks = [...host.querySelectorAll("button")].filter((item) => item.textContent === "View transactions");
-    await click(freshLinks[0] as HTMLButtonElement);
+    await click(links()[1] as HTMLButtonElement);
     expect(host.querySelector<HTMLInputElement>('input[name="provisional"]')).toBeNull();
     expect(host.querySelectorAll(".budget-transaction-table tbody tr")).toHaveLength(6);
   });

@@ -32,11 +32,10 @@ import {
   decisionOf,
   entriesOf,
   entry,
+  monthForecastOf,
   monthlyBudgetCategorySpend,
   monthlyBudgetChartsOf,
-  monthlyBudgetExpectedIncome,
   monthlyBudgetOf,
-  monthlyBudgetPace,
   monthlyBudgetSeriesOf,
   overviewOf,
 } from "./fixtures";
@@ -846,8 +845,7 @@ describe("CategorySwatch and CategoryBadge render", () => {
     const makeProps = (currency: string) => ({
       budget: monthlyBudgetOf({
         currency,
-        expected_income: monthlyBudgetExpectedIncome({ status: "estimated", total: "1000" }),
-        pace: monthlyBudgetPace({ basis: "received_plus_expected", budget: "6000" }),
+        forecast: monthForecastOf({ budget: "6000", expected_income: "1000" }),
       }),
       series: monthlyBudgetSeriesOf({
         months: [

@@ -6,7 +6,8 @@ import { t } from "../../i18n";
 import { formatAmount, formatEstimate } from "../model";
 import { clampPercentString, formatShortDate, isPositiveDecimal, isZero, ratioPercentFloor } from "./model";
 import type { AnalyticsMonthForecast, AnalyticsMonthForecastPayment, AnalyticsMonthForecastSavings,
-  AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetIncomeWindow, AnalyticsMonthlyBudgetSummary } from "./model";
+  AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetIncomeWindow, AnalyticsMonthlyBudgetPassThrough,
+  AnalyticsMonthlyBudgetSummary } from "./model";
 import { holderName } from "./money";
 
 const isNegative = (amount: string) => amount.startsWith("-");
@@ -55,8 +56,8 @@ function Headline({ amount, alarm = isNegative(amount), currency, locale }: {
   );
 }
 
-function RemainingTile({ data, summary, locale }: {
-  data: AnalyticsMonthlyBudget; summary: AnalyticsMonthlyBudgetSummary; locale: string;
+function RemainingTile({ data, summary, chips, locale }: {
+  data: AnalyticsMonthlyBudget; summary: AnalyticsMonthlyBudgetSummary; chips: readonly string[]; locale: string;
 }) {
   const money = (amount: string) => formatAmount(amount, data.currency, locale);
   const isCurrent = data.period === data.current_month;
@@ -65,8 +66,7 @@ function RemainingTile({ data, summary, locale }: {
   const percentFloor = ratioPercentFloor(summary.spent, summary.start_budget);
   const meterLabel = t("budget.monthBudget.spentVsBudget");
   return (
-    <Tile title={t(isCurrent ? "budget.monthBudget.remainingNow" : "budget.monthBudget.remaining")}
-      chips={data.coverage.provisional ? [t("budget.monthBudget.provisional")] : []}>
+    <Tile title={t(isCurrent ? "budget.monthBudget.remainingNow" : "budget.monthBudget.remaining")} chips={chips}>
       <Headline amount={summary.remaining} currency={data.currency} locale={locale} />
       <dl>
         <dt>
@@ -102,8 +102,8 @@ function forecastSentence({ status, runs_out_on: runsOutOn }: AnalyticsMonthFore
   return t(status === "no_budget" ? "budget.monthBudget.paceNoBudget" : "budget.monthBudget.paceWithinBudget");
 }
 
-function ForecastTile({ forecast, remaining, partialIncome, currency, locale }: {
-  forecast: AnalyticsMonthForecast | null; remaining: string; partialIncome: boolean; currency: string; locale: string;
+function ForecastTile({ forecast, remaining, chips, currency, locale }: {
+  forecast: AnalyticsMonthForecast | null; remaining: string; chips: readonly string[]; currency: string; locale: string;
 }) {
   const title = t("budget.monthBudget.monthEndForecast");
   if (forecast === null) {
@@ -119,7 +119,7 @@ function ForecastTile({ forecast, remaining, partialIncome, currency, locale }: 
     { label: t("budget.monthBudget.everydaySpending"), amount: opposite(everyday.expected), always: true },
   ].filter((part) => part.always === true || !isZero(part.amount));
   return (
-    <Tile title={title} chips={partialIncome ? [t("budget.monthBudget.partialIncome")] : []}>
+    <Tile title={title} chips={chips}>
       <Headline amount={monthEnd.remaining} currency={currency} locale={locale} />
       <p className={forecast.status === "within_budget" ? undefined : "budget-warn"}>{forecastSentence(forecast)}</p>
       <details className="budget-recurring-evidence">
@@ -150,12 +150,19 @@ function ForecastTile({ forecast, remaining, partialIncome, currency, locale }: 
   );
 }
 
+/** Whether rent pays a part of a mortgage that is still due. A payment kept out of the budget also takes less from it. */
+const rentCoversMortgage = (forecast: AnalyticsMonthForecast, passThrough: AnalyticsMonthlyBudgetPassThrough | null) =>
+  isPositiveDecimal(passThrough?.unapplied_rent ?? "0")
+  && forecast.fixed.items.some((item) => item.source === "mortgage" && item.budget_amount !== item.amount);
+
 function SavingsTile({ savings, rentCovers, currency, locale }: {
   savings: AnalyticsMonthForecastSavings; rentCovers: boolean; currency: string; locale: string;
 }) {
   const money = (amount: string) => formatAmount(amount, currency, locale);
   const { spare, left_now: leftNow } = savings;
   const missing = spare !== null && isNegative(spare);
+  // Below a title about missing money, a plus marks what somebody has to spare.
+  const share = (amount: string) => `${missing && isPositiveDecimal(amount) ? "+" : ""}${money(amount)}`;
   return (
     <Tile title={t(missing ? "budget.monthBudget.missingOnAccounts" : "budget.monthBudget.moveToSavings")}
       chips={savings.status === "partial" ? [t("budget.money.partial")] : []}>
@@ -176,7 +183,7 @@ function SavingsTile({ savings, rentCovers, currency, locale }: {
             <Fragment key={`${row.holder?.kind ?? ""}|${row.holder?.name ?? ""}`}>
               <dt>{holderName(row.holder)}</dt>
               <dd data-alarm={row.spare !== null && isNegative(row.spare)}>
-                {row.spare === null ? "—" : money(row.spare)}
+                {row.spare === null ? "—" : share(row.spare)}
                 {row.left_now === null ? null : (
                   <small className="budget-muted"><bdi dir="ltr">{money(row.left_now)} − {money(row.still_to_pay)}</bdi></small>
                 )}
@@ -193,18 +200,19 @@ export function MonthSummary({ data, summary, locale }: {
   data: AnalyticsMonthlyBudget; summary: AnalyticsMonthlyBudgetSummary; locale: string;
 }) {
   const forecast = data.period === data.current_month ? data.forecast : undefined;
-  const savings = forecast?.savings ?? null;
+  const provisional = data.coverage.provisional ? [t("budget.monthBudget.provisional")] : [];
+  const partialIncome = data.expected_income?.status === "partial" ? [t("budget.monthBudget.partialIncome")] : [];
   return (
     <section className="budget-summary" aria-label={t("budget.monthBudget.summaryTitle")}>
-      <RemainingTile data={data} summary={summary} locale={locale} />
+      <RemainingTile data={data} summary={summary} chips={provisional} locale={locale} />
       {forecast === undefined ? null : (
         <ForecastTile forecast={forecast} remaining={summary.remaining} currency={data.currency} locale={locale}
-          partialIncome={data.expected_income?.status === "partial"} />
+          chips={[...provisional, ...partialIncome]} />
       )}
-      {savings === null ? null : (
-        <SavingsTile savings={savings} currency={data.currency} locale={locale}
-          rentCovers={forecast?.fixed.amount !== forecast?.fixed.budget_amount} />
-      )}
+      {forecast?.savings ? (
+        <SavingsTile savings={forecast.savings} currency={data.currency} locale={locale}
+          rentCovers={rentCoversMortgage(forecast, data.pass_through)} />
+      ) : null}
     </section>
   );
 }

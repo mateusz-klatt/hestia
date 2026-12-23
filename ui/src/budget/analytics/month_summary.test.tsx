@@ -4,7 +4,8 @@ import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadLocale } from "../../i18n";
-import { monthForecastOf, monthForecastPayment, monthlyBudgetExpectedIncome, monthlyBudgetOf } from "./fixtures";
+import { monthForecastOf, monthForecastPayment, monthlyBudgetExpectedIncome, monthlyBudgetOf,
+  monthlyBudgetPassThrough } from "./fixtures";
 import type { AnalyticsMonthForecast, AnalyticsMonthlyBudget } from "./model";
 import { MonthSummary } from "./month_summary";
 
@@ -51,6 +52,8 @@ function headline(title: string): { text: string; alarm: boolean } {
   return { text: textOf(element), alarm: element?.getAttribute("data-alarm") === "true" };
 }
 
+const chips = (title: string) => [...tile(title).querySelectorAll(".budget-chip")].map(textOf);
+
 /** Each term of a tile with its value. */
 const lines = (title: string) => [...tile(title).querySelectorAll("dt")]
   .map((term) => [textOf(term), textOf(term.nextElementSibling)]);
@@ -63,6 +66,9 @@ describe("MonthSummary", () => {
     expect(lines("Remaining now")).toEqual([["Budget received", "5,000.00 PLN"], ["Spent to date", "320.50 PLN"]]);
     expect(host.querySelector("progress")?.value).toBe(6);
     expect(headline("Forecast for the month end")).toEqual({ text: "3,879.50 PLN", alarm: false });
+    // Nothing is expected, blocked or due, so those lines are left out.
+    expect(lines("Forecast for the month end").map(([label]) => label))
+      .toEqual(["Remaining now", "Everyday spending at this pace", "Forecast for the month end"]);
     expect(headline("You can move to savings")).toEqual({ text: "5,200.00 PLN", alarm: false });
     expect(lines("You can move to savings"))
       .toEqual([["Left without next month's income", "6,000.00 PLN"], ["Still to pay this month", "800.00 PLN"]]);
@@ -73,7 +79,7 @@ describe("MonthSummary", () => {
   });
 
   it("shows how the forecast adds up, with each fixed payment", async () => {
-    await show(monthlyBudgetOf({
+    const data = monthlyBudgetOf({
       expected_income: monthlyBudgetExpectedIncome({ status: "partial", total: "1000" }),
       forecast: monthForecastOf({
         budget: "6000",
@@ -92,7 +98,9 @@ describe("MonthSummary", () => {
         },
         month_end: { spent: "1450.5", remaining: "4549.5" },
       }),
-    }));
+    });
+    data.coverage.provisional = true;
+    await show(data);
     expect(lines("Forecast for the month end")).toEqual([
       ["Remaining now", "4,679.50 PLN"],
       ["Expected income", "1,000.00 PLN"],
@@ -103,7 +111,8 @@ describe("MonthSummary", () => {
     ]);
     const forecast = tile("Forecast for the month end");
     expect(forecast.querySelector("details")?.open).toBe(false);
-    expect(textOf(forecast.querySelector(".budget-chip"))).toBe("Partial income evidence");
+    expect(chips("Forecast for the month end")).toEqual(["Provisional totals", "Partial income evidence"]);
+    expect(chips("Remaining now")).toEqual(["Provisional totals"]);
     expect(textOf(forecast)).toContain(
       "100.00 PLN per day on average from Oct 23 to Nov 21, without fixed payments and one-off purchases.");
     expect([...forecast.querySelectorAll("li")].map((item) => [textOf(item), item.className])).toEqual([
@@ -111,8 +120,23 @@ describe("MonthSummary", () => {
       ["Nov 25 · Synthetic Loan · 1,200.00 PLN · 200.00 PLN from the budget", ""],
     ]);
     expect(lines("Remaining now").at(-1)).toEqual(["Not booked yet (not every account reports this)", "50.00 PLN"]);
-    // The account pays the whole instalment, so the two amounts still to pay differ.
-    expect(lines("You can move to savings").at(-1)?.[0]).toBe("Still to pay this month (including what rent covers)");
+  });
+
+  it.each([
+    ["rent covers a part of the mortgage", { unapplied_rent: "1000" }, { budget_amount: "200" }, true],
+    ["rent covers the whole mortgage", { unapplied_rent: "1500" }, { budget_amount: "0" }, true],
+    ["there is rent, but no mortgage left", { unapplied_rent: "1000" }, { source: "recurring", budget_amount: "0" }, false],
+    ["the mortgage is kept out of the budget", {}, { budget_amount: "0" }, false],
+    ["nothing is covered", { unapplied_rent: "1000" }, {}, false],
+  ] as const)("names the rent in what is still to pay if %s: %#", async (_case, rent, payment, named) => {
+    // The account pays the whole amount in each case, so what is still to pay can be more than the budget loses.
+    const item = monthForecastPayment(payment);
+    await show(monthlyBudgetOf({
+      pass_through: monthlyBudgetPassThrough(rent),
+      forecast: monthForecastOf({ fixed: { amount: item.amount, budget_amount: item.budget_amount, items: [item] } }),
+    }));
+    expect(lines("You can move to savings").at(-1)?.[0])
+      .toBe(`Still to pay this month${named ? " (including what rent covers)" : ""}`);
   });
 
   it("says when the budget runs out and how much is missing on whose accounts", async () => {
@@ -134,19 +158,36 @@ describe("MonthSummary", () => {
     expect(headline("Missing on the accounts")).toEqual({ text: "⚠ 300.00 PLN", alarm: true });
     expect(lines("Missing on the accounts").slice(2)).toEqual([
       ["Synthetic Ada", "−400.00 PLN100.00 PLN − 500.00 PLN"],
-      ["Joint", "100.00 PLN400.00 PLN − 300.00 PLN"],
+      ["Joint", "+100.00 PLN400.00 PLN − 300.00 PLN"],
     ]);
     expect([...host.querySelectorAll(".budget-holders dd")].map((item) => item.getAttribute("data-alarm")))
       .toEqual(["true", "false"]);
   });
 
   it.each([
-    ["no_budget", "No funded budget yet to calculate pace."],
-    ["already_reached", "Spending has already reached the budget."],
-    ["within_budget", "At this pace spending stays within the budget."],
-  ] as const)("puts the status %s into words", async (status, sentence) => {
-    await showForecast({ status });
-    expect(textOf(tile("Forecast for the month end"))).toContain(sentence);
+    ["no_budget", null, "No funded budget yet to calculate pace.", true],
+    ["already_reached", null, "Spending has already reached the budget.", true],
+    ["runs_out", "2026-11-27", "At this pace the budget runs out around day 27.", true],
+    ["within_budget", null, "At this pace spending stays within the budget.", false],
+  ] as const)("puts the status %s into words and warns about all but the last", async (status, runsOutOn, sentence, warns) => {
+    await showForecast({ status, runs_out_on: runsOutOn });
+    const line = tile("Forecast for the month end").querySelector("p:not(.budget-headline)");
+    expect(textOf(line)).toBe(sentence);
+    expect(line?.classList.contains("budget-warn")).toBe(warns);
+  });
+
+  it("says that nothing more is spent every day, and marks no spare money with a plus", async () => {
+    const { everyday } = monthForecastOf();
+    await showForecast({
+      everyday: { ...everyday, spent: "0", daily: "0", expected: "0" },
+      month_end: { spent: "320.5", remaining: "4679.5" },
+      savings: {
+        status: "available", left_now: "6000", still_to_pay: "0", spare: "6000",
+        holders: [{ holder: { kind: "joint", name: null }, left_now: "6000", still_to_pay: "0", spare: "6000" }],
+      },
+    });
+    expect(lines("Forecast for the month end")).toContainEqual(["Everyday spending at this pace", "0.00 PLN"]);
+    expect(lines("You can move to savings").at(-1)).toEqual(["Joint", "6,000.00 PLN6,000.00 PLN − 0.00 PLN"]);
   });
 
   it("keeps an unknown balance unknown", async () => {
@@ -176,9 +217,8 @@ describe("MonthSummary", () => {
     await show(older);
     expect(titles()).toEqual(["Remaining now"]);
 
-    await show(monthlyBudgetOf({
-      period: "2026-10", forecast: null, summary: { start_budget: "0", spent: "20", remaining: "-20" },
-    }));
+    // A past month has no forecast, even if an answer contained one.
+    await show(monthlyBudgetOf({ period: "2026-10", summary: { start_budget: "0", spent: "20", remaining: "-20" } }));
     expect(titles()).toEqual(["Remaining"]);
     expect(headline("Remaining")).toEqual({ text: "⚠ −20.00 PLN", alarm: true });
     expect(lines("Remaining")).toEqual([["Budget received", "0.00 PLN"], ["Spent", "20.00 PLN"]]);

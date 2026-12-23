@@ -1,5 +1,6 @@
 // Synthetic data only: no real account, category, amount or bank values.
 import { act } from "react";
+import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -74,6 +75,7 @@ async function show(
     revision?: number;
     onAccessLoss?: (result: AccessResult) => boolean;
     onOpenMonth?: (month: string, cutoff?: string) => void;
+    children?: ReactNode;
   } = {},
 ): Promise<void> {
   const locale = options.locale ?? "en-US";
@@ -87,7 +89,9 @@ async function show(
         revision={options.revision ?? 0}
         onAccessLoss={options.onAccessLoss ?? (() => false)}
         onOpenMonth={options.onOpenMonth ?? (() => undefined)}
-      />,
+      >
+        {options.children}
+      </MonthBudgetView>,
     );
     await Promise.resolve();
   });
@@ -565,12 +569,19 @@ describe("MonthBudgetView", () => {
         cumulative_spent: i === 2 ? "-50" : i === 21 ? "3500" : String(i * 100),
       })),
     })));
-    await show(api);
+    await show(api, { children: "Synthetic accounts panel" });
 
-    expect(host.textContent).toContain("Data may be out of date · 2 stale accounts");
     expect(host.textContent).toContain("1 debit used posting date because purchase date was absent.");
-    expect(host.textContent).toContain("Provisional totals. 2 entries with uncertain classification are included.");
-    expect(host.textContent).toContain("Own-transfer detection reached its scan limit");
+    // The warnings stand directly below the figures they are about.
+    const order = [
+      "You can move to savings",
+      "Data may be out of date · 2 stale accounts",
+      "Provisional totals. 2 entries with uncertain classification are included.",
+      "Own-transfer detection reached its scan limit",
+      "Synthetic accounts panel",
+    ].map((text) => host.textContent.indexOf(text));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
     const remaining = host.querySelector('[aria-label="Remaining now"]');
     expect(remaining?.querySelector(".budget-chip")?.textContent).toBe("Provisional totals");
     expect(remaining?.textContent).toContain("1,500.00 PLN");
@@ -588,7 +599,8 @@ describe("MonthBudgetView", () => {
     expect(expectedCard?.textContent).toContain("Combined estimate (no expected date)");
 
     const forecast = host.querySelector('[aria-label="Forecast for the month end"]');
-    expect(forecast?.querySelector(".budget-chip")?.textContent).toBe("Partial income evidence");
+    expect([...(forecast?.querySelectorAll(".budget-chip") ?? [])].map((chip) => chip.textContent))
+      .toEqual(["Provisional totals", "Partial income evidence"]);
     expect(forecast?.querySelector(".budget-headline")?.textContent).toBe("⚠ −4,000.00 PLN");
     expect(forecast?.textContent).toContain("At this pace the budget runs out around day 26.");
 
@@ -597,7 +609,12 @@ describe("MonthBudgetView", () => {
     expect(dailyChart?.querySelector(".budget-chart-booked-line")).not.toBeNull();
     expect(dailyChart?.querySelector(".budget-chart-expected-line")).not.toBeNull();
     expect(dailyChart?.querySelector(".budget-chart-pace-line")).not.toBeNull();
-    expect(dailyChart?.querySelector(".budget-chart-exhaustion")?.textContent).toContain("26");
+    const runsOut = dailyChart?.querySelector(".budget-chart-exhaustion");
+    expect(runsOut?.textContent).toContain("26");
+    // It is reached where the spending meets the budget with the expected income, not the one received so far.
+    const budgetLine = dailyChart?.querySelector(".budget-chart-expected-line")?.getAttribute("y1");
+    expect(runsOut?.querySelector("circle")?.getAttribute("cy")).toBe(budgetLine);
+    expect(dailyChart?.querySelector(".budget-chart-booked-line")?.getAttribute("y1")).not.toBe(budgetLine);
     expect(dailyChart?.textContent).toContain("Budget + expected: 7,500.00 PLN");
     expect(dailyChart?.textContent).toContain("Pace projection: 11,500.00 PLN");
     expect(dailyChart?.textContent).toContain("Exhaustion ~day 26");
@@ -608,6 +625,56 @@ describe("MonthBudgetView", () => {
     const incomeChart = host.querySelector('[aria-label="Income and spending · PLN"]');
     expect(incomeChart?.querySelector(".budget-chart-expected-bar")).not.toBeNull();
     expect(incomeChart?.textContent).toContain("Expected income: 2,500.00 PLN");
+  });
+
+  it("leaves expected rent out of both charts, as the forecast does", async () => {
+    const api = fakeApi();
+    const [month] = monthlyBudgetSeriesOf().months;
+    if (month === undefined) throw new Error("Missing month");
+    api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
+      summary: { start_budget: "8000", spent: "320.5", remaining: "7679.5" },
+      // A salary of 1,000 and rent of 2,500 are expected. The older figures count both.
+      expected_income: monthlyBudgetExpectedIncome({ status: "estimated", total: "3500" }),
+      pace: monthlyBudgetPace({ basis: "received_plus_expected", budget: "11500" }),
+      pass_through: monthlyBudgetPassThrough({ expected_rent: "2500", unapplied_rent: "2500" }),
+      forecast: monthForecastOf({ budget: "9000", expected_income: "1000" }),
+    }, { months: [{ ...month, period: "2026-11", is_current_month: true, start_budget: "8000" }] })));
+    await show(api);
+
+    expect(host.querySelector('[aria-label="Cumulative spending · PLN"]')?.textContent).toContain("Budget + expected: 9,000.00 PLN");
+    const chart = host.querySelector('[aria-label="Income and spending · PLN"]');
+    expect(chart?.textContent).toContain("Expected income: 1,000.00 PLN");
+    const height = (bar: string) => Number(chart?.querySelector(`.budget-chart-${bar}-bar`)?.getAttribute("height"));
+    expect(height("income") / height("expected")).toBeCloseTo(8, 0);
+  });
+
+  it("adds purchases that are not booked yet to today", async () => {
+    const api = fakeApi();
+    api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
+      forecast: monthForecastOf({ unsettled: { amount: "400", complete: true }, days: monthForecastDays(720.5, 100) }),
+    })));
+    await show(api);
+    const [booked, today] = (host.querySelector(".budget-chart-pace-line")?.getAttribute("points") ?? "").split(" ")
+      .map((point) => point.split(",").map(Number));
+    if (booked?.[1] === undefined || today?.[1] === undefined) throw new Error("Missing line");
+    expect(today[0]).toBe(booked[0]);
+    expect(today[1]).toBeLessThan(booked[1]);
+    // No income is expected, so there is only the budget that was received.
+    expect(host.querySelector(".budget-chart-expected-line")).toBeNull();
+    expect(host.querySelector(".budget-chart-expected-bar")).toBeNull();
+  });
+
+  it("draws the older figures while there is no forecast", async () => {
+    const api = fakeApi();
+    api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
+      expected_income: monthlyBudgetExpectedIncome({ status: "estimated", total: "1000" }),
+      pace: monthlyBudgetPace({ basis: "received_plus_expected", budget: "6000" }),
+      forecast: null,
+    })));
+    await show(api);
+    expect(host.querySelector('[aria-label="Cumulative spending · PLN"]')?.textContent).toContain("Budget + expected: 6,000.00 PLN");
+    expect(host.querySelector('[aria-label="Income and spending · PLN"]')?.textContent).toContain("Expected income: 1,000.00 PLN");
+    expect(host.querySelector(".budget-chart-expected-bar")).not.toBeNull();
   });
 
   it("draws the fixed payments of the forecast as steps, an overdue one today", async () => {
@@ -1394,11 +1461,11 @@ describe("MonthBudgetView", () => {
       },
     })));
     await show(api, { onOpenMonth });
-    const links = [...host.querySelectorAll("button")].filter((item) => item.textContent === "View transactions");
-    expect(links).toHaveLength(2);
-    await click(links[0] as HTMLButtonElement);
+    const [review, all, ...others] = [...host.querySelectorAll("button")].filter((item) => item.textContent === "View transactions");
+    expect(others).toEqual([]);
+    await click(all as HTMLButtonElement);
     expect(onOpenMonth).toHaveBeenNthCalledWith(1, "2026-10", "2026-11", { currency: "EUR" });
-    await click(links[1] as HTMLButtonElement);
+    await click(review as HTMLButtonElement);
     expect(onOpenMonth).toHaveBeenNthCalledWith(2, "2026-10", "2026-11", {
       currency: "EUR",
       provisionalKeys: ["acc-1/p1", "acc-1/p2", "acc-1/p3", "acc-1/p4"],
@@ -1433,8 +1500,8 @@ describe("MonthBudgetView", () => {
     expect(host.textContent).not.toContain("acc-secret-id");
     expect(host.textContent).not.toContain("ref-secret-0");
 
-    const links = [...host.querySelectorAll("button")].filter((item) => item.textContent === "Zobacz transakcje");
-    await click(links[1] as HTMLButtonElement);
+    const review = [...host.querySelectorAll("button")].find((item) => item.textContent === "Zobacz transakcje");
+    await click(review as HTMLButtonElement);
     expect(onOpenMonth).toHaveBeenNthCalledWith(1, "2026-11", "2026-11", {
       currency: "PLN",
       provisionalKeys: keys,

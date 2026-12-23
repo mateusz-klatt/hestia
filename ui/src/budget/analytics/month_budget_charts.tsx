@@ -171,6 +171,15 @@ function ChartDataTable({ ariaLabel, children }: { ariaLabel: string; children: 
 
 const dayOfMonth = (isoDate: string) => Number(isoDate.slice(8, 10));
 
+/** The income still expected this month and the budget with it, or null if there is none. Without a forecast these are
+ *  the older figures, which also count expected rent. */
+function expectedThisMonth({ forecast, expected_income: income, pace }: AnalyticsMonthlyBudget) {
+  const expected = forecast
+    ? { income: forecast.expected_income, budget: forecast.budget }
+    : { income: income?.total ?? "0", budget: pace?.budget ?? "0" };
+  return isZero(expected.income) ? null : expected;
+}
+
 function CumulativeDailyChart({ budget, daily, locale }: {
   budget: AnalyticsMonthlyBudget;
   daily: readonly AnalyticsMonthlyBudgetDailyPoint[];
@@ -183,8 +192,9 @@ function CumulativeDailyChart({ budget, daily, locale }: {
   const forecast = budget.forecast ?? null;
   const today = budget.evaluation_date;
   const payments = forecast?.fixed.items ?? [];
-  const hasExpectedBudget = forecast !== null && !isZero(forecast.expected_income);
-  const expectedBudget = forecast?.budget ?? startBudget;
+  const expected = expectedThisMonth(budget);
+  const hasExpectedBudget = expected !== null;
+  const expectedBudget = expected?.budget ?? startBudget;
   const projected = forecast?.month_end.spent ?? null;
   const runsOutOn = forecast?.runs_out_on ?? null;
   const cutoffDay = Number(budget.cutoff.slice(8, 10)) || daily.length;
@@ -840,12 +850,9 @@ function IncomeVsSpendChart({ budget, months, locale }: {
   const id = useId();
   const currency = budget.currency;
   const money = (amount: string) => formatAmount(amount, currency, locale);
-  const hasCurrentExpected = budget.expected_income !== null
-    && (budget.expected_income.status === "estimated" || budget.expected_income.status === "partial")
-    && budget.expected_income.total !== null
-    && !isZero(budget.expected_income.total);
-  const currentExpectedTotal = hasCurrentExpected ? budget.expected_income?.total ?? null : null;
-  const currentExpectedBudget = hasCurrentExpected ? budget.pace?.budget ?? null : null;
+  const expected = expectedThisMonth(budget);
+  const currentExpectedTotal = expected?.income ?? null;
+  const currentExpectedBudget = expected?.budget ?? null;
 
   const isGapMonth = (month: AnalyticsMonthlyBudgetSeriesMonth) =>
     !month.has_activity && isZero(month.start_budget) && isZero(month.spent);
