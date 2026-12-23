@@ -1686,7 +1686,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "التقدير حسب الوتيرة",
   "budget.monthBudget.scheduledStepsColumn": "الدفعات المجدولة",
   "budget.monthBudget.overdue": "متأخر",
-  "budget.monthBudget.upcoming": "قادم",
   "budget.monthBudget.approximate": "تقديري",
   "budget.monthBudget.exhaustionMarker": "النفاد ~اليوم {day}",
   "budget.monthBudget.incompleteMonth": "شهر غير مكتمل",

@@ -1686,7 +1686,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "Projekcia tempa",
   "budget.monthBudget.scheduledStepsColumn": "Plánované platby",
   "budget.monthBudget.overdue": "po splatnosti",
-  "budget.monthBudget.upcoming": "nadchádzajúce",
   "budget.monthBudget.approximate": "odhad",
   "budget.monthBudget.exhaustionMarker": "Vyčerpanie ~deň {day}",
   "budget.monthBudget.incompleteMonth": "Neúplný mesiac",

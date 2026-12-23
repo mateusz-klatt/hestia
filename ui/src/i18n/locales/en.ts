@@ -1762,7 +1762,6 @@ const en = {
   "budget.monthBudget.paceExtensionLine": "Pace projection",
   "budget.monthBudget.scheduledStepsColumn": "Scheduled payments",
   "budget.monthBudget.overdue": "overdue",
-  "budget.monthBudget.upcoming": "upcoming",
   "budget.monthBudget.approximate": "estimated",
   "budget.monthBudget.exhaustionMarker": "Exhaustion ~day {day}",
   "budget.monthBudget.incompleteMonth": "Incomplete month",

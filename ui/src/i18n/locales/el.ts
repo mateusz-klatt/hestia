@@ -1687,7 +1687,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "Προβολή βάσει ρυθμού",
   "budget.monthBudget.scheduledStepsColumn": "Προγραμματισμένες πληρωμές",
   "budget.monthBudget.overdue": "εκπρόθεσμες",
-  "budget.monthBudget.upcoming": "επερχόμενες",
   "budget.monthBudget.approximate": "εκτίμηση",
   "budget.monthBudget.exhaustionMarker": "Εξάντληση ~ημέρα {day}",
   "budget.monthBudget.incompleteMonth": "Ελλιπής μήνας",

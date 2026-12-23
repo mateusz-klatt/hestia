@@ -1687,7 +1687,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "နှုန်းအလိုက် ခန့်မှန်းချက်",
   "budget.monthBudget.scheduledStepsColumn": "အချိန်သတ်မှတ်ထားသော ပေးချေမှုများ",
   "budget.monthBudget.overdue": "ရက်လွန်နေသည်",
-  "budget.monthBudget.upcoming": "လာမည်",
   "budget.monthBudget.approximate": "ခန့်မှန်းထားသည်",
   "budget.monthBudget.exhaustionMarker": "ကုန်မည့်ရက် ~{day}",
   "budget.monthBudget.incompleteMonth": "လအချက်အလက် မပြည့်စုံ",

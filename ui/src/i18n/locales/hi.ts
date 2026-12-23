@@ -1687,7 +1687,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "गति पर आधारित अनुमान",
   "budget.monthBudget.scheduledStepsColumn": "निर्धारित भुगतान",
   "budget.monthBudget.overdue": "समय-सीमा बीती",
-  "budget.monthBudget.upcoming": "आगामी",
   "budget.monthBudget.approximate": "अनुमानित",
   "budget.monthBudget.exhaustionMarker": "बजट समाप्ति ~दिन {day}",
   "budget.monthBudget.incompleteMonth": "अधूरा महीना",

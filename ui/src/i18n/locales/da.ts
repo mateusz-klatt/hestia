@@ -1686,7 +1686,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "Tempofremskrivning",
   "budget.monthBudget.scheduledStepsColumn": "Planlagte betalinger",
   "budget.monthBudget.overdue": "forfalden",
-  "budget.monthBudget.upcoming": "kommende",
   "budget.monthBudget.approximate": "anslået",
   "budget.monthBudget.exhaustionMarker": "Opbrugt ~dag {day}",
   "budget.monthBudget.incompleteMonth": "Ufuldstændig måned",

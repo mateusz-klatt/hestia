@@ -1686,7 +1686,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.paceExtensionLine": "Tahtiennuste",
   "budget.monthBudget.scheduledStepsColumn": "Ajoitetut maksut",
   "budget.monthBudget.overdue": "erääntynyt",
-  "budget.monthBudget.upcoming": "tuleva",
   "budget.monthBudget.approximate": "arvioitu",
   "budget.monthBudget.exhaustionMarker": "Loppuu ~päivänä {day}",
   "budget.monthBudget.incompleteMonth": "Keskeneräinen kuukausi",

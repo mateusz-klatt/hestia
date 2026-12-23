@@ -214,6 +214,12 @@ describe("MoneyPanel", () => {
     expect(fallback?.querySelector("dd strong")?.textContent).toBe("90.00 USD");
   });
 
+  it("shows the main currency before the others", async () => {
+    await show(ok(moneyOf([account()], ["CHF", "EUR", "PLN", "USD"].map((currency) => total({ currency })))));
+    const cards = [...host.querySelectorAll("article")].map((card) => card.getAttribute("aria-label"));
+    expect(cards).toEqual(["PLN", "CHF", "EUR", "USD"]);
+  });
+
   it("totals the money by person and keeps a joint account apart", async () => {
     const joint = { kind: "joint", name: null };
     const anna = { kind: "person", name: "anna" };
@@ -236,8 +242,8 @@ describe("MoneyPanel", () => {
     const region = host.querySelector('[aria-label="Where the money is"]');
     expect([...region?.querySelectorAll("tbody tr") ?? []].map((row) => row.textContent)).toEqual([
       "Joint (PLN)90.00 PLN———",
-      "anna (EUR)——12.00 EUR3.00 EUR",
       "anna (PLN) Incomplete5.00 PLN2.00 PLN7.00 PLN4.00 PLN",
+      "anna (EUR)——12.00 EUR3.00 EUR",
       "Family Trust (PLN)15.00 PLN———",
       "Not set (PLN)————",
     ]);
