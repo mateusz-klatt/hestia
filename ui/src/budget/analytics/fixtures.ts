@@ -1,7 +1,8 @@
 // Synthetic analytics fixtures only; no real account, transaction or bank data.
 import { component } from "../fixtures";
-import type { AnalyticsCategory, AnalyticsForecast, AnalyticsForecastCurrencyTotal, AnalyticsForecastDeduplication,
-  AnalyticsForecastItem, AnalyticsInbox, AnalyticsInboxConsentItem, AnalyticsInboxItem,
+import type { AnalyticsAnnotation, AnalyticsCategory, AnalyticsCountsTowards, AnalyticsForecast,
+  AnalyticsForecastCurrencyTotal, AnalyticsForecastDeduplication, AnalyticsForecastItem, AnalyticsInbox,
+  AnalyticsInboxConsentItem, AnalyticsInboxItem, AnalyticsIncomeSuggestion,
   AnalyticsInboxMarkSaved, AnalyticsInboxMortgageItem, AnalyticsInboxSpendingLimitItem,
   AnalyticsMonthForecast, AnalyticsMonthForecastPayment, AnalyticsMonthResult, AnalyticsMonthlyBudget,
   AnalyticsSavingsTransfers,
@@ -46,6 +47,33 @@ export function entry(reference: string, changes: Partial<AnalyticsTransaction> 
     metadata: null,
     effective: { kind: "expense", category_id: null, source: "default", rule_id: null },
     transfer: { status: "none", decision_id: null, candidate_count: 0, ambiguous: false }, ...changes,
+  };
+}
+
+/** As a server from 0.116.0 sends it with every entry. Without changes, nobody has decided anything yet. */
+export function entryAnnotation(changes: Partial<AnalyticsAnnotation> = {}): AnalyticsAnnotation {
+  return { version: 0, mode: "auto", category_id: null, kind: "auto", stale: false, label: null, budget_period: null, ...changes };
+}
+
+export function countsTowardsOf(changes: Partial<AnalyticsCountsTowards> = {}): AnalyticsCountsTowards {
+  return { period: "2026-11", automatic: "2026-11", choices: ["2026-10", "2026-11", "2026-12"], ...changes };
+}
+
+/** An income that a rule puts into a category of the monthly budget. */
+export function incomeEntry(reference: string, changes: Partial<AnalyticsTransaction> = {}): AnalyticsTransaction {
+  return entry(reference, {
+    amount: "4000", credit_debit_indicator: "CRDT", booking_date: "2026-11-18", annotation: entryAnnotation(),
+    effective: { kind: "income", category_id: "cat-salary", source: "rule", rule_id: "rule-1" },
+    counts_towards: countsTowardsOf(), ...changes,
+  });
+}
+
+/** The second payment that counts towards November, while December has none. */
+export function incomeSuggestionOf(changes: Partial<AnalyticsIncomeSuggestion> = {}): AnalyticsIncomeSuggestion {
+  return {
+    account_id: "acc-1", entry_reference: "salary-2", fingerprint: "fp-salary-2", annotation: entryAnnotation(),
+    category_id: "cat-salary", amount: "4000", posted_on: "2026-11-18", period: "2026-11", suggested_period: "2026-12",
+    ...changes,
   };
 }
 

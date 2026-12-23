@@ -92,6 +92,7 @@ export type AnalyticsMonthlyBudgetPace = Schemas["BudgetAnalyticsMonthlyBudgetPa
 export type AnalyticsMonthForecast = Schemas["BudgetAnalyticsMonthForecast"];
 export type AnalyticsMonthForecastPayment = Schemas["BudgetAnalyticsMonthForecastPayment"];
 export type AnalyticsMonthForecastSavings = Schemas["BudgetAnalyticsMonthForecastSavings"];
+export type AnalyticsIncomeSuggestion = Schemas["BudgetAnalyticsIncomeSuggestion"];
 export type AnalyticsMonthResult = Schemas["BudgetAnalyticsMonthResult"];
 export type AnalyticsMonthResultMove = NonNullable<AnalyticsMonthResult["move"]>;
 export type AnalyticsMonthSettlement = Schemas["BudgetAnalyticsMonthSettlement"];
@@ -134,6 +135,7 @@ export type AnnotationSaved = Schemas["BudgetAnalyticsAnnotationSaved"];
 export type TransferStatus = "suggested" | "accepted" | "review" | "boundary" | "rejected" | "undone";
 
 export type AnalyticsTransaction = Schemas["BudgetAnalyticsTransaction"];
+export type AnalyticsCountsTowards = Schemas["BudgetAnalyticsCountsTowards"];
 export type AnalyticsTransactionReceipt = Schemas["BudgetAnalyticsTransactionReceipt"];
 
 export type AnalyticsTransactions = Schemas["BudgetAnalyticsTransactions"];
@@ -167,15 +169,28 @@ export function oneOffRowKey(
 /** The owner's category choice in the editor: automatic (rules), explicitly none, or a category id. */
 export type CategoryChoice = { mode: "auto" } | { mode: "manual"; category_id: string | null };
 
-/** "auto" resets both category and type to rules and defaults; any explicit type is part of a manual decision. */
+/** "auto" resets both category and type to rules and defaults; any explicit type is part of a manual decision. The month
+ *  of an income is only sent if one is given: null returns to the month of its date. */
 export function annotationRequest(row: AnalyticsTransaction, category: CategoryChoice, kind: KindChoice,
-  label?: string | null): AnnotationRequest {
+  label?: string | null, month?: string | null): AnnotationRequest {
   const trimmed = typeof label === "string" ? label.trim() : "";
   return {
     account_id: row.account_id, entry_reference: row.entry_reference, mode: category.mode,
     category_id: category.mode === "manual" ? category.category_id : null, kind: category.mode === "manual" ? kind : "auto",
     expected_fingerprint: row.fingerprint, expected_version: row.annotation.version,
     label: trimmed === "" ? null : trimmed,
+    ...(month === undefined ? {} : { budget_period: month }),
+  };
+}
+
+/** Answers a suggestion with a month. The rest of the annotation stays: an omitted label isn't changed. */
+export function incomeMonthRequest(income: AnalyticsIncomeSuggestion, month: string): AnnotationRequest {
+  const { annotation } = income;
+  return {
+    account_id: income.account_id, entry_reference: income.entry_reference,
+    mode: annotation.mode === "manual" ? "manual" : "auto", category_id: annotation.category_id,
+    kind: kindChoice(annotation.kind), expected_fingerprint: income.fingerprint, expected_version: annotation.version,
+    budget_period: month,
   };
 }
 

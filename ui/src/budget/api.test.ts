@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { forecastOf, monthlyBudgetChartsOf, monthlyBudgetOf } from "./analytics/fixtures";
-import { ruleCandidate } from "./analytics/model";
+import { forecastOf, incomeEntry, monthlyBudgetChartsOf, monthlyBudgetOf } from "./analytics/fixtures";
+import { annotationRequest, ruleCandidate } from "./analytics/model";
 import { createBudgetApi } from "./api";
 import type { BudgetApi, BudgetResult } from "./api";
 import { account, connection } from "./fixtures";
@@ -300,7 +300,7 @@ describe("budget api", () => {
     const { url, init } = sent(fetchMock);
     expect(url.pathname).toMatch(/\/api\/budget\/analytics\/monthly-budget$/);
     expect(url.search).toBe("");
-    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.113.0");
+    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.116.0");
     expect(init).toMatchObject({ credentials: "same-origin", cache: "no-store" });
     expect(init.signal).toBeInstanceOf(AbortSignal);
 
@@ -319,7 +319,7 @@ describe("budget api", () => {
     const { url, init } = sent(fetchMock);
     expect(url.pathname).toMatch(/\/api\/budget\/analytics\/monthly-budget\/charts$/);
     expect(url.search).toBe("");
-    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.113.0");
+    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.116.0");
     expect(init).toMatchObject({ credentials: "same-origin", cache: "no-store" });
     expect(init.signal).toBeInstanceOf(AbortSignal);
 
@@ -343,7 +343,7 @@ describe("budget api", () => {
     expect(sent(fetchMock, 1).init.body).toBe('{"period":"2026-10","currency":"PLN","amount":null}');
   });
 
-  it("retries monthly budget reads from 0.113.0 down to 0.80.0 on older servers", async () => {
+  it("retries monthly budget reads from 0.116.0 down to 0.80.0 on older servers", async () => {
     const contractHeader = "X-Hestia-Contract-Version";
     const rejectVersion = () => Promise.resolve(
       new Response(JSON.stringify({ error: "budget_analytics_contract_version_invalid" }), { status: 400 }),
@@ -352,24 +352,24 @@ describe("budget api", () => {
     fetchMock.mockImplementationOnce(rejectVersion);
     expect(await budgetApi.monthlyBudget()).toEqual({ ok: true, data: {} });
     expect([0, 1].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
-      .toEqual(["0.113.0", "0.111.0"]);
+      .toEqual(["0.116.0", "0.113.0"]);
 
     fetchMock.mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion)
-      .mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion);
+      .mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion);
     expect(await budgetApi.monthlyBudgetCharts()).toEqual({ ok: true, data: {} });
-    expect([2, 3, 4, 5, 6].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
-      .toEqual(["0.113.0", "0.111.0", "0.89.0", "0.80.0", null]);
+    expect([2, 3, 4, 5, 6, 7].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
+      .toEqual(["0.116.0", "0.113.0", "0.111.0", "0.89.0", "0.80.0", null]);
 
     fetchMock.mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion);
     expect(await budgetApi.money()).toEqual({ ok: true, data: {} });
-    expect([7, 8, 9].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
+    expect([8, 9, 10].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
       .toEqual(["0.110.0", "0.109.0", null]);
 
     fetchMock.mockImplementationOnce(() => Promise.resolve(
       new Response(JSON.stringify({ error: "budget_contract_version_invalid" }), { status: 400 }),
     ));
     expect(await budgetApi.accounts()).toEqual({ ok: true, data: {} });
-    expect([10, 11].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
+    expect([11, 12].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
       .toEqual(["0.110.0", null]);
   });
 
@@ -484,7 +484,17 @@ describe("budget api", () => {
       expect(versions.get("budget/analytics/category-colors-spread")).toBe(edit);
       expect(versions.get("budget/analytics/quarantine-dismiss-batch")).toBe(edit ?? "0.63.0");
       expect(versions.get("budget/receipts/device-token/list")).toBeNull();
-      expect(versions.get("budget/analytics/transactions-by-keys")).toBe("0.60.0");
+      expect(versions.get("budget/analytics/transactions-by-keys")).toBe("0.116.0");
+
+      // The month of an income needs a newer contract than an edit on a shared ledger, and must not lose it there.
+      const row = incomeEntry("salary");
+      const annotated = async (month?: string | null) => {
+        await scoped.annotate(annotationRequest(row, { mode: "auto" }, "auto", null, month));
+        return versions.get("budget/analytics/annotation");
+      };
+      expect(await annotated()).toBe(edit);
+      expect(await annotated("2026-12")).toBe("0.116.0");
+      expect(await annotated(null)).toBe("0.116.0");
     }
   });
 
@@ -653,23 +663,23 @@ describe("budget api", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("sends X-Hestia-Contract-Version 0.60.0 on analytics transactions and retries once without it on older servers", async () => {
+  it("asks for transactions with the month of an income, and older servers without it or without a version", async () => {
     const payload = { period: "2026-11", start: "2026-11-01", end: "2026-11-30", snapshot_digest: "d", transactions: [], filtered_total: 0, next_cursor: null };
     const fetchMock = respond(200, payload);
     const filter = { currency: "", category: "", kind: "", query: "" };
-    fetchMock.mockImplementationOnce(() => Promise.resolve(
+    const rejectVersion = () => Promise.resolve(
       new Response(JSON.stringify({ error: "budget_analytics_contract_version_invalid" }), { status: 400 }),
-    ));
+    );
+    const versions = (...indexes: number[]) => indexes.map((index) =>
+      new Headers(sent(fetchMock, index).init.headers).get("X-Hestia-Contract-Version"));
+    fetchMock.mockImplementationOnce(rejectVersion);
     expect(await budgetApi.analyticsTransactions("2026-11", filter)).toEqual({ ok: true, data: payload });
-    expect(new Headers(sent(fetchMock, 0).init.headers).get("X-Hestia-Contract-Version")).toBe("0.60.0");
-    expect(new Headers(sent(fetchMock, 1).init.headers).has("X-Hestia-Contract-Version")).toBe(false);
+    expect(versions(0, 1)).toEqual(["0.116.0", "0.60.0"]);
 
-    fetchMock.mockImplementationOnce(() => Promise.resolve(
-      new Response(JSON.stringify({ error: "budget_analytics_contract_version_invalid" }), { status: 400 }),
-    ));
+    fetchMock.mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion);
     expect(await budgetApi.analyticsTransactionsByKeys({ row_keys: ["acc-1/r1"] })).toEqual({ ok: true, data: payload });
-    expect(new Headers(sent(fetchMock, 2).init.headers).get("X-Hestia-Contract-Version")).toBe("0.60.0");
-    expect(new Headers(sent(fetchMock, 3).init.headers).has("X-Hestia-Contract-Version")).toBe(false);
+    expect(versions(2, 3, 4)).toEqual(["0.116.0", "0.60.0", null]);
+    expect(sent(fetchMock, 4).init.body).toBe('{"row_keys":["acc-1/r1"]}');
   });
 
   it("negotiates mortgage references and pace evidence with forecast fallbacks", async () => {
