@@ -410,6 +410,16 @@ class StoredResultTests(StoredCase):
         self.assertEqual(december, plain | {name: december[name] for name in ("month_result", "savings_transfers")})
         self.assertNotIn("month_result", plain)
 
+    def test_a_closed_account_does_not_have_to_be_read(self):
+        self.now = at("2027-01-09")
+        with self.sessions.begin() as session:
+            session.merge(db.BudgetComponent(account_id=self.accounts["a"], operation="transactions",
+                                             last_success=self.now))
+        self.assertEqual(self.read()["month_result"]["waiting_for"], ["unread_accounts"])
+        for name in "cd":
+            self.account(name, closed=True)
+        self.assertEqual(self.read()["month_result"]["status"], "final")
+
     def test_savings_are_known_by_the_kind_and_the_currency_of_the_accounts(self):
         def status(**changes):
             self.account("b", **{"kind": "savings", "kind_confirmed_at": 1.0, "enabled": True, "closed": False,
