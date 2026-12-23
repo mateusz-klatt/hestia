@@ -86,6 +86,8 @@ const ACCOUNT_HOLDER_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: ACCOUNT_HOL
 /** Adds the month-end forecast to the current month (#561). */
 const MONTH_FORECAST_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.111.0" } as const;
 const MONTH_RESULT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.113.0" } as const;
+/** Adds the month that an income counts towards, and lets somebody change it (#562). */
+const INCOME_MONTH_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.116.0" } as const;
 /** Adds whether the check of the links between receipts and payments keeps failing (#620). */
 const RECEIPT_LINK_CHECK_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.121.0" } as const;
 
@@ -109,6 +111,11 @@ export type BudgetResult<T> =
   | { ok: false; status: number; error: string; current?: unknown };
 
 type Query = Record<string, string | number | undefined>;
+
+/** The newer of two contract versions. As plain text, "0.116.0" would sort before "0.95.0". */
+function newerVersion(a: string, b: string): string {
+  return a.localeCompare(b, "en", { numeric: true }) > 0 ? a : b;
+}
 
 function url(path: string, query: Query = {}): URL {
   const target = apiUrl(`budget/${path}`);
@@ -358,9 +365,11 @@ export function createBudgetApi(expectedActor: string | null = null) {
     if (mutation && authorizationLocked) {
       return Promise.resolve({ ok: false, status: 503, error: "budget_server_changed" });
     }
-    // Edits on a shared ledger must negotiate the contract that allows them (#432); the owner's stay as they were.
+    // Edits on a shared ledger must negotiate the contract that allows them (#432) or a newer one; the owner's stay as
+    // they were.
+    const version = headers[RECEIPT_CONTRACT_HEADER] ?? "";
     const negotiated = mutation && delegatedWrites && path.startsWith("analytics/")
-      ? { ...headers, ...DELEGATED_BUDGET_CONTRACT_HEADERS } : headers;
+      ? { ...headers, [RECEIPT_CONTRACT_HEADER]: newerVersion(version, DELEGATED_BUDGET_CONTRACT_VERSION) } : headers;
     return call<T>(url(path), {
       method: "POST", headers: { "Content-Type": "application/json", ...negotiated }, body: JSON.stringify(body),
     }, mutation);
@@ -421,15 +430,18 @@ export function createBudgetApi(expectedActor: string | null = null) {
     readVersionedAnalytics<AnalyticsTransactions>(url("analytics/transactions", {
       period, currency: filter.currency, category_id: filter.category, kind: filter.kind, query: filter.query,
       cursor, limit,
-    }), LINK_INDICATORS_CONTRACT_HEADERS),
+    }), INCOME_MONTH_CONTRACT_HEADERS, undefined, LINK_INDICATORS_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
   /** One server-bounded page matching 1..500 exact row keys across periods via JSON POST. */
   analyticsTransactionsByKeys: (request: AnalyticsTransactionsByKeysRequest) =>
-    readVersionedAnalytics<AnalyticsTransactions>(url("analytics/transactions-by-keys"), LINK_INDICATORS_CONTRACT_HEADERS, request),
+    readVersionedAnalytics<AnalyticsTransactions>(url("analytics/transactions-by-keys"), INCOME_MONTH_CONTRACT_HEADERS,
+      request, LINK_INDICATORS_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
   uncategorised: () => call<UncategorisedGroups>(
     url("analytics/uncategorised"), { headers: UNCATEGORISED_CONTRACT_HEADERS }),
   categories: () => call<{ categories: AnalyticsCategory[] }>(url("analytics/categories")),
-  /** The owner's explicit category/kind decision for one entry, versioned against concurrent edits. */
-  annotate: (request: AnnotationRequest) => post<{ annotation: AnnotationSaved }>("analytics/annotation", request),
+  /** The owner's explicit category/kind decision for one entry, versioned against concurrent edits. The month of an
+   *  income needs a newer server, so only a request with one asks for it. */
+  annotate: (request: AnnotationRequest) => post<{ annotation: AnnotationSaved }>("analytics/annotation", request,
+    request.budget_period === undefined ? {} : INCOME_MONTH_CONTRACT_HEADERS),
   /** Own-transfer pairs of a period in one state; suggestions are never accepted without the owner. */
   transfers: (period: string, status: TransferQueue, cursor?: string) =>
     call<TransferList>(url("analytics/transfers", { period, status, cursor })),
@@ -480,15 +492,17 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot. */
   monthlyBudget: (period?: string, currency?: string) =>
     readVersionedAnalytics<AnalyticsMonthlyBudget>(
-      url("analytics/monthly-budget", { period, currency }), MONTH_RESULT_CONTRACT_HEADERS,
-      undefined, MONTH_FORECAST_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+      url("analytics/monthly-budget", { period, currency }), INCOME_MONTH_CONTRACT_HEADERS,
+      undefined, MONTH_RESULT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+      MONTH_FORECAST_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       EXPECTED_RENT_PASS_THROUGH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       MONTH_PACE_EVIDENCE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
   /** Read-only owner-private monthly budget dashboard and chart series evaluated from one snapshot. */
   monthlyBudgetCharts: (period?: string, currency?: string, history?: 6 | 12) =>
     readVersionedAnalytics<AnalyticsMonthlyBudgetCharts>(
-      url("analytics/monthly-budget/charts", { period, currency, history }), MONTH_RESULT_CONTRACT_HEADERS,
-      undefined, MONTH_FORECAST_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+      url("analytics/monthly-budget/charts", { period, currency, history }), INCOME_MONTH_CONTRACT_HEADERS,
+      undefined, MONTH_RESULT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+      MONTH_FORECAST_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       EXPECTED_RENT_PASS_THROUGH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       MONTH_PACE_EVIDENCE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
   /** Marks an ended month as settled with savings, or takes the mark back (amount null). It moves no money. */

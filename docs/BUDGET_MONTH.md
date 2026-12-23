@@ -331,6 +331,7 @@ Add **Budżet miesiąca / Monthly budget** as the default analytics tab. Keep **
 | Month summary | Pozostało teraz · Prognoza na koniec miesiąca · Możesz przelać na oszczędności (or Brakuje na kontach) · Wynik: listopad 2026 · Przelewy na oszczędności i z oszczędności | Remaining now · Forecast for the month end · You can move to savings (or Missing on the accounts) · Result: November 2026 · Transfers to and from savings |
 | Primary figures | Budżet z wpływów · Wydano do dziś · Pozostało | Budget received · Spent to date · Remaining |
 | Estimates and warnings | Oczekiwane wpływy · Według obecnego tempa budżet wyczerpie się około dnia N · Wynik wstępny · Niepełne dane o wpływach | Expected income · At this pace the budget runs out around day N · Provisional totals · Partial income evidence |
+| Month of an income | Miesiąc budżetu · Proponowany miesiąc · Zmień na: grudzień 2026 · Zostaw bez zmian | Budget month · Suggested month · Change to: December 2026 · Leave as it is |
 | Details | Wydatki i limity · Najem i rata · Niespłacone wydatki kartą · Niedostępne | Spending and limits · Rent and mortgage · Unpaid card spending · Unavailable |
 | Charts | Wydatki narastająco · Wydatki według kategorii · Wpływy i wydatki | Cumulative spending · Spending by category · Income and spending |
 | Actions and states | Zobacz transakcje · Pokaż dane · Brak zapisanych danych · Dane mogą być nieaktualne · Tylko do odczytu | View transactions · Show data · No stored data · Data may be out of date · Read only |
@@ -343,6 +344,10 @@ Two more tiles follow (#560):
 
 - **Result** shows how the last month ended and what to do about it, from `month_result`. A transfer to savings is shown with its whole amount, and with the part that is free on the accounts now (`move.amount_now`) if that is less. From savings, the screen asks only for `move.amount_now`, because the rest is on the accounts already. If that is 0, it says that nothing has to come from savings, so that the screen never suggests transfers in both directions. If `move.amount_now` isn't known, as on the page of the ended month itself, the screen says to check first how much is free on the accounts. A person with edit rights can mark the month as settled and take that back. After a change, and after a `409`, the web reads the month again and keeps the screen. A closed month has all this in its first tile, because its result is what remains of its budget.
 - **Transfers to and from savings** shows `savings_transfers`, with a line for each payment to or from an unknown account. The tile is missing if the transfers are unavailable and there is no such payment.
+
+Above the tiles, each of the `income_suggestions` (#562) is a card with the payment, the month that it counts towards and the suggested one. A person with edit rights changes the month or leaves it as it is. Both answers end the question, and the web reads the month and the money overview again. `ui/src/budget/analytics/income_month.tsx`
+
+The month can also be chosen in the details of an income in the list of transactions. The list itself names it only if it isn't the month of the date. `ui/src/budget/analytics/transactions.tsx`
 
 Show booked and expected income separately. Put provisional transfer and partial income warnings next to the affected totals and pace. Use **Wydano / Spent** for closed months. Distinguish no configuration, no stored rows and observed zero. Show both pass-through legs and the uncovered mortgage in category spending. `ui/src/budget/analytics/overview.tsx:46–59`, `ui/src/budget/budget.css:54–69`, `hestia/budget/analytics_views.py:510–542`
 

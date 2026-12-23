@@ -12,9 +12,9 @@ import { DELEGATED_BUDGET_CONTRACT_VERSION, createBudgetApi } from "./api";
 import type { AuthorizationCapabilities } from "./api";
 import { Budget } from "./budget";
 import { account, connection } from "./fixtures";
-import { categoryList, entriesOf, entry, forecastOf, inboxOf, monthResultOf, monthlyBudgetChartsOf, monthlyBudgetOf,
-  mortgageReminder, mortgageSchedule, mortgagesOf, overviewOf, pair, quarantineOf, recurringOf, spendingLimit, spendingLimitStatus,
-  spendingLimitsOf, transfersOf } from "./analytics/fixtures";
+import { annotationOf, categoryList, entriesOf, entry, forecastOf, inboxOf, incomeSuggestionOf, monthResultOf, monthlyBudgetChartsOf,
+  monthlyBudgetOf, mortgageReminder, mortgageSchedule, mortgagesOf, overviewOf, pair, quarantineOf, recurringOf, spendingLimit,
+  spendingLimitStatus, spendingLimitsOf, transfersOf } from "./analytics/fixtures";
 
 const MEMBER = "member-synthetic";
 const OWNER = "owner-synthetic";
@@ -106,7 +106,8 @@ function install(capabilities: AuthorizationCapabilities): Harness {
       "/api/budget/analytics/mortgage-reference-candidates": () => ({ candidates: [] }),
       "/api/budget/analytics/forecast": () => forecastOf(),
       "/api/budget/analytics/monthly-budget": () => monthlyBudgetOf(),
-      "/api/budget/analytics/monthly-budget/charts": () => monthlyBudgetChartsOf({ month_result: monthResultOf() }),
+      "/api/budget/analytics/monthly-budget/charts": () => monthlyBudgetChartsOf({ month_result: monthResultOf(),
+        income_suggestions: [incomeSuggestionOf()] }),
       "/api/budget/analytics/money": () => ({ evaluated_at: 1, evaluation_date: `${period}-01`, period, income_window: null,
         accounts: [], totals: [] }),
       "/api/budget/analytics/inbox": () => inboxOf(),
@@ -180,7 +181,7 @@ const EVERY_VIEW = ["Month", "Accounts", "Year", "Spending limits", "Recurring",
 
 /** Text of every edit affordance the owner sees across the views (each one is a budget.edit or owner-only write). */
 const BOOKKEEPING_CONTROLS = ["New limit", "New schedule", "New rule", "Add category", "Spread colours evenly",
-  "Confirm transfer", "Mark paid", "Unmark", "Mark as settled"];
+  "Confirm transfer", "Mark paid", "Unmark", "Mark as settled", "Leave as it is"];
 const OWNER_CONTROLS = ["Pause", "Refresh from bank", "Download limits", "Devices (Vesta)"];
 const EDIT_CONTROLS = [...BOOKKEEPING_CONTROLS, ...OWNER_CONTROLS];
 
@@ -269,6 +270,16 @@ describe("delegate with budget.edit", () => {
     expect(harness.calls.filter((call) => OWNER_ONLY.some((pattern) => pattern.test(call.path)))).toEqual([]);
     await openView("Month");
     expect(host.querySelector("button.budget-entry-category")).not.toBeNull();
+  });
+
+  it("answers the question about an income with the contract that knows the month", async () => {
+    const harness = install(editorCapabilities());
+    harness.override.set("/api/budget/analytics/annotation", () => json({ annotation: annotationOf() }));
+    await render(MEMBER);
+    await click(button("Leave as it is"));
+    expect(harness.calls.filter((call) => call.path === "/api/budget/analytics/annotation")
+      .map((call) => [call.method, call.headers.get("X-Hestia-Contract-Version")])).toEqual([["POST", "0.116.0"]]);
+    expect(host.textContent).toContain("Budget month: November 2026");
   });
 
   it("turns read-only when the re-read after a refusal no longer grants edit", async () => {

@@ -176,6 +176,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
   const epoch = useRef(0);
   const [sessionEpoch, setSessionEpoch] = useState(0);
   const [revision, setRevision] = useState(0);
+  // The month budget reads itself again after its own changes. The overview of the money inside it has to follow.
+  const [incomeChanges, setIncomeChanges] = useState(0);
   // Bumped whenever the view is hidden or the principal changes; a pending bank start must not navigate then.
   // A layout effect runs in the same commit as the DOM change, so no promise continuation can slip in between.
   const lifecycle = useRef(0);
@@ -958,8 +960,9 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
       ) : null}
       <ViewBoundary attempt={`${shownView}:${focusMonth ?? ""}:${String(revision)}`}>
       {shownView === "monthly_budget" ? (
-        <MonthBudgetView key={focusMonth ?? "current"} initialMonth={focusMonth} api={api} accounts={accounts} locale={locale} revision={revision}
-          readOnly={!canEdit} onAccessLoss={barrier} onOpenMonth={(month, serverCurrentMonth, options) => {
+        <MonthBudgetView key={focusMonth ?? "current"} initialMonth={focusMonth} api={api} accounts={accounts} connections={connections}
+          locale={locale} revision={revision} readOnly={!canEdit} onAccessLoss={barrier}
+          onChanged={() => { setIncomeChanges((count) => count + 1); }} onOpenMonth={(month, serverCurrentMonth, options) => {
             openAuthorizedView("month", () => {
               setFocusMonth(month);
               setFocusToday(() => serverMonthToToday(serverCurrentMonth));
@@ -971,7 +974,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
               });
             });
           }}>
-          <MoneyPanel api={api} locale={locale} revision={revision} onAccessLoss={barrier} />
+          <MoneyPanel api={api} locale={locale} revision={revision + incomeChanges} onAccessLoss={barrier} />
         </MonthBudgetView>
       ) : shownView === "inbox" ? (
         <InboxView api={api} connections={connections} consentEnabled={consentEnabled} locale={locale}
