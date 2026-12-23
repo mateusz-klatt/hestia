@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { t } from "../i18n";
 
 interface ViewBoundaryProps {
-  /** Another value tries again: the person opened another view or reloaded the budget. */
+  /** Another value tries again: the person opened another view or month, or reloaded the budget. */
   attempt: string;
   children: ReactNode;
 }

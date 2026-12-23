@@ -234,6 +234,33 @@ describe("budget view states", () => {
     logged.mockRestore();
   });
 
+  it("shows the current month after an older month that can't be drawn", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const api = fakeApi();
+    api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: { ...capabilities, analytics: true } }));
+    api.monthlyBudgetCharts.mockImplementation((period) => {
+      const charts = monthlyBudgetChartsOf({ period: period ?? "2026-11" });
+      const broken = { ...charts, budget: { ...charts.budget, coverage: undefined } } as unknown as AnalyticsMonthlyBudgetCharts;
+      return ok(period === undefined ? charts : broken);
+    });
+    await render(api);
+    await settle();
+    const notice = () => host.querySelector('[role="alert"]')?.textContent;
+    expect(notice()).toBeUndefined();
+
+    await click(button("Month"));
+    await settle();
+    await click(button("All categories and limits"));
+    await settle();
+    expect(notice()).toBe("The budget could not be loaded. Try again.");
+
+    await click(button("Monthly budget"));
+    await settle();
+    expect(notice()).toBeUndefined();
+    expect(host.querySelector('[aria-label="Monthly summary"]')).not.toBeNull();
+    logged.mockRestore();
+  });
+
   it("renders owner labels, declared and observed currencies and no raw identifiers", async () => {
     const api = fakeApi([account({ display, observed_balance_currencies: ["PLN", "EUR"] }), account({ id: "local-b" })]);
     await render(api);

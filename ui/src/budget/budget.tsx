@@ -952,7 +952,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           payslipsAllowed={payslipsAllowed} inboxAllowed={ownerPanels}
           moreOpen={moreOpen} onOpenChange={setMoreOpen} onSelectView={selectNavView} />
       ) : null}
-      <ViewBoundary attempt={`${shownView}:${String(revision)}`}>
+      <ViewBoundary attempt={`${shownView}:${focusMonth ?? ""}:${String(revision)}`}>
       {shownView === "monthly_budget" ? (
         <>
         <MoneyPanel api={api} locale={locale} revision={revision} onAccessLoss={barrier} />
