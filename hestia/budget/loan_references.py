@@ -13,6 +13,8 @@ _REFERENCES = re.compile(
     rf"\b(?:NR|NUMER|REF(?:ERENCJA|ERENCE)?|NO)[.:#\s]+(?P<numbered>{_TOKEN})(?!\w)"
     rf"|(?<!\w)(?P<token>{_TOKEN})(?!\w)", re.IGNORECASE,
 )
+# Some banks write a word straight after the number: "0123456789SKŁADKA".
+_NUMBER_AND_WORD = re.compile(r"([0-9]{6,})([^\W\d_]{4,})")
 _NON_ALNUM = re.compile(r"[^A-Z0-9]")
 _TWO_DIGITS = re.compile(r"[0-9][A-Z]*[0-9]")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}|[0-9]{1,4}([./-])[0-9]{1,2}\1[0-9]{1,4}")
@@ -153,7 +155,9 @@ def _mask(label, tokens):
     start = 0
     parts = []
     for (begin, end), normalized in tokens:
-        parts.extend((label[start:begin], "••••", normalized[-4:]))
+        glued = _NUMBER_AND_WORD.fullmatch(label, begin, end)
+        shown = f"{glued[1][-4:]} {glued[2]}" if glued else normalized[-4:]
+        parts.extend((label[start:begin], "••••", shown))
         start = end
     parts.append(label[start:])
     return "".join(parts)

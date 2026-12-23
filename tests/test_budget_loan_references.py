@@ -32,6 +32,16 @@ class LoanReferenceTests(unittest.TestCase):
                 ])
         self.assertEqual(normalized_loan_label("Pożyczka, współfinansowanie"), "POZYCZKA, WSPOLFINANSOWANIE")
 
+    def test_a_word_glued_to_a_number_stays_readable(self):
+        label = "1234567890SKŁADKA Synthetic Cover 001234567891"
+        self.assertEqual(mask_loan_references(label), "••••7890 SKŁADKA Synthetic Cover ••••7891")
+        # The reference stays the whole token, so links that are already saved still match.
+        candidates = loan_reference_candidates(label, owner=_OWNER, secret=_SECRET)
+        self.assertEqual([(item["hash"], item["last4"]) for item in candidates],
+                         [(_keyed(b"1234567890SKLADKA"), "ADKA"), (_keyed(b"001234567891"), "7891")])
+        for code, masked in (("123456ABC", "••••6ABC"), ("SYNTH123456ABCD", "••••ABCD"), ("123456/ABCD", "••••ABCD")):
+            self.assertEqual(mask_loan_references(code), masked)
+
     def test_grouped_number_and_explicit_letter_reference_are_independent_tokens(self):
         label = "Polisa nr 12 3456 7890, reference SYNTHETIC"
         masked = "Polisa nr ••••7890, reference ••••ETIC"
