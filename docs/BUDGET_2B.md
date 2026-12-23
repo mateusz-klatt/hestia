@@ -602,10 +602,10 @@ retention; published documents must not promise automatic erasure not implemente
 | Restore/unused consent | Snapshot plus referenced capsules restores consistently; missing capsule blocks acquisition without fallback/data loss; known unadopted candidate remains owner-visible for reconciliation and future explicit close; unknown exchange cannot invent a session ID. |
 
 Codex owns the design, integration and implementation sequencing. Home reviews
-auth/callback/UI contracts and performs browser/proxy/edge UAT. Holzera owns the
+auth/callback/UI contracts and performs browser/proxy/edge UAT. The coordinator owns the
 synthetic Enable Banking harness/fixtures, offline migration pilots and coordinated
-deployment. Native subagents can implement disjoint reviewed pieces. Branickiego
-has no budget task or credential access. One designated executor deploys; no
+deployment. Native subagents can implement disjoint reviewed pieces. The third
+computer has no budget task or credential access. One designated executor deploys; no
 parallel panel updates/rebuilds. The user alone performs real bank SCA.
 
 The supplied `fixtures-2b` harness is a test tool, not documentation of bank
