@@ -1467,6 +1467,7 @@ async def _device_exchange(request):
                 delegated=version >= api_contract.DELEGATED_BUDGET_VERSION,
                 edit=version >= api_contract.DELEGATED_EDIT_VERSION,
                 presence_opt_in=body.get("presence_opt_in", False),
+                renew=version >= api_contract.PHONE_RENEWAL_VERSION,
             ),
         )
     except device_token.DeviceTokenError as exc:
@@ -1521,6 +1522,8 @@ async def _auth_features(request):
         payload["budget_native_edit"] = (
             native_receipts and os.environ.get("HESTIA_BUDGET_ANALYTICS_ENABLED") == "1"
         )
+    if version >= api_contract.PHONE_RENEWAL_VERSION:
+        payload["device_token_renewal"] = native_receipts
     response = _json(HTTPStatus.OK, payload)
     response.headers["Cache-Control"] = "no-store"
     return response
