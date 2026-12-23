@@ -146,7 +146,7 @@ jobs:
       # Reads sonar-project.properties and uploads Python XML and bridge LCOV. SONAR_TOKEN is a repo secret.
       # Requires the SonarCloud project's Analysis Method = "CI-based" (Automatic Analysis OFF).
       - name: SonarCloud scan
-        uses: SonarSource/sonarqube-scan-action@v8
+        uses: SonarSource/sonarqube-scan-action@v9
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
           SONAR_HOST_URL: https://sonarcloud.io

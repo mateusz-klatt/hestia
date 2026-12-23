@@ -37,6 +37,7 @@ _MONTHLY_BUDGET_OP = "monthly-budget"
 _MONTHLY_BUDGET_CHARTS_OP = "monthly-budget/charts"
 _MONEY_OP = "money"
 _CASHFLOW_PROJECTION_OP = "cashflow-projection"
+_LOANS_OP = "loans"
 _TRANSACTIONS_BY_KEYS_OP = "transactions-by-keys"
 _QUARANTINE_DISMISS_OP = "quarantine-dismiss"
 _QUARANTINE_DISMISS_BATCH_OP = "quarantine-dismiss-batch"
@@ -80,6 +81,7 @@ _QUERY_FIELDS = {"overview": {"period", "currency"},
                  "spending-limits": {"period", "currency"},
                  "quarantine": {"account_id"},
                  "forecast": {"months", "currency"},
+                 _LOANS_OP: {"months", "currency"},
                  _MONTHLY_BUDGET_OP: {"period", "currency"},
                  _MONTHLY_BUDGET_CHARTS_OP: {"period", "currency", "history"},
                  _UNCATEGORISED_OP: {"period"}}
@@ -87,6 +89,7 @@ _OPTIONAL_PERIOD_READS = frozenset({_MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_O
 _BOUNDED_READ_CAPS = {
     "forecast": lambda: MAX_FORECAST_RESPONSE_BYTES,
     _CASHFLOW_PROJECTION_OP: lambda: MAX_FORECAST_RESPONSE_BYTES,
+    _LOANS_OP: lambda: MAX_FORECAST_RESPONSE_BYTES,
     _MONTHLY_BUDGET_OP: lambda: MAX_MONTHLY_BUDGET_RESPONSE_BYTES,
     _MONTHLY_BUDGET_CHARTS_OP: lambda: MAX_MONTHLY_BUDGET_RESPONSE_BYTES,
     _UNCATEGORISED_OP: lambda: MAX_UNCATEGORISED_RESPONSE_BYTES,
@@ -167,7 +170,7 @@ def query_values(operation, pairs):
         if not re.fullmatch(r"[0-9]{1,3}", value, re.ASCII) or not 1 <= int(value) <= 200:
             raise AnalyticsError()
         values["limit"] = int(value)
-    if operation == "forecast":
+    if operation in ("forecast", _LOANS_OP):
         _forecast_query(**values)
     elif operation == _MONTHLY_BUDGET_OP:
         _monthly_budget_query(**values)
