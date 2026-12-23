@@ -759,10 +759,10 @@ export function mayBeOtherMerchant(
   return !hit && (strength === "none" || strength === "weak" || strength === "medium" || strength === "ambiguous");
 }
 
-/** The other party and the title of a suggested transaction, or null if the bank sent nothing that can be shown. */
+/** The other party and each line of the title of a suggested transaction, or null if nothing can be shown. */
 export function candidateBankText({ counterparty, title }: Pick<ReceiptCandidate, "counterparty" | "title">): string | null {
-  const texts = [counterparty, title].filter((text) => text != null && !isRedactedValue(text));
-  return [...new Set(texts)].join(" · ") || null;
+  const texts = [counterparty ?? "", ...(title ?? "").split("\n")].map((text) => text.trim());
+  return [...new Set(texts)].filter((text) => text !== "" && !isRedactedValue(text)).join(" · ") || null;
 }
 
 /**

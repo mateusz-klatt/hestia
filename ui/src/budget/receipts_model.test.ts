@@ -1312,6 +1312,7 @@ describe("receipts_model", () => {
     [{ counterparty: REDACTED_VALUE, title: "Purchase 4711" }, "Purchase 4711"],
     [{ counterparty: "Synthetic Shop", title: null }, "Synthetic Shop"],
     [{ title: REDACTED_VALUE }, null],
+    [{ counterparty: "  ", title: `Purchase 4711\n${REDACTED_VALUE}\nPurchase 4711\nThank you` }, "Purchase 4711 · Thank you"],
     [{ counterparty: "", title: "" }, null],
     [{}, null],
   ])("joins the bank's texts of a suggestion %o", (candidate, expected) => {

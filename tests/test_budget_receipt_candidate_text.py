@@ -8,6 +8,7 @@ import json
 import unittest
 
 from hestia import api_contract, db
+from hestia.budget.receipt_bank_text import private_text
 from hestia.budget.receipt_store import BudgetReceiptStore
 from tests import test_budget_receipts as fixtures
 from tests.test_budget_analytics_core import payload
@@ -44,6 +45,8 @@ class SuggestionTextTests(ReceiptMatchCase):
         self.add_card(amount="42.91", credit_debit_indicator="CRDT", debtor_name=_SHOP,
                       creditor_name="Synthetic Holder", title="Zwrot 4711")
         self.assertEqual(self.suggestion(receipt), (None, _SHOP, "Zwrot 4711"))
+        self.change_transaction("a", "card-charge", debtor_name=None)
+        self.assertEqual(self.suggestion(receipt), (None, None, "Zwrot 4711"))
 
     def test_long_numbers_are_masked_and_a_missing_text_is_left_out(self):
         receipt = self.add_receipt()
@@ -53,6 +56,12 @@ class SuggestionTextTests(ReceiptMatchCase):
         self.change_transaction("a", "card-charge", creditor_name=None, remittance_information=[" "])
         candidate, = self.candidates(receipt)
         self.assertEqual(set(candidate), _OLD_CANDIDATE_KEYS)
+
+    def test_a_text_is_hidden_as_a_whole_for_many_digits_and_never_too_long(self):
+        for value, shown in (("Zakup 2026-12-23 12:34", "[usunięto]"), ("x" * 241, "x" * 240), (" \u200b ", None),
+                             ("\u200b" + _SHOP, _SHOP)):
+            with self.subTest(value=value):
+                self.assertEqual(private_text(value), shown)
 
     def test_a_store_gives_the_texts_only_on_request(self):
         receipt = self.add_receipt()
