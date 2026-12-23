@@ -54,12 +54,16 @@ SCOPE_BUDGET = "hestia.budget.read"
 SCOPE_HOME = "hestia.home.read"
 SCOPE_RECEIPTS_READ = "hestia.receipts.read"
 SCOPE_RECEIPTS = "hestia.receipts.write"
+SCOPE_AUTOMATIONS_READ = "hestia.automations.read"
+SCOPE_AUTOMATIONS_WRITE = "hestia.automations.write"
 SCOPE_OFFLINE = "offline_access"
 SCOPE_PERMISSIONS = {
     SCOPE_BUDGET: frozenset({"budget.view"}),
     SCOPE_HOME: frozenset({"alarm.view"}),
     SCOPE_RECEIPTS_READ: frozenset({"budget.receipts.view"}),
     SCOPE_RECEIPTS: frozenset({"budget.receipts.add"}),
+    SCOPE_AUTOMATIONS_READ: frozenset({"ioc.configure"}),
+    SCOPE_AUTOMATIONS_WRITE: frozenset({"ioc.configure"}),
     SCOPE_OFFLINE: frozenset(),
 }
 SCOPE_DESCRIPTIONS = {
@@ -70,12 +74,17 @@ SCOPE_DESCRIPTIONS = {
     SCOPE_RECEIPTS: "Write to Hestia: add receipts and invoices to your budget as drafts. You confirm each one "
                     "in Hestia. The photo or PDF goes to the assistant's provider, never to Hestia, so cover "
                     "card numbers first.",
+    SCOPE_AUTOMATIONS_READ: "Read your home automations: what starts them, their conditions and what they do. "
+                            "Includes the names of your devices and rooms.",
+    SCOPE_AUTOMATIONS_WRITE: "Write to Hestia: change your home automations, which control blinds, heating, lights and "
+                             "switches, or turn an automation on or off. Changes apply at once. Automations can't be "
+                             "added or deleted.",
     SCOPE_OFFLINE: "Stay connected without asking again (refresh tokens, revocable at any time).",
 }
 SCOPES_SUPPORTED = tuple(SCOPE_PERMISSIONS)
 # Read scopes that didn't exist when the first clients were registered. Any client may ask for them: the user sees each
 # one on the consent page, and an existing connection keeps the scopes its user approved.
-ADDED_READ_SCOPES = frozenset({SCOPE_RECEIPTS_READ})
+ADDED_READ_SCOPES = frozenset({SCOPE_RECEIPTS_READ, SCOPE_AUTOMATIONS_READ})
 AUTH_METHODS = ("client_secret_basic", "client_secret_post")
 PRESETS = {
     "claude": ("https://claude.ai/api/mcp/auth_callback",),
@@ -288,20 +297,23 @@ def _client_view(row: McpOAuthClient) -> dict:
     }
 
 
-def create_client(*, name, preset, redirect_uris, auth_method, actor, allow_receipts=False, browser=None) -> tuple:
+def create_client(*, name, preset, redirect_uris, auth_method, actor, allow_receipts=False, allow_automations=False,
+                  browser=None) -> tuple:
     """Register a client and return ``(client view, secret)``; the secret is never stored or shown again.
 
-    Only a client registered with ``allow_receipts`` may be granted the scope that writes."""
+    Only a client registered with ``allow_receipts`` may be granted the scope that adds receipts, and only one
+    registered with ``allow_automations`` the scope that changes automations."""
     if _CONTROL.search(name) or not name.strip():
         raise OAuthError("mcp_client_invalid")
     uris = list(dict.fromkeys([*PRESETS[preset], *redirect_uris]))
     if not uris or len(uris) > MAX_REDIRECT_URIS or not all(valid_redirect_uri(uri) for uri in uris):
         raise OAuthError("mcp_client_invalid")
     secret = _SECRET_PREFIX + secrets.token_urlsafe(32)
+    opt_in = {SCOPE_RECEIPTS: allow_receipts, SCOPE_AUTOMATIONS_WRITE: allow_automations}
     row = McpOAuthClient(
         client_id=_CLIENT_PREFIX + secrets.token_urlsafe(16), name=name.strip()[:_MAX_NAME],
         secret_hash=digest(secret), auth_method=auth_method, redirect_uris=json.dumps(uris),
-        scopes=" ".join(scope for scope in SCOPES_SUPPORTED if allow_receipts or scope != SCOPE_RECEIPTS),
+        scopes=" ".join(scope for scope in SCOPES_SUPPORTED if opt_in.get(scope, True)),
         created_by=actor, created_at=_clock(), revoked_at=None,
     )
     with _write() as session:

@@ -10955,6 +10955,11 @@ export interface components {
          */
         McpClientCreateRequest: {
             /**
+             * Allow Automations
+             * @description From 0.112.0: whether the client may be granted hestia.automations.write. Needs X-Hestia-Contract-Version. Omitted means no.
+             */
+            allow_automations?: boolean;
+            /**
              * Allow Receipts
              * @description From 0.97.0: whether the client may be granted hestia.receipts.write. Needs X-Hestia-Contract-Version. Omitted means no.
              */
@@ -24756,7 +24761,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Required for allow_receipts: 0.97.0 or later. Otherwise that field is refused with 400. */
+                /** @description Required for allow_receipts: 0.97.0 or later. Otherwise that field is refused with 400. Likewise for allow_automations: 0.112.0 or later. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

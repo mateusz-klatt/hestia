@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "AI konektori",
   "mcp.allowReceipts": "Dozvoli ovoj aplikaciji da dodaje račune kao nacrte",
+  "mcp.allowAutomations": "Dozvoli ovoj aplikaciji da mijenja kućne automatizacije",
   "mcp.authMethod": "Autentifikacija na krajnjoj tački za tokene",
   "mcp.clientId": "ID klijenta",
   "mcp.clientName": "Naziv klijenta",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Održavanje veze bez ponovnog traženja dozvole. Pristup možeš opozvati bilo kada.",
   "mcp.scope.receiptsRead": "Čitanje tvojih računa i faktura, uključujući prodavnicu, datum i iznos, i pretraživanje po artiklu. Dokumenti uvezeni iz Gmaila nisu uključeni.",
   "mcp.scope.receipts": "Upisivanje u Hestiju: dodavanje računa i faktura u tvoj budžet kao nacrta. Svaki potvrđuješ u Hestiji. Fotografija ili PDF ide pružaocu usluge asistenta, nikada Hestiji, zato prvo prekrij brojeve kartica.",
+  "mcp.scope.automationsRead": "Čitanje tvojih kućnih automatizacija: šta ih pokreće, njihovi uslovi i šta rade. Uključuje nazive tvojih uređaja i soba.",
+  "mcp.scope.automationsWrite": "Upisivanje u Hestiju: mijenjanje tvojih kućnih automatizacija, koje upravljaju roletnama, grijanjem, svjetlima i prekidačima, te uključivanje ili isključivanje samih automatizacija. Promjene vrijede odmah. Automatizacije se ne mogu dodavati ni brisati.",
   "mcp.secret": "Tajna klijenta",
   "mcp.secretOnce": "Sačuvaj ovu tajnu sada. Neće biti ponovo prikazana.",
   "mcp.serverUrl": "URL MCP servera",

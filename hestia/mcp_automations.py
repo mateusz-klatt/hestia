@@ -1,0 +1,607 @@
+"""The remote MCP tools for home automations: list, read and edit existing rules. No create, delete or "run now".
+
+Reading and editing have a scope each. Any client may ask for the one for reading, but only a client registered with
+``allow_automations`` can be granted the one for editing. Both also need what ``/api/automations`` needs:
+``ioc.configure`` or, in the legacy phase, the admin role. That is checked in the same snapshot as the token, its
+grant, the client and the user (:func:`_authorize`), for an edit under the save lock.
+
+An edit replaces whole top-level fields of one rule and is saved the way the web saves it
+(:func:`hestia.proxy._commit_automation`): durably first, then live. Saving runs no action and leaves the edge and
+debounce state of the other rules alone. The merged rule goes through :meth:`hestia.automations.Rule.from_dict`. On
+top of that the tool refuses what an assistant could get wrong without anybody noticing:
+
+* a rule that changed since it was read (:func:`version`),
+* a new trigger, condition or action that names something the server does not know (:class:`_Known`), or that
+  compares a field with a value it never reports,
+* a ``raw`` or ``ir`` action, whose target cannot be checked, and for a rule that has one any change but switching it on
+  or off (:func:`_read_only`),
+* a new value for a field that was not shown exactly (:func:`_shown`), so that no clipped text is written back,
+* more than :data:`CHANGE_LIMIT` changes an hour through one connection.
+
+The address of a phone never leaves Hestia: the tools have a reference in its place (:func:`_phone`).
+"""
+from __future__ import annotations
+
+import asyncio
+from collections import defaultdict
+from dataclasses import dataclass
+from datetime import datetime
+import hashlib
+import hmac
+import json
+import logging
+import os
+import re
+import secrets
+import time
+from zoneinfo import ZoneInfo
+
+from . import mcp_oauth, store_sql
+from .alarm import QuotaTable, configured_zone
+from .automations import Rule, rule_vocab
+from .budget import ingress_credential
+from .budget.views import BudgetAccessDenied
+
+CONFIGURE = "ioc.configure"
+FIELDS = ("enabled", "modes", "debounce", "trigger", "conditions", "actions")
+MESSAGES = {
+    "version_conflict": ("The automation is not the version you read, so nothing was saved. Read it again with "
+                         "automation_get. If your change is already there, an earlier call saved it."),
+    "unknown_device": ("Hestia does not know this device, channel or phone, or the device is marked inactive. Nothing "
+                       "was saved. A phone gets a new reference when Hestia restarts, so read that again."),
+    "action_not_allowed": ("Raw and infrared actions cannot be added here. Nothing was saved. The user can add them in "
+                           "Hestia."),
+    "field_not_editable": ("This field is in read_only_fields, so it cannot be changed here: it could not be shown "
+                           "exactly, or the automation has a raw or infrared action. Nothing was saved. The user can "
+                           "change it in Hestia."),
+    "too_many_changes": ("Too many changes were made through this connection in the last hour. Nothing was saved. Tell "
+                         "the user, who can make the change in Hestia, or try again later."),
+    "save_failed": "The change could not be stored, so nothing was saved. Try again later.",
+}
+# Saved changes are rows in the household's own history, which a looping assistant must not push out. This table is
+# apart from those of mcp_rpc: a charge there drops every bucket that was idle for a minute, so no hour would add up.
+CHANGE_LIMIT = 30
+_CHANGE_WINDOW = 3600.0
+CHANGES = QuotaTable()
+_log = logging.getLogger(__name__)
+_AUDIT_TARGET_MAX = 256
+_AUDIT_VALUE_MAX = 600
+_PHONE_KEY = secrets.token_bytes(32)
+_MAX_SAFE_INTEGER = 2**53 - 1
+# Every device action but a raw frame. A new kind of action stays refused until somebody adds it here.
+_DEVICE_OPS = frozenset({"cover", "level", "switch", "lights", "thermostat", "thermostat_power"})
+# The fields that do not report a number, with what they report. Compared with anything else, a test never changes.
+_REPORTED = {"door": ("open", "closed"), "motion": (True, False), "switch": (True, False),
+             "thermostat_on": (True, False)}
+# Where a ValueError of Rule.from_dict says the mistake is. The rest of its text can quote the patch.
+_PATH = re.compile(r"(?:rule\.)?((?:enabled|modes|debounce|trigger|conditions|actions)(?:\[\d+\])?(?:\.[a-z_]+)?)")
+
+_EDIT_ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False}
+_ID = {"type": "string", "minLength": 1, "maxLength": 4096, "description": "The id from automations_list."}
+_VERSION = {"type": "string", "minLength": 1, "maxLength": 64,
+            "description": "The version of the automation you read. If it has changed since, nothing is saved."}
+
+
+def _patch_schema() -> dict:
+    vocab = rule_vocab()
+    nodeless = " and ".join(name for name, is_global in vocab["state_fields"].items() if is_global)
+    days = {"type": "array", "minItems": 1, "items": {"type": "integer", "minimum": 0, "maximum": 6},
+            "description": "Only on these days, 0 is Monday. Leave out for every day."}
+    clock = {"type": "string", "pattern": r"^([01][0-9]|2[0-3]):[0-5][0-9]$", "description": "HH:MM in time_zone."}
+    channel = {"type": "integer", "enum": [1, 2], "description": "One channel of a double switch."}
+    test = {
+        "node": {"type": "integer", "minimum": 0,
+                 "description": f"The number of the device. Leave it out for {nodeless}."},
+        "field": {"type": "string", "enum": list(vocab["state_fields"])},
+        "op": {"type": "string", "enum": vocab["cmp_ops"]},
+        "value": {"anyOf": [{"type": "boolean"}, {"type": "number"}, {"type": "string"}],
+                  "description": "door: open or closed. motion, switch and thermostat_on: true or false (true is "
+                                 "motion or on). These four only with eq or ne. The other fields: a number."},
+        "endpoint": channel,
+    }
+    return {
+        "type": "object", "additionalProperties": False, "minProperties": 1,
+        "description": "Only the fields to change. Each one replaces the whole field.",
+        "properties": {
+            "enabled": {"type": "boolean", "description": "Whether the automation is on."},
+            "modes": {"type": "array", "minItems": 1, "items": {"type": "string", "enum": vocab["modes"]},
+                      "description": "The server modes in which it runs."},
+            "debounce": {"type": "number", "minimum": 0,
+                         "description": "The least number of seconds between two runs."},
+            "trigger": {
+                "type": "object", "additionalProperties": False, "required": ["type"],
+                "description": "What starts it. scene: node, scene_id. state: node, field, op, value. time: at, days. "
+                               "sun: event, offset_min, days. presence: phone, event. cron: expr.",
+                "properties": {
+                    "type": {"type": "string", "enum": vocab["trigger_types"]},
+                    **test, "at": clock, "days": days,
+                    "scene_id": {"type": "integer", "minimum": 0, "description": "The scene number of the button."},
+                    "event": {"type": "string", "enum": [*vocab["sun_events"], *vocab["presence_events"]]},
+                    "offset_min": {"type": "integer", "minimum": -1440, "maximum": 1440,
+                                   "description": "Minutes after the sun event, negative for before it. Default 0."},
+                    "phone": {"type": "string", "description": "A phone that an automation already uses, by the "
+                                                               "reference that the tools show for it."},
+                    "expr": {"type": "string", "description": "Five cron fields in time_zone: minute, hour, day, month "
+                                                              "and weekday (0 and 7 are Sunday)."},
+                },
+            },
+            "conditions": {
+                "type": "array",
+                "description": "All must hold when the trigger fires. A state test: node, field, op, value. A time "
+                               "window: type time_window, start, end, days.",
+                "items": {"type": "object", "additionalProperties": False,
+                          "properties": {"type": {"type": "string", "enum": vocab["condition_types"]}, **test,
+                                         "start": clock, "end": clock, "days": days}},
+            },
+            "actions": {
+                "type": "array", "minItems": 1,
+                "description": "What it does, in order. cover and level: node, value. switch: node, on, and endpoint "
+                               "for one channel. lights: channels. thermostat: node, celsius. thermostat_power: node, "
+                               "on.",
+                "items": {
+                    "type": "object", "additionalProperties": False, "required": ["op"],
+                    "properties": {
+                        "op": {"type": "string", "enum": sorted(_DEVICE_OPS)},
+                        "node": {"type": "integer", "minimum": 0, "maximum": 255,
+                                 "description": "The number of the device."},
+                        "value": {"type": "integer", "minimum": 0, "maximum": 99,
+                                  "description": "0 is closed or off, 99 is fully open or full brightness."},
+                        "on": {"type": "boolean"},
+                        "endpoint": channel,
+                        "celsius": {"type": "number", "minimum": 4, "maximum": 28},
+                        "channels": {"type": "array", "minItems": 1, "maxItems": 255,
+                                     "items": {"type": "array", "minItems": 2, "maxItems": 2,
+                                               "items": {"type": "integer"}},
+                                     "description": "Pairs of node and value (0 to 99)."},
+                    },
+                },
+            },
+        },
+    }
+
+
+def tools(tool) -> tuple:
+    """The catalog entries, built with ``tool`` (:class:`hestia.mcp_tools.Tool`)."""
+    read = {"scope": mcp_oauth.SCOPE_AUTOMATIONS_READ, "permission": CONFIGURE}
+    return (
+        tool(name="automations_list", title="Home automations", **read, properties={}, run=_reader(_list),
+             description="The home automations: id, whether each one is on, what triggers it, and its version. "
+                         "not_listed counts those whose id cannot be shown. devices lists what an automation can "
+                         "use: the node number, and the name, room, type and channel names where Hestia has them."),
+        tool(name="automation_get", title="One home automation", **read, properties={"id": _ID}, required=("id",),
+             run=_reader(_get),
+             description="One automation in full: the trigger, the conditions that must all hold, the actions, the "
+                         "modes and the debounce in seconds. Times and days are in time_zone. Devices are node "
+                         "numbers, and automations_list has their names. A phone is a reference that stands for it "
+                         "until Hestia restarts. A field in read_only_fields cannot be changed here."),
+        tool(name="automation_update", title="Change a home automation",
+             scope=mcp_oauth.SCOPE_AUTOMATIONS_WRITE, permission=CONFIGURE,
+             properties={"id": _ID, "patch": _patch_schema(), "expected_version": _VERSION},
+             required=("id", "patch", "expected_version"), annotations=_EDIT_ANNOTATIONS, run=_update,
+             description="Change an existing automation. It controls real blinds, heating, lights and switches, so use "
+                         "this only for a change the user asked for, and tell them what changed. Read the automation "
+                         "first and send its version as expected_version. A field in patch replaces the whole field: "
+                         "for conditions and actions, send back everything that should stay. Saving does not run the "
+                         "automation, but a trigger that already holds may start it soon after. previous has the "
+                         "earlier values of the changed fields: send them as patch to undo the change."),
+    )
+
+
+class _Refused(Exception):
+    """A refusal with its error code and, where it helps, the path of the field it is about."""
+
+    def __init__(self, code, field=None):
+        super().__init__(code)
+        self.code, self.field = code, field
+
+
+@dataclass
+class _Attempt:
+    """What the audit row says about one edit. Text from the patch is in it only once it has become a saved rule."""
+
+    target: "str | None" = None
+    fields: tuple = ()
+    before: "Rule | None" = None
+    rule: "Rule | None" = None  # the new rule, once it passed every check
+
+
+def _phone(mac) -> str:
+    """What stands for a phone here, so that its address stays in Hestia. A restart gives it another one."""
+    return "phone-" + hmac.new(_PHONE_KEY, mac.encode(), hashlib.sha256).hexdigest()[:12]
+
+
+def _public(rule, phone=_phone) -> dict:
+    """The rule as the tools have it, with ``phone(mac)`` for the address of a phone and no ``days`` for every day."""
+    spec = rule.to_dict()
+    trigger = {name: value for name, value in spec["trigger"].items() if value is not None}
+    if "mac" in trigger:
+        trigger["phone"] = phone(trigger.pop("mac"))
+    return {**spec, "trigger": trigger}
+
+
+def version(rule) -> str:
+    """An opaque digest of the rule as the tools have it, so nobody can find out the address of a phone from it either.
+    128 bits tell its versions apart and are short enough to copy."""
+    canonical = json.dumps(_public(rule), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()[:32]
+
+
+def _shown(value):
+    """``value`` as results show it: sanitised, and as text if it is a number that not every JSON reader keeps.
+
+    A field that differs from what is shown can be read here, but not replaced."""
+    from .mcp_tools import sanitize
+
+    if isinstance(value, dict):
+        return {_shown(name): _shown(item) for name, item in value.items()}
+    if isinstance(value, list):
+        return [_shown(item) for item in value]
+    if isinstance(value, str):
+        return sanitize(value.encode("utf-8", "replace").decode())
+    if isinstance(value, (int, float)) and not abs(value) <= _MAX_SAFE_INTEGER:  # NaN too
+        return str(value)
+    return value
+
+
+def _normal(value):
+    """``value`` as assistants mean it: 5.0 is the integer 5, and a null in an object is a key left out."""
+    from .mcp_tools import _integer
+
+    if isinstance(value, dict):
+        return {name: _normal(item) for name, item in value.items() if item is not None}
+    if isinstance(value, list):
+        return [_normal(item) for item in value]
+    return _integer(value)
+
+
+def _canonical(value) -> str:
+    return json.dumps(_normal(value), sort_keys=True)
+
+
+def _size(spec) -> int:
+    return len(json.dumps(spec, ensure_ascii=False).encode())
+
+
+def _read_only(stored) -> list:
+    """The fields that cannot be replaced here. Hestia cannot check what a raw frame or an infrared signal does, so no
+    assistant decides when a rule with one runs: it can only switch such a rule on or off."""
+    if any(action["op"] not in _DEVICE_OPS for action in stored["actions"]):
+        return [name for name in FIELDS if name != "enabled"]
+    return [name for name in FIELDS if _shown(stored[name]) != stored[name]]
+
+
+def _details(rule) -> dict:
+    return {"automation": _shown(_public(rule)), "version": version(rule),
+            "read_only_fields": _read_only(rule.to_dict())}
+
+
+def _addressable(rule) -> bool:
+    """Whether results show the rule's id exactly. No call can name another one."""
+    return _shown(rule.id) == rule.id
+
+
+def _find(rules, rule_id) -> Rule:
+    rule = rules.get(rule_id)
+    if rule is None:
+        raise _Refused("not_found")
+    return rule
+
+
+def time_zone() -> str:
+    """The name of the zone whose clock time triggers follow: this process's local time.
+
+    A container often has the zone's data (a mounted ``/etc/localtime``) but not its name. So a likely name counts
+    only if its offsets match local time through the coming year. If none does, this is the offset of today."""
+    now = time.time()
+    moments = [now + week * 7 * 86400 for week in range(53)]
+    offsets = [time.localtime(moment).tm_gmtoff for moment in moments]
+    linked = os.path.realpath("/etc/localtime").partition("/zoneinfo/")[2]
+    for name in (os.environ.get("TZ", ""), linked, configured_zone().key, "UTC"):
+        try:
+            zone = ZoneInfo(name)
+        except (KeyError, ValueError):  # not the name of a zone
+            continue
+        if [datetime.fromtimestamp(moment, zone).utcoffset().total_seconds() for moment in moments] == offsets:
+            return name
+    return datetime.fromtimestamp(now).astimezone().strftime("UTC%:z")
+
+
+def _device(node, entry) -> dict:
+    labels = {"name": entry.get("name"), "room": entry.get("room"), "type": entry.get("type"),
+              "channels": entry.get("endpoint_names")}
+    return {"node": int(node), **{name: _shown(value) for name, value in labels.items() if value}}
+
+
+def _list(rt) -> dict:
+    from .proxy import _merged_discovery
+
+    rules, listed = _store(rt).rules, []
+    for rule in filter(_addressable, rules.values()):
+        listed.append({"id": rule.id, "enabled": rule.enabled, "trigger": _shown(_public(rule)["trigger"]),
+                       "version": version(rule)})
+    return {"automations": listed, "not_listed": len(rules) - len(listed),
+            "devices": [_device(node, entry) for node, entry in _merged_discovery(rt).items()]}
+
+
+def _get(rt, rule_id) -> dict:
+    return {**_details(_find(_store(rt).rules, rule_id)), "time_zone": time_zone()}
+
+
+class _Known:
+    """What a new trigger, condition or action may name: a device that ``/api/discovery`` lists (seen on the gateway or
+    kept in the registry, and not marked inactive), a channel seen or named on it, or a phone some rule already uses."""
+
+    def __init__(self, rt, rules):
+        from .proxy import _merged_discovery
+
+        self._rt, self._devices = rt, _merged_discovery(rt)
+        self._phones = {rule.trigger["mac"] for rule in rules.values() if rule.trigger["type"] == "presence"}
+
+    def _device(self, node, endpoint) -> bool:
+        from .proxy import _known_endpoints
+
+        if str(node) not in self._devices:
+            return False
+        entry = self._rt.registry.nodes.get(str(node), {})
+        return endpoint is None or endpoint in _known_endpoints(self._rt, node, entry)
+
+    def check(self, part, path) -> None:
+        nodes = [node for node, _value in part["channels"]] if "channels" in part else [part.get("node")]
+        if not all(node is None or self._device(node, part.get("endpoint")) for node in nodes):
+            raise _Refused("unknown_device", path)
+
+    def addressed(self, trigger):
+        """A trigger from a patch, with the address of the phone it names."""
+        if not isinstance(trigger, dict) or trigger.get("type") != "presence":
+            return trigger  # if it names one anyway, that is a field which its type does not have
+        if "mac" in trigger or not isinstance(trigger.get("phone"), str):
+            raise _Refused("invalid_arguments", "trigger.phone")
+        for mac in self._phones:
+            if _phone(mac) == trigger["phone"]:
+                return {**{name: value for name, value in trigger.items() if name != "phone"}, "mac": mac}
+        raise _Refused("unknown_device", "trigger")
+
+
+def _check_test(asked, part, path) -> None:
+    """Check a new trigger or condition, ``asked`` in the patch and ``part`` as the rule engine reads it."""
+    ignored = set(asked) - set(part)
+    if asked.get("type") == "state":
+        ignored.discard("type")  # a condition's default kind, which is stored without one
+    if ignored:
+        raise _Refused("invalid_arguments", path)
+    if "field" in part:
+        value, reported = part["value"], _REPORTED.get(part["field"])
+        fits = (type(value) in (int, float) if reported is None
+                else part["op"] in ("eq", "ne") and type(value) is type(reported[0]) and value in reported)
+        if not fits:
+            raise _Refused("invalid_arguments", path + ".value")
+
+
+def _between(value, top) -> bool:
+    return type(value) is int and 0 <= value <= top
+
+
+def _check_action(action, path) -> None:
+    """Check a new action, by the rules of ``/api/control`` for the ops that has."""
+    from .web import _validate_control_payload
+
+    if action["op"] not in _DEVICE_OPS:
+        raise _Refused("action_not_allowed", path)
+    if action["op"] == "lights":
+        channels = action.get("channels")
+        valid = (set(action) == {"op", "channels"} and isinstance(channels, list) and 0 < len(channels) <= 255
+                 and all(isinstance(pair, list) and len(pair) == 2 and _between(pair[0], 255) and _between(pair[1], 99)
+                         for pair in channels))
+    else:
+        valid = _validate_control_payload(action) is None
+    if not valid:
+        raise _Refused("invalid_arguments", path)
+
+
+def _new_rule(known, stored, patch) -> "tuple[dict, Rule]":
+    """The merged specification, and the rule that :meth:`Rule.from_dict` makes of it."""
+    from .web import MAX_RULE_BODY
+
+    try:
+        if _size({**stored, **patch}) > MAX_RULE_BODY >= _size(stored):
+            raise ValueError("too large for the web to save again")
+        spec = {**stored, **{name: _normal(value) for name, value in patch.items()}}
+        if "trigger" in patch:
+            spec["trigger"] = known.addressed(spec["trigger"])
+        return spec, Rule.from_dict(spec, allow_legacy_ir_controls=True)
+    except (ValueError, TypeError, OverflowError, RecursionError) as exc:
+        path = _PATH.match(str(exc))
+        raise _Refused("invalid_arguments", path[1] if path else None) from None
+
+
+def _settled(known, name, asked, parts, stored) -> list:
+    """``parts`` of the new rule, each either already in the stored rule, and then exactly as it is there, or checked.
+    A stored part counts once, so that a second copy of it is new."""
+    left = defaultdict(list)
+    for part in stored:
+        left[_canonical(part)].append(part)
+    settled = []
+    for index, part in enumerate(parts):
+        same = left[_canonical(part)]
+        if not same:
+            path = name if name == "trigger" else f"{name}[{index}]"
+            if name == "actions":
+                _check_action(part, path)
+            else:
+                _check_test(asked[index], part, path)
+            known.check(part, path)
+        settled.append(same.pop(0) if same else part)
+    return settled
+
+
+def _merge(known, rule, patch) -> "tuple[Rule, list]":
+    """``rule`` with ``patch`` applied, and the names of the fields that differ."""
+    stored = rule.to_dict()
+    for name in _read_only(stored):
+        if name in patch:
+            raise _Refused("field_not_editable", name)
+    spec, merged = _new_rule(known, stored, patch)
+    if "trigger" in patch:
+        merged.trigger, = _settled(known, "trigger", [spec["trigger"]], [merged.trigger], [stored["trigger"]])
+    if "conditions" in patch:
+        merged.conditions = _settled(known, "conditions", spec["conditions"], merged.conditions, stored["conditions"])
+    if "actions" in patch:
+        merged.actions = _settled(known, "actions", spec["actions"], merged.actions, stored["actions"])
+    changed = [name for name in FIELDS if _canonical(getattr(merged, name)) != _canonical(stored[name])]
+    for name in changed:
+        if _shown(getattr(merged, name)) != getattr(merged, name):
+            raise _Refused("invalid_arguments", name)  # it could not be read back exactly, or changed here again
+    return merged, changed
+
+
+def _authorize(access) -> None:
+    """The live checks, in one snapshot: the token, its grant, the client and the user, then the permission."""
+    from . import mcp_tools
+
+    with store_sql.authorization_snapshot() as session:
+        credential = mcp_tools._credential(access)
+        ingress_credential.verify_ingress_credential(session, credential)
+        if CONFIGURE not in mcp_tools.permissions_in(session, access.username) & credential.mcp_ceiling:
+            raise BudgetAccessDenied(403)
+
+
+def _store(rt):
+    """The live rules. They are unavailable with JSON persistence: there the web takes accounts and roles from
+    ``users.json``, so the ones in the database, which this connector checks, may be out of date."""
+    engine = getattr(rt, "engine", None)
+    if engine is None or os.environ.get("HESTIA_PERSIST", "json").lower() != "sqlite":
+        raise _Refused("unavailable")
+    return engine.store
+
+
+async def _answer(access, tool, work) -> dict:
+    """Check the scope, then return what ``work`` returns, or the error code of whatever it raises."""
+    from . import mcp_tools
+
+    if tool.scope not in access.scopes:
+        return mcp_tools.error_result("insufficient_scope", scope=tool.scope)
+    try:
+        return await work()
+    except _Refused as exc:
+        return mcp_tools.error_result(exc.code, field=exc.field)
+    except Exception as exc:
+        return mcp_tools.error_result(mcp_tools._failure_code(exc))
+
+
+def _reader(payload):
+    """The ``run`` of a tool that answers with ``payload(rt, *arguments)``."""
+    async def run(access, tool, args, rt) -> dict:
+        from . import mcp_tools
+
+        async def work():
+            arguments = mcp_tools.arguments(tool, args)
+            if arguments is None:
+                raise _Refused("invalid_arguments")
+            await asyncio.to_thread(_authorize, access)
+            return mcp_tools.success_result(payload(rt, *(value for _name, value in arguments)))
+
+        return await _answer(access, tool, work)
+
+    return run
+
+
+def _edit(args, attempt) -> dict:
+    """The arguments of an edit, checked for their form. ``attempt`` learns which fields it is about."""
+    from .mcp_tools import _valid
+
+    args = args if isinstance(args, dict) else {}
+    patch = args.get("patch")
+    if not isinstance(patch, dict) or not patch or not set(patch) <= set(FIELDS):
+        raise _Refused("invalid_arguments", "patch")
+    attempt.fields = tuple(name for name in FIELDS if name in patch)
+    if (set(args) != {"id", "patch", "expected_version"} or not _valid(_ID, args["id"])
+            or not _valid(_VERSION, args["expected_version"])):
+        raise _Refused("invalid_arguments")
+    return args
+
+
+async def _save(access, args, rt, attempt) -> dict:
+    from .mcp_tools import success_result
+    from .proxy import _commit_automation
+
+    args = _edit(args, attempt)
+    _store(rt)
+    if rt.audit_engine is None:
+        raise _Refused("unavailable")  # no change while there is nowhere to record it
+    result = None
+
+    def change(rules):
+        nonlocal result
+        rule = _find(rules, args["id"])
+        attempt.target = rule.id[:_AUDIT_TARGET_MAX]
+        if version(rule) != args["expected_version"]:
+            raise _Refused("version_conflict")
+        merged, changed = _merge(_Known(rt, rules), rule, args["patch"])
+        earlier = _shown(_public(rule))
+        result = success_result({**_details(merged if changed else rule), "changed": changed,
+                                 "previous": {name: earlier[name] for name in changed}})
+        if result["isError"]:
+            raise _Refused("too_large")  # before the save, not in place of its result
+        attempt.fields = tuple(changed)
+        if not changed:
+            return None
+        if CHANGES.take((access.grant_id,), CHANGE_LIMIT, _CHANGE_WINDOW, time.time()) is not None:
+            raise _Refused("too_many_changes")
+        attempt.before = rule
+        rules[rule.id] = attempt.rule = merged
+        return rule.id
+
+    try:
+        await _commit_automation(rt, change, guard=lambda: asyncio.to_thread(_authorize, access))
+    except OSError as exc:
+        _log.warning("automation_update could not save (%s)", type(exc.__cause__ or exc).__name__)
+        raise _Refused("save_failed") from None
+    return result
+
+
+def _values(attempt) -> str:
+    """The old and the new values of a saved change, so that a person can see what it was and put it back.
+
+    The history outlives the rule, and other people may read it: a phone is only the end of its address there."""
+    before, after = (_shown(_public(rule, phone=lambda mac: "…" + mac[-5:])) for rule in (attempt.before, attempt.rule))
+
+    def text(value):
+        full = json.dumps(_normal(value), ensure_ascii=False)
+        return full if len(full) <= _AUDIT_VALUE_MAX else full[:_AUDIT_VALUE_MAX] + "…"
+
+    return "".join(f"; {name}: {text(before[name])} → {text(after[name])}" for name in attempt.fields)
+
+
+def without_values(event) -> dict:
+    """An audit row as somebody who does not manage the household's accounts sees it."""
+    if event["action"] != "automation_set" or event["detail"] is None:
+        return event
+    return {**event, "detail": event["detail"].partition("; ")[0]}
+
+
+async def _update(access, tool, args, rt) -> dict:
+    """The ``run`` of ``automation_update``. Every attempt leaves an audit row with the assistant's client as the actor.
+
+    A saved change is an ``automation_set`` in the household's history, as from the web, and :data:`CHANGE_LIMIT` of
+    them fit into an hour. Any other attempt goes to the connector's own rows, which are capped apart. So a looping
+    assistant cannot push that history out."""
+    from .mcp_api import _client_actor
+    from .proxy import _audit
+
+    attempt, result = _Attempt(), None
+    try:
+        result = await _answer(access, tool, lambda: _save(access, args, rt, attempt))
+        return result
+    finally:  # a cancelled call too: its rule may be saved
+        saved = attempt.rule is not None and rt.engine.store.rules.get(attempt.rule.id) is attempt.rule
+        if saved:
+            outcome = "ok"
+        elif result is None:
+            outcome = "cancelled"
+        else:
+            outcome = result["structuredContent"]["error"]["code"] if result["isError"] else "unchanged"
+        detail = f"tool={tool.name}" + (" fields=" + ",".join(attempt.fields) if attempt.fields else "")
+        row = _audit(rt, _client_actor(access.client_id), "automation_set" if saved else store_sql.AUDIT_TOOL_CALL,
+                     target=attempt.target, detail=detail + (_values(attempt) if saved else ""), result=outcome)
+        if row is not None:
+            await asyncio.wait({row})

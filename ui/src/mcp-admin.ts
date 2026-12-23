@@ -39,6 +39,14 @@ function field(label: string, control: HTMLInputElement | HTMLSelectElement): HT
   return element;
 }
 
+function option(text: string): { box: HTMLInputElement; label: HTMLLabelElement } {
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  const label = document.createElement("label");
+  label.append(box, " ", text);
+  return { box, label };
+}
+
 function select(choices: readonly [string, string][]): HTMLSelectElement {
   const element = document.createElement("select");
   for (const [value, label] of choices) element.add(new Option(label, value));
@@ -73,10 +81,8 @@ function clientForm(secret: HTMLElement, refresh: () => Promise<boolean>): HTMLF
   preset.addEventListener("change", updatePreset);
   updatePreset();
 
-  const allowReceipts = document.createElement("input");
-  allowReceipts.type = "checkbox";
-  const receipts = document.createElement("label");
-  receipts.append(allowReceipts, " ", t("mcp.allowReceipts"));
+  const receipts = option(t("mcp.allowReceipts"));
+  const automations = option(t("mcp.allowAutomations"));
 
   const submit = document.createElement("button");
   submit.type = "submit";
@@ -84,7 +90,8 @@ function clientForm(secret: HTMLElement, refresh: () => Promise<boolean>): HTMLF
   const status = paragraph("");
   status.className = "status";
   status.setAttribute("role", "status");
-  fields.append(field(t("mcp.clientName"), name), field(t("mcp.preset"), preset), custom, receipts, submit);
+  fields.append(field(t("mcp.clientName"), name), field(t("mcp.preset"), preset), custom, receipts.label,
+    automations.label, submit);
   form.append(fields, status);
   form.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -96,7 +103,8 @@ function clientForm(secret: HTMLElement, refresh: () => Promise<boolean>): HTMLF
         preset: selected,
         auth_method: selected === "custom" ? authMethod.value as AuthMethod : presetMethods[selected],
         ...(selected === "custom" ? { redirect_uris: [redirect.value.trim()] } : {}),
-        ...(allowReceipts.checked ? { allow_receipts: true } : {}),
+        ...(receipts.box.checked ? { allow_receipts: true } : {}),
+        ...(automations.box.checked ? { allow_automations: true } : {}),
       };
       fields.disabled = true;
       status.textContent = t("common.loading");

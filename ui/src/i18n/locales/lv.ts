@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "MI savienotāji",
   "mcp.allowReceipts": "Atļaut šai lietotnei pievienot čekus kā melnrakstus",
+  "mcp.allowAutomations": "Atļaut šai lietotnei mainīt mājas automatizācijas",
   "mcp.authMethod": "Autentifikācija marķieru galapunktā",
   "mcp.clientId": "Klienta ID",
   "mcp.clientName": "Klienta nosaukums",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Saglabāt savienojumu bez atkārtota atļaujas pieprasījuma. Piekļuvi var atsaukt jebkurā brīdī.",
   "mcp.scope.receiptsRead": "Lasīt jūsu čekus un rēķinus, tostarp veikalu, datumu un summu, un meklēt tajos pēc preces. No Gmail importētie dokumenti nav iekļauti.",
   "mcp.scope.receipts": "Rakstīt Hestia: pievienot čekus un rēķinus jūsu budžetam kā melnrakstus. Katru no tiem apstiprināt Hestia. Fotoattēls vai PDF nonāk pie asistenta nodrošinātāja, nekad ne pie Hestia, tāpēc vispirms aizsedziet karšu numurus.",
+  "mcp.scope.automationsRead": "Lasīt jūsu mājas automatizācijas: kas tās palaiž, to nosacījumi un ko tās dara. Ietver jūsu ierīču un istabu nosaukumus.",
+  "mcp.scope.automationsWrite": "Rakstīt Hestia: mainīt jūsu mājas automatizācijas, kas vada žalūzijas, apkuri, gaismas un slēdžus, vai ieslēgt un izslēgt automatizāciju. Izmaiņas stājas spēkā uzreiz. Automatizācijas nevar pievienot vai dzēst.",
   "mcp.secret": "Klienta noslēpums",
   "mcp.secretOnce": "Saglabājiet noslēpumu tagad. Tas vairs netiks rādīts.",
   "mcp.serverUrl": "MCP servera URL",

@@ -14,8 +14,9 @@ grant (60/min). A present ``MCP-Protocol-Version`` must be a supported version (
 
 Every ``tools/call`` within its quota writes exactly one ``mcp_tool_call`` audit row (see
 :func:`register`'s ``audited``), and the refusals over the quota write one per grant and minute; the
-handshake methods, notifications and unauthenticated requests write none. A call runs to its audit
-row even when the request is cancelled (shutdown).
+handshake methods, notifications and unauthenticated requests write none. ``automation_update`` adds
+a row that names the automation. A call runs to its audit row even when the request is cancelled
+(shutdown).
 
 A ``Content-Encoding`` other than ``identity`` is refused with 415 by the web middleware
 (:func:`encoded_body`), before authentication and before the handler touches the body. The listener
@@ -32,7 +33,7 @@ import time
 
 from aiohttp import web
 
-from . import api_contract, mcp_oauth, mcp_tools, store_sql
+from . import api_contract, mcp_automations, mcp_oauth, mcp_tools, store_sql
 from .alarm import QuotaTable
 from .budget import consent_context
 from .budget.config import BudgetConfigError
@@ -54,6 +55,7 @@ GRANT_LIMITS = QuotaTable()
 def reset_limits() -> None:
     SOURCE_LIMITS.reset()
     GRANT_LIMITS.reset()
+    mcp_automations.CHANGES.reset()
 
 
 def encoded_body(request) -> "web.Response | None":
@@ -66,8 +68,10 @@ def encoded_body(request) -> "web.Response | None":
     return None
 RATE_WINDOW = 60.0
 _INSTRUCTIONS = ("Hestia is a private household server. Its tools read budget reports and receipts of the signed-in "
-                 "user's ledger, and the away-alarm status. One tool writes: receipt_add saves a receipt as "
-                 "a draft that the user confirms in Hestia. Amounts are decimal strings.")
+                 "user's ledger, the away-alarm status and the home automations. Two tools write: receipt_add "
+                 "saves a receipt as a draft that the user confirms in Hestia, and automation_update changes a "
+                 "home automation at once, so use it only for a change the user asked for. Amounts are decimal "
+                 "strings.")
 _INVALID_REQUEST, _METHOD_NOT_FOUND, _INVALID_PARAMS, _INTERNAL_ERROR = -32600, -32601, -32602, -32603
 AUDIT_DRAIN = 5.0  # seconds shutdown waits for tool calls that still owe their audit row
 _log = logging.getLogger(__name__)
@@ -143,8 +147,10 @@ def register(app, read_json_body, *, session_secret) -> None:
         be written (or no audit backend is wired) a successful call is refused with a JSON-RPC
         internal error and its result is dropped. A read had no side effects, so nothing is lost;
         ``receipt_add`` has saved its draft with an audit row of its own, and recognizes the
-        repeated call instead of saving it again. Either way the client can retry. A refusal (any non-``ok`` outcome) discloses no data, so it is
-        returned unchanged. The failure is logged by exception class only.
+        repeated call instead of saving it again. ``automation_update`` has a row of its own too, and
+        answers the repeated call with ``version_conflict``. Either way the client can retry. A refusal
+        (any non-``ok`` outcome) discloses no data, so it is returned unchanged. The failure is logged
+        by exception class only.
         """
         from . import web as webmod
 
@@ -190,6 +196,8 @@ def register(app, read_json_body, *, session_secret) -> None:
         return rpc(rid, code=_METHOD_NOT_FOUND, message="Method not found")
 
     async def tool_call(request, access, rid, params):
+        from . import web as webmod
+
         name = params.get("name")
         known = isinstance(name, str) and name in mcp_tools.TOOLS
         limited = rate_limited(GRANT_LIMITS, ("mcp", "call", access.grant_id), CALL_LIMIT)
@@ -203,7 +211,7 @@ def register(app, read_json_body, *, session_secret) -> None:
                                  rpc(rid, code=_INVALID_PARAMS, message="Unknown tool"))
         try:
             result = await mcp_tools.call(access, name, params.get("arguments"), secret=session_secret,
-                                          alarm_engine=lambda: alarm_engine(request))
+                                          alarm_engine=lambda: alarm_engine(request), rt=request.app[webmod._RT_KEY])
             outcome = result["structuredContent"]["error"]["code"] if result["isError"] else "ok"
             response = rpc(rid, result=result)
         except Exception as exc:

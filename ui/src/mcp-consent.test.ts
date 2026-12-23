@@ -15,6 +15,8 @@ const consentView = {
     { scope: "hestia.home.read", description: "Home read" },
     { scope: "hestia.receipts.read", description: "Receipt read" },
     { scope: "hestia.receipts.write", description: "Receipt write" },
+    { scope: "hestia.automations.read", description: "Automations read" },
+    { scope: "hestia.automations.write", description: "Automations write" },
     { scope: "offline_access", description: "Keep access" },
   ],
 };
@@ -88,7 +90,9 @@ describe("MCP consent", () => {
     expect(page.textContent).toContain("Read your budget");
     expect(page.textContent).toContain("household presence");
     expect(page.textContent).toContain("Read your receipts and invoices");
-    expect(page.textContent).toContain("Write to Hestia");
+    expect(page.textContent).toContain("Write to Hestia: add receipts");
+    expect(page.textContent).toContain("Read your home automations");
+    expect(page.textContent).toContain("Write to Hestia: change your home automations");
     expect(page.textContent).toContain("Stay connected");
     expect(page.textContent).toContain(`Signed in as \u2068${member}\u2069`);
     action(label)?.click();

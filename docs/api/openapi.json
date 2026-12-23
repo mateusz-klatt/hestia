@@ -21915,6 +21915,11 @@
         "additionalProperties": false,
         "description": "POST /api/mcp-oauth/clients. ``preset`` adds the assistant's callback; ``redirect_uris`` adds more.",
         "properties": {
+          "allow_automations": {
+            "description": "From 0.112.0: whether the client may be granted hestia.automations.write. Needs X-Hestia-Contract-Version. Omitted means no.",
+            "title": "Allow Automations",
+            "type": "boolean"
+          },
           "allow_receipts": {
             "description": "From 0.97.0: whether the client may be granted hestia.receipts.write. Needs X-Hestia-Contract-Version. Omitted means no.",
             "title": "Allow Receipts",
@@ -40148,7 +40153,7 @@
         "operationId": "mcpClientCreate",
         "parameters": [
           {
-            "description": "Required for allow_receipts: 0.97.0 or later. Otherwise that field is refused with 400.",
+            "description": "Required for allow_receipts: 0.97.0 or later. Otherwise that field is refused with 400. Likewise for allow_automations: 0.112.0 or later.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,

@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "Nascóirí IS",
   "mcp.allowReceipts": "Lig don aip seo admhálacha a chur leis mar dhréachtaí",
+  "mcp.allowAutomations": "Lig don aip seo uathoibrithe an tí a athrú",
   "mcp.authMethod": "Fíordheimhniú ag críochphointe na gcomharthaí",
   "mcp.clientId": "Aitheantas an chliaint",
   "mcp.clientName": "Ainm an chliaint",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Fanacht nasctha gan cead a iarraidh arís. Is féidir leat rochtain a chúlghairm am ar bith.",
   "mcp.scope.receiptsRead": "D’admhálacha agus do shonraisc a léamh, lena n-áirítear siopa, dáta agus méid, agus iad a chuardach de réir earra. Níl doiciméid a iompórtáladh ó Gmail san áireamh.",
   "mcp.scope.receipts": "Scríobh chuig Hestia: admhálacha agus sonraisc a chur le do bhuiséad mar dhréachtaí. Deimhníonn tú gach ceann in Hestia. Téann an grianghraf nó an PDF chuig soláthraí an chúntóra, ní chuig Hestia riamh, mar sin clúdaigh uimhreacha cártaí ar dtús.",
+  "mcp.scope.automationsRead": "Uathoibrithe do thí a léamh: cad a chuireann tús leo, a gcoinníollacha agus cad a dhéanann siad. Áirítear leis ainmneacha do ghléasanna agus do sheomraí.",
+  "mcp.scope.automationsWrite": "Scríobh chuig Hestia: uathoibrithe do thí a athrú, a rialaíonn dallóga, téamh, soilse agus lasca, nó uathoibriú a chumasú nó a dhíchumasú. Bíonn feidhm ag athruithe láithreach. Ní féidir uathoibrithe a chur leis ná a scriosadh.",
   "mcp.secret": "Rún an chliaint",
   "mcp.secretOnce": "Sábháil an rún seo anois. Ní thaispeánfar arís é.",
   "mcp.serverUrl": "URL an fhreastalaí MCP",

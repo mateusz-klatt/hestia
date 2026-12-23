@@ -835,6 +835,24 @@ class AutomationOpTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("automations save failed", resp["error"])
         self.assertIn("a1", rt.engine.store.rules)           # never deleted (persist-before-live)
 
+    async def test_commit_guard_runs_under_the_lock_and_can_refuse(self):
+        rt, rule, locked = self._rt(), Rule.from_dict(AUTO_SCENE_RULE), []
+
+        def change(candidate):
+            candidate[rule.id] = rule
+            return rule.id
+
+        async def guard(error=None):
+            locked.append(rt.save_lock.locked())
+            if error is not None:
+                raise error
+
+        with self.assertRaises(LookupError):
+            await proxy._commit_automation(rt, change, guard=lambda: guard(LookupError("synthetic")))
+        self.assertEqual((rt.engine.store.rules, self.path.exists(), rt.save_lock.locked()), ({}, False, False))
+        self.assertEqual(await proxy._commit_automation(rt, change, guard=guard), "a1")
+        self.assertEqual((rt.engine.store.rules, locked), ({"a1": rule}, [True, True]))
+
     async def test_commit_cancel_after_write_lands_still_swaps_live(self):
         """A commit cancelled AFTER its write lands still swaps the rule into the live
         engine (disk == memory), so a later commit snapshotting `store.rules` can't

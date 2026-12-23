@@ -41,7 +41,7 @@ export const mcpApi = {
   ),
   clients: () => request<Schemas["McpClients"]>("clients"),
   createClient: (body: McpClientCreateRequest) => post<McpClientCreated>("clients", body, {
-    "X-Hestia-Contract-Version": "0.97.0", // for allow_receipts
+    "X-Hestia-Contract-Version": "0.112.0", // for allow_automations; allow_receipts needs 0.97.0
   }),
   revokeClient: (id: string) => post<Schemas["OkResult"]>(
     "clients/revoke", { client_id: id } satisfies Schemas["McpClientRevokeRequest"],

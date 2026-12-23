@@ -76,6 +76,7 @@ const messages: Partial<Messages> = {
 
   "mcp.admin": "AI 커넥터",
   "mcp.allowReceipts": "이 앱이 영수증을 초안으로 추가하도록 허용",
+  "mcp.allowAutomations": "이 앱이 집의 자동화를 변경하도록 허용",
   "mcp.authMethod": "토큰 엔드포인트 인증 방식",
   "mcp.clientId": "클라이언트 ID",
   "mcp.clientName": "클라이언트 이름",
@@ -114,6 +115,8 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "다시 허락을 받지 않고 연결을 유지합니다. 언제든지 접근 권한을 취소할 수 있습니다.",
   "mcp.scope.receiptsRead": "매장, 날짜, 금액을 포함한 영수증과 청구서 정보를 읽고 품목으로 검색합니다. Gmail에서 가져온 문서는 포함되지 않습니다.",
   "mcp.scope.receipts": "Hestia에 쓰기: 영수증과 청구서를 예산에 초안으로 추가합니다. 각 항목은 Hestia에서 직접 확인합니다. 사진이나 PDF는 Hestia가 아니라 어시스턴트 제공업체로 전송되므로 카드 번호를 먼저 가려 주세요.",
+  "mcp.scope.automationsRead": "실행 계기, 조건, 수행하는 동작을 포함해 집의 자동화를 읽습니다. 기기와 방의 이름도 포함됩니다.",
+  "mcp.scope.automationsWrite": "Hestia에 쓰기: 블라인드, 난방, 조명, 스위치를 제어하는 집의 자동화를 변경하거나 자동화를 켜고 끕니다. 변경 사항은 바로 적용됩니다. 자동화를 추가하거나 삭제할 수는 없습니다.",
   "mcp.secret": "클라이언트 비밀 키",
   "mcp.secretOnce": "지금 비밀 키를 저장하세요. 다시 표시되지 않습니다.",
   "mcp.serverUrl": "MCP 서버 URL",
