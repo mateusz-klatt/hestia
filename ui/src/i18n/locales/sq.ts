@@ -1608,6 +1608,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "I padisponueshëm (pa të dhëna të të ardhurave të muajit të mëparshëm).",
   "budget.monthBudget.expectedIncomeNone": "Nuk priten të ardhura shtesë këtë muaj.",
   "budget.monthBudget.expectedIncomeHistorical": "Muaj i mbyllur — vetëm të ardhura të kontabilizuara.",
+  "budget.monthBudget.expectedIncomeRent": "Përfshin qiranë. Parashikimi nuk e llogarit, sepse qiraja mbulon kredinë hipotekare.",
   "budget.monthBudget.expectedDateEmpty": "Vlerësim i kombinuar (pa datë të pritshme)",
   "budget.monthBudget.expectedDateOn": "Pritet më {date}",
   "budget.monthBudget.expectedDelayed": "Me vonesë",

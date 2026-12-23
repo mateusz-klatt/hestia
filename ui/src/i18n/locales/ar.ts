@@ -1607,6 +1607,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "غير متاح (لا توجد بيانات دخل للشهر السابق).",
   "budget.monthBudget.expectedIncomeNone": "لا يُتوقع دخل إضافي هذا الشهر.",
   "budget.monthBudget.expectedIncomeHistorical": "شهر مُقفل — الدخل المُرحّل فقط.",
+  "budget.monthBudget.expectedIncomeRent": "يشمل الإيجار. لا تحتسبه التوقعات لأن الإيجار يغطي القرض العقاري.",
   "budget.monthBudget.expectedDateEmpty": "تقدير مجمّع (دون تاريخ متوقع)",
   "budget.monthBudget.expectedDateOn": "متوقع {date}",
   "budget.monthBudget.expectedDelayed": "متأخر",

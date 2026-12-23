@@ -1608,6 +1608,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Μη διαθέσιμο (δεν υπάρχουν δεδομένα εσόδων προηγούμενου μήνα).",
   "budget.monthBudget.expectedIncomeNone": "Δεν αναμένονται επιπλέον έσοδα αυτόν τον μήνα.",
   "budget.monthBudget.expectedIncomeHistorical": "Κλεισμένος μήνας — μόνο λογιστικοποιημένα έσοδα.",
+  "budget.monthBudget.expectedIncomeRent": "Περιλαμβάνει το ενοίκιο. Η πρόβλεψη δεν το μετράει, επειδή το ενοίκιο καλύπτει το στεγαστικό δάνειο.",
   "budget.monthBudget.expectedDateEmpty": "Συνδυασμένη εκτίμηση (χωρίς αναμενόμενη ημερομηνία)",
   "budget.monthBudget.expectedDateOn": "Αναμένεται {date}",
   "budget.monthBudget.expectedDelayed": "Σε καθυστέρηση",

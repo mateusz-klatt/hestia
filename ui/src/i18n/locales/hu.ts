@@ -1607,6 +1607,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Nem elérhető (nincs előző havi bevételi adat).",
   "budget.monthBudget.expectedIncomeNone": "Ebben a hónapban nem várható további bevétel.",
   "budget.monthBudget.expectedIncomeHistorical": "Lezárt hónap — csak a könyvelt bevételek.",
+  "budget.monthBudget.expectedIncomeRent": "A bérleti díjjal együtt. Az előrejelzés nem számolja bele, mert a bérleti díj fedezi a jelzáloghitelt.",
   "budget.monthBudget.expectedDateEmpty": "Összesített becslés (várható dátum nélkül)",
   "budget.monthBudget.expectedDateOn": "Várható dátum: {date}",
   "budget.monthBudget.expectedDelayed": "Késik",

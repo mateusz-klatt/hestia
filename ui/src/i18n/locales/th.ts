@@ -1608,6 +1608,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "ไม่มีข้อมูล (ไม่มีข้อมูลรายรับเดือนก่อน)",
   "budget.monthBudget.expectedIncomeNone": "ไม่คาดว่าจะมีรายรับเพิ่มในเดือนนี้",
   "budget.monthBudget.expectedIncomeHistorical": "เดือนสิ้นสุดแล้ว — เฉพาะรายรับที่ลงบัญชีแล้ว",
+  "budget.monthBudget.expectedIncomeRent": "รวมค่าเช่า การคาดการณ์ไม่นับรวม เพราะค่าเช่าใช้จ่ายสินเชื่อบ้าน",
   "budget.monthBudget.expectedDateEmpty": "ประมาณการรวม (ไม่มีวันที่คาดไว้)",
   "budget.monthBudget.expectedDateOn": "คาดว่าจะได้รับ {date}",
   "budget.monthBudget.expectedDelayed": "ล่าช้า",

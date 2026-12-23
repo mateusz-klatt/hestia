@@ -1606,6 +1606,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Niet beschikbaar (geen inkomstengegevens van de vorige maand).",
   "budget.monthBudget.expectedIncomeNone": "Geen extra inkomsten verwacht deze maand.",
   "budget.monthBudget.expectedIncomeHistorical": "Afgesloten maand — alleen geboekte inkomsten.",
+  "budget.monthBudget.expectedIncomeRent": "Inclusief huur. De prognose telt die niet mee, omdat de huur de hypotheek dekt.",
   "budget.monthBudget.expectedDateEmpty": "Gecombineerde schatting (geen verwachte datum)",
   "budget.monthBudget.expectedDateOn": "Verwacht op {date}",
   "budget.monthBudget.expectedDelayed": "Vertraagd",

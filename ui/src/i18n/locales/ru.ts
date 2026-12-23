@@ -1607,6 +1607,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Недоступно (нет данных о доходах за предыдущий месяц).",
   "budget.monthBudget.expectedIncomeNone": "В этом месяце дополнительных доходов не ожидается.",
   "budget.monthBudget.expectedIncomeHistorical": "Завершённый месяц — только проведённые доходы.",
+  "budget.monthBudget.expectedIncomeRent": "Включая аренду. Прогноз её не учитывает, потому что аренда покрывает ипотеку.",
   "budget.monthBudget.expectedDateEmpty": "Общая оценка (без ожидаемой даты)",
   "budget.monthBudget.expectedDateOn": "Ожидается {date}",
   "budget.monthBudget.expectedDelayed": "Задерживается",

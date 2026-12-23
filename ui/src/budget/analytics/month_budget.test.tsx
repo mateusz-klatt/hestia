@@ -1109,6 +1109,17 @@ describe("MonthBudgetView", () => {
     expect(host.querySelector('[aria-label="Monthly summary"]')).not.toBeNull();
   });
 
+  it.each<[string, string | undefined, boolean]>([
+    ["is still expected", "2500", true], ["has arrived", undefined, false], ["is unknown", "0", false],
+  ])("explains why the forecast has less income than this card while rent %s", async (_case, rent, explained) => {
+    const api = fakeApi();
+    const passThrough = monthlyBudgetPassThrough(rent === undefined ? {} : { expected_rent: rent });
+    api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({ pass_through: passThrough })));
+    await show(api);
+    const card = host.querySelector('[aria-label="Expected income"]')?.textContent ?? "";
+    expect(card.includes("Includes rent. The forecast leaves it out, because rent covers the mortgage.")).toBe(explained);
+  });
+
   it("renders pass-through legs, uncovered mortgage, category limits table, and Unavailable card exposure in Polish and English", async () => {
     const api = fakeApi();
     api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({

@@ -1606,6 +1606,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Indisponível (sem dados de receita do mês anterior).",
   "budget.monthBudget.expectedIncomeNone": "Nenhuma receita adicional prevista neste mês.",
   "budget.monthBudget.expectedIncomeHistorical": "Mês encerrado — apenas receitas contabilizadas.",
+  "budget.monthBudget.expectedIncomeRent": "Inclui o aluguel. A previsão não o soma, porque o aluguel cobre o financiamento imobiliário.",
   "budget.monthBudget.expectedDateEmpty": "Estimativa combinada (sem data prevista)",
   "budget.monthBudget.expectedDateOn": "Previsto para {date}",
   "budget.monthBudget.expectedDelayed": "Atrasado",

@@ -1608,6 +1608,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Tidak tersedia (tiada data pendapatan bulan terdahulu).",
   "budget.monthBudget.expectedIncomeNone": "Tiada pendapatan tambahan dijangka bulan ini.",
   "budget.monthBudget.expectedIncomeHistorical": "Bulan telah berakhir — pendapatan dibukukan sahaja.",
+  "budget.monthBudget.expectedIncomeRent": "Termasuk sewa. Ramalan tidak mengiranya, kerana sewa menampung pinjaman perumahan.",
   "budget.monthBudget.expectedDateEmpty": "Anggaran gabungan (tiada tarikh dijangka)",
   "budget.monthBudget.expectedDateOn": "Dijangka {date}",
   "budget.monthBudget.expectedDelayed": "Lewat",

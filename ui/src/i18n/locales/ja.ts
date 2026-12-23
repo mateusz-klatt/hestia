@@ -1608,6 +1608,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "利用不可（前月の収入データなし）。",
   "budget.monthBudget.expectedIncomeNone": "今月、追加の収入は見込まれていません。",
   "budget.monthBudget.expectedIncomeHistorical": "終了した月 — 記帳済みの収入のみ。",
+  "budget.monthBudget.expectedIncomeRent": "家賃を含みます。家賃は住宅ローンに充てるため、予測には含めません。",
   "budget.monthBudget.expectedDateEmpty": "合算推定（見込み日なし）",
   "budget.monthBudget.expectedDateOn": "見込み日 {date}",
   "budget.monthBudget.expectedDelayed": "遅延",

@@ -1608,6 +1608,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "不可用（无上月收入数据）。",
   "budget.monthBudget.expectedIncomeNone": "本月预计不会有额外收入。",
   "budget.monthBudget.expectedIncomeHistorical": "已结束月份 — 仅包含已入账收入。",
+  "budget.monthBudget.expectedIncomeRent": "包括租金。预测不计入租金，因为租金用于抵付房贷。",
   "budget.monthBudget.expectedDateEmpty": "合并估算（无预计日期）",
   "budget.monthBudget.expectedDateOn": "预计 {date}",
   "budget.monthBudget.expectedDelayed": "已延迟",

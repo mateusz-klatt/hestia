@@ -1608,6 +1608,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "မရနိုင်ပါ (ယခင်လဝင်ငွေ အချက်အလက်မရှိ)။",
   "budget.monthBudget.expectedIncomeNone": "ဤလတွင် ထပ်တိုးဝင်ငွေ မမျှော်မှန်းထားပါ။",
   "budget.monthBudget.expectedIncomeHistorical": "လပြီးဆုံးပြီ — စာရင်းသွင်းပြီး ဝင်ငွေသာ။",
+  "budget.monthBudget.expectedIncomeRent": "အိမ်ငှားခ ပါဝင်သည်။ အိမ်ငှားခသည် အိမ်ရာချေးငွေကို ကာမိသောကြောင့် ခန့်မှန်းချက်တွင် မထည့်ပါ။",
   "budget.monthBudget.expectedDateEmpty": "ပေါင်းစပ်ခန့်မှန်းချက် (မျှော်မှန်းရက်မရှိ)",
   "budget.monthBudget.expectedDateOn": "မျှော်မှန်းရက် {date}",
   "budget.monthBudget.expectedDelayed": "နောက်ကျနေသည်",

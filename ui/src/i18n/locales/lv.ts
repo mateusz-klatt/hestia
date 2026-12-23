@@ -1607,6 +1607,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Nav pieejams (nav iepriekšējā mēneša ienākumu datu).",
   "budget.monthBudget.expectedIncomeNone": "Šajā mēnesī papildu ienākumi nav gaidāmi.",
   "budget.monthBudget.expectedIncomeHistorical": "Noslēgts mēnesis — tikai iegrāmatotie ienākumi.",
+  "budget.monthBudget.expectedIncomeRent": "Ieskaitot īri. Prognoze to neskaita, jo īre sedz hipotekāro kredītu.",
   "budget.monthBudget.expectedDateEmpty": "Apvienota aplēse (bez paredzamā datuma)",
   "budget.monthBudget.expectedDateOn": "Gaidāms {date}",
   "budget.monthBudget.expectedDelayed": "Kavējas",

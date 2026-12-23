@@ -1607,6 +1607,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.expectedIncomeUnavailable": "Nepasiekiama (nėra ankstesnio mėnesio pajamų duomenų).",
   "budget.monthBudget.expectedIncomeNone": "Šį mėnesį papildomų pajamų nenumatoma.",
   "budget.monthBudget.expectedIncomeHistorical": "Mėnuo pasibaigęs — tik apskaitytos pajamos.",
+  "budget.monthBudget.expectedIncomeRent": "Įskaitant nuomą. Prognozė jos neskaičiuoja, nes nuoma padengia būsto paskolą.",
   "budget.monthBudget.expectedDateEmpty": "Bendras įvertis (be numatomos datos)",
   "budget.monthBudget.expectedDateOn": "Numatoma {date}",
   "budget.monthBudget.expectedDelayed": "Vėluoja",

@@ -1683,6 +1683,7 @@ const en = {
   "budget.monthBudget.expectedIncomeUnavailable": "Unavailable (no prior-month income data).",
   "budget.monthBudget.expectedIncomeNone": "No additional income expected this month.",
   "budget.monthBudget.expectedIncomeHistorical": "Closed month — booked income only.",
+  "budget.monthBudget.expectedIncomeRent": "Includes rent. The forecast leaves it out, because rent covers the mortgage.",
   "budget.monthBudget.expectedDateEmpty": "Combined estimate (no expected date)",
   "budget.monthBudget.expectedDateOn": "Expected {date}",
   "budget.monthBudget.expectedDelayed": "Delayed",
