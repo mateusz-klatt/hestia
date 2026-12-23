@@ -1102,6 +1102,7 @@ def _evaluate_monthly_budget_core(
     mortgage_debit_evidence: Mapping[tuple[str, str], str] | None = None,
     include_expected_rent_pass_through: bool = False,
     closed_accounts: frozenset[str] = frozenset(),
+    forecast=None,
 ) -> tuple[dict, dict | None]:
     requested_period, target_currency = validate_monthly_budget_query(period, currency)
     evaluation_date, current_month = warsaw_date(evaluated_at)
@@ -1208,6 +1209,9 @@ def _evaluate_monthly_budget_core(
                 kind = "transfer"
             else:
                 unresolved_bank_repayment = True
+        if forecast is not None:
+            forecast.observe(row, direction=direction, kind=kind, category_id=cat_id, amount=amount,
+                             report_date=report_date)
 
         cal_period = report_date[:7]
         cal_bucket = buckets.get(cal_period)
@@ -1442,6 +1446,8 @@ def _evaluate_monthly_budget_core(
         "category_spend": category_spend,
         "pass_through": pass_through_wire,
     }
+    if forecast is not None:
+        budget_wire["forecast"] = forecast.evaluate(budget_wire)
     if household_daily:
         points = _build_daily_series(start, cutoff, ordinary_by_date, adj_exp_dates, adj_ref_dates)
         if points[-1]["cumulative_spent"] != spent:
@@ -1512,11 +1518,13 @@ def evaluate_monthly_budget(
     mortgage_debit_evidence: Mapping[tuple[str, str], str] | None = None,
     include_expected_rent_pass_through: bool = False,
     closed_accounts: frozenset[str] = frozenset(),
+    forecast=None,
 ) -> dict:
     """Pure single-snapshot evaluation for ``GET /api/budget/analytics/monthly-budget``.
 
     ``include_series`` attaches a private ``_series_daily`` list for the household
     serializer. The owner response omits it. The flag does not change any public field.
+    ``forecast`` is a :class:`month_forecast.MonthForecast`. It adds the month-end forecast of the current month.
     """
     budget, _ = _evaluate_monthly_budget_core(
         period=period, currency=currency, evaluated_at=evaluated_at, transactions=transactions,
@@ -1528,7 +1536,7 @@ def evaluate_monthly_budget(
         household_daily=include_series,
         mortgage_debit_evidence=mortgage_debit_evidence,
         include_expected_rent_pass_through=include_expected_rent_pass_through,
-        closed_accounts=closed_accounts,
+        closed_accounts=closed_accounts, forecast=forecast,
     )
     return budget
 
@@ -1557,6 +1565,7 @@ def evaluate_monthly_budget_charts(
     mortgage_debit_evidence: Mapping[tuple[str, str], str] | None = None,
     include_expected_rent_pass_through: bool = False,
     closed_accounts: frozenset[str] = frozenset(),
+    forecast=None,
 ) -> dict:
     """Pure single-snapshot evaluation for ``GET /api/budget/analytics/monthly-budget/charts``."""
     if type(history) is not int or history not in ALLOWED_HISTORY_MONTHS:
@@ -1570,6 +1579,6 @@ def evaluate_monthly_budget_charts(
         account_balance_timestamps=account_balance_timestamps, one_off_secret=one_off_secret,
         mortgage_debit_evidence=mortgage_debit_evidence,
         include_expected_rent_pass_through=include_expected_rent_pass_through,
-        closed_accounts=closed_accounts,
+        closed_accounts=closed_accounts, forecast=forecast,
     )
     return {"budget": budget, "series": series}

@@ -77,6 +77,39 @@ For a supported unmatched stream use its prior exact amount. Form the expected d
 
 For the current month let `S = summary.spent` after the rent and mortgage allocation, `d` be the Warsaw day of month and `D` the calendar days in that month. Spending pace remains calendar-month based even when the income window differs. For `estimated` or `partial` with a nonnull `expected_income.total`, set `B = summary.start_budget + expected_income.total` and `basis = received_plus_expected`; both terms use the configured income window, so a salary on the 26th is never added to the month it funds next. With no estimate to add, including an empty `partial` result, set `B = summary.start_budget` and `basis = received`. Show partial or provisional evidence next to the projection. For `S > 0`, pace is `S/d` and projected end spend is `S×D/d`. For positive `B`, the estimated exhaustion day is the first `n` in `d…D` with `S×n >= B×d`. Report no funded budget when `B <= 0`, already reached when `B > 0` and `S >= B`, no positive pace when `B > 0` and `S <= 0`, exhaustion when a future day qualifies, or within budget at this pace. Closed months have no forward pace. Use exact comparisons before display rounding. `hestia/budget/analytics_core.py:38–112`, `hestia/budget/analytics_views.py:510–542`
 
+### Month-end forecast
+
+`pace` treats every payment as daily spending, so an instalment paid early in the month makes the rest of the month look expensive. `forecast` (contract `0.111.0`, #561) replaces it for every client: the web, both apps and assistants show the same figures and calculate nothing. `pace` stays for older clients. `hestia/budget/month_forecast.py`
+
+The forecast exists only for the current month. It is null for past months, without a configured budget, and while the history is shorter than 14 days.
+
+**Three kinds of spending**
+
+| Kind | What it is | In the forecast |
+| --- | --- | --- |
+| Fixed | Mortgage schedules and the recurring payments found in the ledger | Added once, on its own date, while it is still due |
+| One-off | Purchases with a one-off label | Part of `spent`, never of the pace |
+| Everyday | All other expenses minus refunds | The pace of the last 30 full days, by purchase date, for the days after today |
+
+The window ends yesterday, because today isn't over. Banks book almost all purchases within a day, so the last days of the window are nearly complete. A shorter history shortens the window.
+
+**Which fixed payments are still due**
+
+- An instalment is paid when its month is marked as paid, when a payment linked by reference or matched by amount belongs to it, or when an expense of exactly this amount was made within five days of the due date. The insurance of a loan doesn't pay its instalment, and it isn't listed on its own when it is linked to the schedule. An unpaid instalment from the last five days of the previous month still counts.
+- A recurring payment is due when its last payment was made before this month. It is expected on the same day of the month. If that day has passed, it is overdue, and the forecast adds it today.
+- When a subscription moves to another card, its first payments there are recognised by name and amount, so it doesn't count twice.
+- A payment that the owner leaves out of the budget has `budget_amount` 0. It still has to leave the account.
+
+**The budget at the month end.** `budget` is the start budget plus the income that is still expected. Rent is never part of it. From it the forecast subtracts what is spent, what is not booked yet, the fixed payments still due and the everyday spending until the month ends. Rent covers mortgages here by the same rule as in `summary.spent`, in the order of the due dates, so an instalment changes the forecast neither when it is booked nor when the rent arrives.
+
+**Not booked yet.** This is what the current accounts have blocked: the booked balance minus the available one. An account counts only if its balance and its transactions come from the same refresh, because otherwise a purchase could be both blocked and booked. If a fixed payment due by today fits into what its account has blocked, it is taken out of this amount and stays among the fixed payments. `complete` is false when an account can't tell, and a credit card never can.
+
+**What can go to savings.** `spare` is `left_now` of the money overview minus everything that still has to leave the accounts this month. Mortgages count in full here, and blocked purchases don't count, because the available balance already lacks them. The same figures come by holder. Everyday spending is divided by whose accounts it left in the last 30 days, and a fixed payment belongs to the account that paid it last. Payments from an unknown account are listed without a holder.
+
+Only everyday spending is rounded, to two decimals, half-even. All other figures are exact, and the published parts always add up to the published totals.
+
+**Known limits.** A blocked amount has no name: a subscription blocked before its expected day counts twice until it is booked, and a blocked transfer between own accounts counts as a purchase. Purchases blocked on a credit card are unknown to the budget until they are booked, but the card debt already includes them. In the first days of a month a blocked amount can belong to the previous month. A cancelled subscription stays due until 45 days after its last payment.
+
 ### Card exposure release gate
 
 P1 through P4 return `card_exposure: {status: "unavailable", amount: null, as_of_date: null}` and show **Niedostępne / Unavailable**. These phases perform no card coverage inference or exposure migration. Stored balances have a type, signed amount, currency and optional reference date. The transaction component stores `last_success`. Acquisition supplies UTC dates to the provider and the store consumes the validated request window without retaining it as coverage proof. A successful fetch just after Warsaw midnight may still end on the prior UTC calendar date. `hestia/budget/runtime.py:181–186`, `hestia/budget/normalize.py:254–271,342–370`, `hestia/budget/store.py:398–420,450–475`, `hestia/db.py:314–332`, `hestia/budget/views.py:207–230`
@@ -106,6 +139,7 @@ Owner endpoints below use `/api/budget/analytics`, existing admin-owner checks, 
 | `summary` | `{start_budget, spent, remaining}`. `spent` is the adjusted category net sum. `remaining` subtracts that same sum from `start_budget`. |
 | `expected_income` | `{status, total, items:[{category_id, amount, expected_date, source}]}`. Status is `estimated`, `partial`, `unavailable`, `none` or `historical`. `source` is `previous_month`. For `estimated` or nonempty `partial`, `total` is the sum of the returned item amounts. Return null for empty `partial`, `unavailable` or `historical` and zero for `none`. |
 | `pace` | `{basis, budget, status, daily_rate, projected_month_spend, exhaustion_day}`. Basis is `received` or `received_plus_expected`. Status is `historical`, `no_budget`, `already_reached`, `no_positive_pace`, `runs_out` or `within_budget`. Nullable ratio fields use `{numerator, denominator}`. Day is the calculated day for `runs_out`, today's day for `already_reached`, or null. |
+| `forecast` | From `0.111.0`: null or `{status, budget, expected_income, spent, unsettled, fixed, everyday, month_end, runs_out_on, days, savings}`, described under **Month-end forecast**. The fields and their meaning are in `docs/api/openapi.json`. |
 | `category_spend[]` | `{category_id, name, archived, expenses, refunds, net_spending, limit}`. `limit` is null or `{monthly_limit, remaining, over_by, percent_used_floor, warning_percent, status}`. Percent is an integer string. |
 | `pass_through` | Null or `{rent_category_id, mortgage_category_id, rent_received, mortgage_debits, mortgage_refunds, unapplied_mortgage_refunds, matched, unapplied_rent, uncovered_mortgage}`. |
 | `card_exposure` | `{status, amount, as_of_date}`. P1 defines `unavailable` with both nullable fields set to null. |

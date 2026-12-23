@@ -711,6 +711,14 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: cfg}), \
                 mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=now):
             for operation in ("monthly-budget", "monthly-budget/charts"):
+                for version, present in ((None, False), ("0.89.0", False), ("0.110.0", False),
+                                         (api_contract.MONTH_FORECAST_VERSION_LABEL, True)):
+                    with self.subTest(operation=operation, version=version):
+                        negotiated = {} if version is None else {header: version}
+                        response = await self.get(operation, headers=self.headers() | negotiated)
+                        data = await response.json()
+                        self.assertEqual("forecast" in data.get("budget", data), present)
+            for operation in ("monthly-budget", "monthly-budget/charts"):
                 with self.subTest(operation=operation):
                     older = await self.get(operation, headers=self.headers() | {header: "0.88.0"})
                     current = await self.get(operation, headers=self.headers() | {header: "0.89.0"})

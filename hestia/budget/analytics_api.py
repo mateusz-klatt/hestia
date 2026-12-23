@@ -429,6 +429,8 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                     query["include_pass_through_evidence"] = True
                     if version >= _EXPECTED_RENT_PASS_THROUGH_VERSION:
                         query["include_expected_rent_pass_through"] = True
+                    if version >= api_contract.MONTH_FORECAST_VERSION:
+                        query["include_forecast"] = True
                 elif operation in ("mortgages", "forecast"):
                     query = {**query, "include_match_references": version >= _MORTGAGE_REFERENCES_VERSION}
                     if operation == "mortgages":

@@ -5037,6 +5037,439 @@
         "title": "BudgetAnalyticsMonth",
         "type": "object"
       },
+      "BudgetAnalyticsMonthForecast": {
+        "description": "The month-end forecast, the same for every client. month_end.remaining is budget minus spent, unsettled.amount,\nfixed.budget_amount and everyday.expected. Clients show these figures and calculate nothing.",
+        "properties": {
+          "budget": {
+            "description": "summary.start_budget plus expected_income. Rent never counts, before or after it arrives.",
+            "maxLength": 192,
+            "title": "Budget",
+            "type": "string"
+          },
+          "days": {
+            "description": "From today to the last day of the month, for a chart.",
+            "items": {
+              "$ref": "#/components/schemas/BudgetAnalyticsMonthForecastDay"
+            },
+            "maxItems": 31,
+            "minItems": 1,
+            "title": "Days",
+            "type": "array"
+          },
+          "everyday": {
+            "$ref": "#/components/schemas/BudgetAnalyticsMonthForecastEveryday"
+          },
+          "expected_income": {
+            "description": "Income of this month's budget that has not arrived yet.",
+            "maxLength": 192,
+            "title": "Expected Income",
+            "type": "string"
+          },
+          "fixed": {
+            "$ref": "#/components/schemas/BudgetAnalyticsMonthForecastFixed"
+          },
+          "month_end": {
+            "$ref": "#/components/schemas/BudgetAnalyticsMonthForecastMonthEnd"
+          },
+          "runs_out_on": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Runs Out On"
+          },
+          "savings": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetAnalyticsMonthForecastSavings"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null if no selected account has this currency."
+          },
+          "spent": {
+            "description": "The same as summary.spent.",
+            "maxLength": 192,
+            "title": "Spent",
+            "type": "string"
+          },
+          "status": {
+            "description": "already_reached: the booked spending alone uses up the budget. runs_out: the forecast does, on runs_out_on.",
+            "enum": [
+              "no_budget",
+              "already_reached",
+              "runs_out",
+              "within_budget"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "unsettled": {
+            "$ref": "#/components/schemas/BudgetAnalyticsMonthForecastUnsettled"
+          }
+        },
+        "required": [
+          "status",
+          "budget",
+          "expected_income",
+          "spent",
+          "unsettled",
+          "fixed",
+          "everyday",
+          "month_end",
+          "runs_out_on",
+          "days",
+          "savings"
+        ],
+        "title": "BudgetAnalyticsMonthForecast",
+        "type": "object"
+      },
+      "BudgetAnalyticsMonthForecastDay": {
+        "description": "The month's spending on one day. Fixed payments of that day are the step between before and after.",
+        "properties": {
+          "after": {
+            "maxLength": 192,
+            "title": "After",
+            "type": "string"
+          },
+          "before": {
+            "maxLength": 192,
+            "title": "Before",
+            "type": "string"
+          },
+          "date": {
+            "title": "Date",
+            "type": "string"
+          }
+        },
+        "required": [
+          "date",
+          "before",
+          "after"
+        ],
+        "title": "BudgetAnalyticsMonthForecastDay",
+        "type": "object"
+      },
+      "BudgetAnalyticsMonthForecastEveryday": {
+        "description": "Spending that is neither a fixed payment nor labelled as a one-off, minus refunds.",
+        "properties": {
+          "daily": {
+            "description": "spent divided by days, rounded to 2 decimals. Never below 0.",
+            "maxLength": 192,
+            "title": "Daily",
+            "type": "string"
+          },
+          "days": {
+            "description": "30, or fewer if the history is shorter.",
+            "maximum": 30,
+            "minimum": 14,
+            "title": "Days",
+            "type": "integer"
+          },
+          "days_left": {
+            "description": "Days of the month after today.",
+            "maximum": 30,
+            "minimum": 0,
+            "title": "Days Left",
+            "type": "integer"
+          },
+          "end": {
+            "description": "Last day the pace is taken from: yesterday.",
+            "title": "End",
+            "type": "string"
+          },
+          "expected": {
+            "description": "The same pace over days_left. Rounded once, so it can differ slightly from daily times days_left.",
+            "maxLength": 192,
+            "title": "Expected",
+            "type": "string"
+          },
+          "spent": {
+            "description": "Everyday spending in those days. Below 0 if there were more refunds than purchases.",
+            "maxLength": 192,
+            "title": "Spent",
+            "type": "string"
+          },
+          "start": {
+            "description": "First day the pace is taken from.",
+            "title": "Start",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "days",
+          "spent",
+          "daily",
+          "days_left",
+          "expected"
+        ],
+        "title": "BudgetAnalyticsMonthForecastEveryday",
+        "type": "object"
+      },
+      "BudgetAnalyticsMonthForecastFixed": {
+        "properties": {
+          "amount": {
+            "maxLength": 192,
+            "title": "Amount",
+            "type": "string"
+          },
+          "budget_amount": {
+            "maxLength": 192,
+            "title": "Budget Amount",
+            "type": "string"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BudgetAnalyticsMonthForecastPayment"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "amount",
+          "budget_amount",
+          "items"
+        ],
+        "title": "BudgetAnalyticsMonthForecastFixed",
+        "type": "object"
+      },
+      "BudgetAnalyticsMonthForecastHolder": {
+        "properties": {
+          "holder": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetAccountHolder"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null: the accounts without a holder, and payments whose account isn't known."
+          },
+          "left_now": {
+            "anyOf": [
+              {
+                "maxLength": 192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current accounts minus card debt and income for a later month, as in left_now of the money overview. Null if a balance or a card limit is unknown.",
+            "title": "Left Now"
+          },
+          "spare": {
+            "anyOf": [
+              {
+                "maxLength": 192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "left_now minus still_to_pay: what can go to savings. Below 0: so much is missing.",
+            "title": "Spare"
+          },
+          "still_to_pay": {
+            "description": "Everyday spending and fixed payments that still have to leave the accounts this month. Mortgages count in full, and what is already blocked doesn't count again.",
+            "maxLength": 192,
+            "title": "Still To Pay",
+            "type": "string"
+          }
+        },
+        "required": [
+          "left_now",
+          "still_to_pay",
+          "spare",
+          "holder"
+        ],
+        "title": "BudgetAnalyticsMonthForecastHolder",
+        "type": "object"
+      },
+      "BudgetAnalyticsMonthForecastMonthEnd": {
+        "properties": {
+          "remaining": {
+            "description": "Below 0: so much is missing.",
+            "maxLength": 192,
+            "title": "Remaining",
+            "type": "string"
+          },
+          "spent": {
+            "maxLength": 192,
+            "title": "Spent",
+            "type": "string"
+          }
+        },
+        "required": [
+          "spent",
+          "remaining"
+        ],
+        "title": "BudgetAnalyticsMonthForecastMonthEnd",
+        "type": "object"
+      },
+      "BudgetAnalyticsMonthForecastPayment": {
+        "description": "A mortgage or a recurring payment that is still expected this month.",
+        "properties": {
+          "amount": {
+            "description": "What leaves the account.",
+            "maxLength": 192,
+            "title": "Amount",
+            "type": "string"
+          },
+          "approximate": {
+            "description": "The days of this recurring payment vary.",
+            "title": "Approximate",
+            "type": "boolean"
+          },
+          "budget_amount": {
+            "description": "What it takes from the budget. Rent covers mortgages, so this can be less than amount, or 0.",
+            "maxLength": 192,
+            "title": "Budget Amount",
+            "type": "string"
+          },
+          "expected_date": {
+            "title": "Expected Date",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 256,
+            "title": "Label",
+            "type": "string"
+          },
+          "overdue": {
+            "description": "expected_date has passed and no such debit is known. days adds the payment today.",
+            "title": "Overdue",
+            "type": "boolean"
+          },
+          "schedule_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The mortgage schedule. Null for a recurring payment.",
+            "title": "Schedule Id"
+          },
+          "source": {
+            "enum": [
+              "mortgage",
+              "recurring"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "schedule_id",
+          "label",
+          "amount",
+          "budget_amount",
+          "expected_date",
+          "overdue",
+          "approximate"
+        ],
+        "title": "BudgetAnalyticsMonthForecastPayment",
+        "type": "object"
+      },
+      "BudgetAnalyticsMonthForecastSavings": {
+        "properties": {
+          "holders": {
+            "description": "The same by holder, adding up to the total. Everyday spending is divided by whose accounts it left. Empty while no account has a holder.",
+            "items": {
+              "$ref": "#/components/schemas/BudgetAnalyticsMonthForecastHolder"
+            },
+            "title": "Holders",
+            "type": "array"
+          },
+          "left_now": {
+            "anyOf": [
+              {
+                "maxLength": 192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Current accounts minus card debt and income for a later month, as in left_now of the money overview. Null if a balance or a card limit is unknown.",
+            "title": "Left Now"
+          },
+          "spare": {
+            "anyOf": [
+              {
+                "maxLength": 192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "left_now minus still_to_pay: what can go to savings. Below 0: so much is missing.",
+            "title": "Spare"
+          },
+          "status": {
+            "description": "partial: a balance is out of date, or an amount is unknown.",
+            "enum": [
+              "available",
+              "partial"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "still_to_pay": {
+            "description": "Everyday spending and fixed payments that still have to leave the accounts this month. Mortgages count in full, and what is already blocked doesn't count again.",
+            "maxLength": 192,
+            "title": "Still To Pay",
+            "type": "string"
+          }
+        },
+        "required": [
+          "left_now",
+          "still_to_pay",
+          "spare",
+          "status",
+          "holders"
+        ],
+        "title": "BudgetAnalyticsMonthForecastSavings",
+        "type": "object"
+      },
+      "BudgetAnalyticsMonthForecastUnsettled": {
+        "description": "Purchases that current accounts have blocked and the bank has not booked yet.",
+        "properties": {
+          "amount": {
+            "description": "Fixed payments due by today are left out if they fit into what their account has blocked: they are in fixed, and nothing counts twice.",
+            "maxLength": 192,
+            "title": "Amount",
+            "type": "string"
+          },
+          "complete": {
+            "description": "False if an account can't tell. A bank never tells for a credit card.",
+            "title": "Complete",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "amount",
+          "complete"
+        ],
+        "title": "BudgetAnalyticsMonthForecastUnsettled",
+        "type": "object"
+      },
       "BudgetAnalyticsMonthlyBudget": {
         "description": "Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot.",
         "properties": {
@@ -5111,6 +5544,17 @@
                 "type": "null"
               }
             ]
+          },
+          "forecast": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetAnalyticsMonthForecast"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The month-end forecast of the current month. Null for a past month, without a configured budget, and until there are 14 days of history. Omitted before 0.111.0."
           },
           "pace": {
             "anyOf": [
@@ -23010,7 +23454,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.110.0"
+    "version": "0.111.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -27092,7 +27536,7 @@
     },
     "/api/budget/analytics/monthly-budget": {
       "get": {
-        "description": "Pure read-only single-snapshot monthly budget dashboard evaluated in Europe/Warsaw from one UTC instant. Computes booked configured start budget, adjusted category spending and limits, rent/mortgage pass-through, unresolved transfer and repayment candidate provisional flags, previous-month expected income estimates (including cross-account salary matching), and spending pace. Legacy card_exposure stays unavailable for 0.47.0 compatibility; additive card_debt computes credit card debt as max(0, credit_limit - ITAV) in the budget currency from owner-set limits and fresh ITAV balances. Makes no bank requests and no database writes.",
+        "description": "Pure read-only single-snapshot monthly budget dashboard evaluated in Europe/Warsaw from one UTC instant. Computes booked configured start budget, adjusted category spending and limits, rent/mortgage pass-through, unresolved transfer and repayment candidate provisional flags, previous-month expected income estimates (including cross-account salary matching), and spending pace. Legacy card_exposure stays unavailable for 0.47.0 compatibility; additive card_debt computes credit card debt as max(0, credit_limit - ITAV) in the budget currency from owner-set limits and fresh ITAV balances. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.",
         "operationId": "getBudgetAnalyticsMonthlyBudget",
         "parameters": [
           {
@@ -27226,7 +27670,7 @@
     },
     "/api/budget/analytics/monthly-budget/charts": {
       "get": {
-        "description": "Pure read-only single-snapshot monthly budget dashboard and chart series evaluated in Europe/Warsaw from one UTC instant. Returns the MonthlyBudget dashboard alongside cumulative daily spending through cutoff and 6 or 12 historical monthly category/income buckets computed with each month's configured income window. Returns series=null when unconfigured. Makes no bank requests and no database writes.",
+        "description": "Pure read-only single-snapshot monthly budget dashboard and chart series evaluated in Europe/Warsaw from one UTC instant. Returns the MonthlyBudget dashboard alongside cumulative daily spending through cutoff and 6 or 12 historical monthly category/income buckets computed with each month's configured income window. Returns series=null when unconfigured. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.",
         "operationId": "getBudgetAnalyticsMonthlyBudgetCharts",
         "parameters": [
           {

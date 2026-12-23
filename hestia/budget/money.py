@@ -294,15 +294,20 @@ def _totals(accounts, affected):
     return result
 
 
+def holder_key(holder):
+    """What makes two holders the same, in the order they are shown: joint, people by name, accounts without one."""
+    if holder is None:
+        return 2, ""
+    return (0, "") if holder["kind"] == JOINT else (1, holder["name"].casefold())
+
+
 def _by_holder(accounts, affected):
-    """The same totals for each holder: joint first, then people by name (case-folded), then accounts without one."""
+    """The same totals for each holder, in the order of ``holder_key``."""
     if not any(row["holder"] is not None for row in accounts):
         return []
     groups = defaultdict(list)
     for row in accounts:
-        holder = row["holder"]
-        key = (2, "") if holder is None else (0, "") if holder["kind"] == JOINT else (1, holder["name"].casefold())
-        groups[key].append(row)
+        groups[holder_key(row["holder"])].append(row)
     return [
         {"holder": rows[0]["holder"],
          "totals": _totals(rows, {row["account_id"]: affected[row["account_id"]] for row in rows})}

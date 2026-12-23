@@ -647,7 +647,7 @@ class BudgetOpenApiTests(unittest.TestCase):
 
     def test_monthly_budget_schemas_pin_wire_fields_and_bounds(self):
         schemas = contract.build_openapi()["components"]["schemas"]
-        optional_keys = {"": {"card_debt"},
+        optional_keys = {"": {"card_debt", "forecast"},
                          "Configuration": {"income_window"},
                          "Coverage": {"pending_row_keys", "pending_row_keys_truncated"},
                          "CategorySpend": {"one_off", "one_off_key", "display_name", "display_label", "color_hue"},
@@ -656,7 +656,8 @@ class BudgetOpenApiTests(unittest.TestCase):
         for suffix, keys in {
             "": {"period", "start", "end", "cutoff", "current_month", "evaluated_at", "evaluation_date",
                  "evaluation_timezone", "currency", "available_currencies", "configuration", "coverage",
-                 "summary", "expected_income", "pace", "category_spend", "pass_through", "card_exposure", "card_debt"},
+                 "summary", "expected_income", "pace", "category_spend", "pass_through", "card_exposure", "card_debt",
+                 "forecast"},
             "Configuration": {"status", "source", "income_window"},
             "IncomeWindow": {"start", "end", "start_day"},
             "Coverage": {"ledger_as_of", "stale_selected_accounts", "purchase_date_fallback_count",
@@ -682,6 +683,25 @@ class BudgetOpenApiTests(unittest.TestCase):
                 schema = schemas["BudgetAnalyticsMonthlyBudget" + suffix]
                 self.assertEqual(set(schema["properties"]), keys)
                 self.assertEqual(set(schema["required"]), keys - optional_keys.get(suffix, set()))
+                self.assertNotIn("additionalProperties", schema)
+        # The month-end forecast (#561). Every field is always there, and null says that a value isn't known.
+        spare = {"left_now", "still_to_pay", "spare"}
+        for suffix, keys in {
+            "": {"status", "budget", "expected_income", "spent", "unsettled", "fixed", "everyday", "month_end",
+                 "runs_out_on", "days", "savings"},
+            "Unsettled": {"amount", "complete"},
+            "Fixed": {"amount", "budget_amount", "items"},
+            "Payment": {"source", "schedule_id", "label", "amount", "budget_amount", "expected_date", "overdue",
+                        "approximate"},
+            "Everyday": {"start", "end", "days", "spent", "daily", "days_left", "expected"},
+            "MonthEnd": {"spent", "remaining"},
+            "Day": {"date", "before", "after"},
+            "Savings": spare | {"status", "holders"},
+            "Holder": spare | {"holder"},
+        }.items():
+            with self.subTest(forecast=suffix):
+                schema = schemas["BudgetAnalyticsMonthForecast" + suffix]
+                self.assertEqual((set(schema["properties"]), set(schema["required"])), (keys, keys))
                 self.assertNotIn("additionalProperties", schema)
         window = schemas["BudgetAnalyticsMonthlyBudgetIncomeWindow"]["properties"]
         self.assertEqual(window["start_day"]["type"], "integer")

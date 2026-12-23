@@ -40,6 +40,7 @@ from . import ingress_credential
 from . import forecast as forecast_mod
 from . import money as money_mod
 from . import month_budget as month_budget_mod
+from . import month_forecast as month_forecast_mod
 from . import owner_inbox as inbox_mod
 from . import quarantine as quarantine_mod
 from . import uncategorised as uncategorised_mod
@@ -1790,8 +1791,27 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             raise AnalyticsError(_DATA_ERROR, 500) from None
         return balances, credit_limits, balance_timestamps
 
+    def _month_forecast(self, session, owner, snapshot, *, settings, evaluated_at, currency, key_context):
+        """The month-end forecast with everything it needs besides the ledger, from the same snapshot."""
+        accounts = self._money_accounts(session, owner)
+        # The money overview uses income only. The month evaluation checks every row itself.
+        income = [row for row in snapshot["transactions"] if row["effective"]["kind"] == "income"]
+        return month_forecast_mod.MonthForecast(
+            owner=owner, evaluation_date=month_budget_mod.warsaw_date(evaluated_at)[0],
+            currency=month_budget_mod.validate_monthly_budget_query(None, currency)[1],
+            hints=_forecast_recurring(_merchant_snapshot(session, owner, snapshot)),
+            schedules=_mortgage_models(owner, self._forecast_schedules(session, owner, key_context)),
+            account_timestamps=self._forecast_account_timestamps(session, owner), accounts=accounts,
+            money=money_mod.evaluate_money(evaluated_at=evaluated_at, accounts=accounts, transactions=income,
+                                           categories=snapshot["categories"], settings=settings),
+            mortgage_category_id=None if settings.pass_through is None else settings.pass_through.mortgage_category_id,
+            closed_accounts=self._closed_accounts(session, owner),
+            reference_secret=None if key_context is None else key_context[0],
+        )
+
     def _evaluate_monthly_budget_snapshot(self, owner, *, period, currency, evaluator, include_pass_through_evidence,
-                                          include_expected_rent_pass_through=False):
+                                          include_expected_rent_pass_through=False, include_forecast=False):
+        key_context = self._rule_key_context(required=False) if include_forecast else None
         try:
             with _read_lock, self._read(owner) as session:
                 evaluated_at = float(self._now())
@@ -1812,7 +1832,12 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 account_kinds = {row["id"]: row["kind"] for row in snapshot["accounts"]
                                  if row["enabled"] and row["kind_confirmed_at"] is not None}
                 card_balances, card_limits, card_balance_ts = self._selected_card_exposure_inputs(session, owner)
-                return evaluator(
+                forecast = None
+                if include_forecast and settings is not None and period in (None, current_month):
+                    forecast = self._month_forecast(
+                        session, owner, snapshot, settings=settings, evaluated_at=evaluated_at, currency=currency,
+                        key_context=key_context)
+                result = evaluator(
                     owner=owner, period=period, currency=currency, evaluated_at=evaluated_at,
                     transactions=snapshot["transactions"], transfers=snapshot["_transfers"],
                     scan_limited=snapshot["_scan_limited"], categories=snapshot["categories"],
@@ -1822,13 +1847,16 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     account_balance_timestamps=card_balance_ts, one_off_secret=self._cursor_secret,
                     mortgage_debit_evidence=evidence,
                     include_expected_rent_pass_through=include_expected_rent_pass_through,
-                    closed_accounts=self._closed_accounts(session, owner),
+                    closed_accounts=self._closed_accounts(session, owner), forecast=forecast,
                 )
+                if include_forecast:
+                    result.get("budget", result).setdefault("forecast", None)
+                return result
         except month_budget_mod.MonthInputError:
             raise AnalyticsError() from None
-        except month_budget_mod.MonthLimitError:
+        except (month_budget_mod.MonthLimitError, forecast_mod.ForecastLimitError):
             raise AnalyticsError(_LIMIT_ERROR, 413) from None
-        except month_budget_mod.MonthDataError:
+        except (month_budget_mod.MonthDataError, forecast_mod.ForecastDataError):
             raise AnalyticsError(_DATA_ERROR, 500) from None
         except AnalyticsError as exc:
             if exc.status == 400:
@@ -1836,17 +1864,17 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             raise
 
     def monthly_budget(self, owner, *, period=None, currency=None, include_pass_through_evidence=False,
-                       include_expected_rent_pass_through=False):
+                       include_expected_rent_pass_through=False, include_forecast=False):
         """Evaluate owner-private monthly budget dashboard in one read-only SQLite snapshot."""
         period, currency = _monthly_budget_query(period, currency)
         return self._evaluate_monthly_budget_snapshot(
             owner, period=period, currency=currency, evaluator=month_budget_mod.evaluate_monthly_budget,
             include_pass_through_evidence=include_pass_through_evidence,
-            include_expected_rent_pass_through=include_expected_rent_pass_through,
+            include_expected_rent_pass_through=include_expected_rent_pass_through, include_forecast=include_forecast,
         )
 
     def monthly_budget_charts(self, owner, *, period=None, currency=None, history=None, include_pass_through_evidence=False,
-                              include_expected_rent_pass_through=False):
+                              include_expected_rent_pass_through=False, include_forecast=False):
         """Evaluate owner-private monthly budget dashboard and chart series in one read-only SQLite snapshot."""
         period, currency, history_months = _monthly_budget_charts_query(period, currency, history)
         return self._evaluate_monthly_budget_snapshot(
@@ -1855,7 +1883,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             currency=currency,
             evaluator=lambda **kwargs: month_budget_mod.evaluate_monthly_budget_charts(**kwargs, history=history_months),
             include_pass_through_evidence=include_pass_through_evidence,
-            include_expected_rent_pass_through=include_expected_rent_pass_through,
+            include_expected_rent_pass_through=include_expected_rent_pass_through, include_forecast=include_forecast,
         )
 
     @staticmethod
