@@ -26,7 +26,7 @@ from pydantic import ValidationError
 from . import api_contract, authz, mcp_oauth, store_sql
 from .alarm import PERMISSION_VIEW as ALARM_VIEW
 from .budget import (analytics_api, api as budget_api, cashflow as cashflow_mod, ingress_credential, receipt_api,
-                     receipt_mcp)
+                     receipt_mcp, sync_status)
 from .budget.analytics_core import AnalyticsError, compare_money, negate_money, sum_money
 from .budget.receipt_parser import (DRAFT_PLACEHOLDER_ID, LINE_KINDS, MAX_LINE_NAME_LEN, MAX_RECEIPT_LINES,
                                     MAX_SHOP_NAME_LEN, PAYMENT_METHODS, PTU_CODES, RECEIPT_KINDS, ReceiptError,
@@ -162,6 +162,7 @@ _IDEMPOTENCY_KEY = re.compile(_RECEIPT["idempotency_key"]["pattern"].strip("^$")
 _LINE_DEFAULTS = {"line_kind": "item", "quantity": "1", "raw_unit": None, "unit_price_raw": None,
                   "discount_amount": "0", "ptu_code": None}
 _RECEIPT_DEFAULTS = {"receipt_kind": "purchase", "receipt_time": None, "payment_method": "unknown", "lines": []}
+_SYNC_STATUS = "bank_sync_status"
 _CASHFLOW_SCENARIO = {
     "type": "object", "additionalProperties": False,
     "required": ["label", "direction", "date", "amount"],
@@ -239,6 +240,21 @@ TOOLS = {tool.name: tool for tool in (
                          "description": "Optional planned or verified hypothetical items in the projection currency.",
                      },
                  }, parser=_cashflow_arguments),
+    _budget_tool("budget_loans", "Loans and mortgages",
+                 "Configured loan and mortgage schedules, reminder statuses, upcoming instalments, matched bank "
+                 "instalments, linked loan insurance series, and unlinked recurring loan or insurance debits. "
+                 "Remaining loan principal balances are unavailable via PSD2 (principal_balance_available is false).",
+                 analytics_api._LOANS_OP, {
+                     "months": {"type": "integer", "minimum": 1, "maximum": 12,
+                                "description": "Upcoming instalment horizon in months (default 3)."},
+                     "currency": _CURRENCY,
+                 }, integers=("months",)),
+    Tool(name=_SYNC_STATUS, title="Bank sync status",
+         description=("When each bank connection and account was last read, what is stale, which days the stored "
+                      "transactions cover, and which bank consents must be renewed. The state deferred is no problem: "
+                      "the next read isn't due yet. Only the owner of the ledger sees errors; for anyone else their "
+                      "counts are null. Whether a total is complete: budget_accounts."),
+         scope=mcp_oauth.SCOPE_BUDGET, permission=BUDGET_VIEW, properties={}, operation=_SYNC_STATUS),
     Tool(name="list_receipts", title="List receipts",
          description=("Receipts and invoices, newest first: shop, date, total, status, and whether a bank transaction "
                       "is linked. Filter them, or search with query. Documents imported from Gmail are not included."),
@@ -282,19 +298,24 @@ def live_permissions(username) -> frozenset:
         return permissions_in(session, username)
 
 
-def budget_available() -> bool:
-    return (analytics_api.enabled() and os.environ.get("HESTIA_BUDGET_HTTP_ENABLED") == "1"
+def budget_http_available() -> bool:
+    return (os.environ.get("HESTIA_BUDGET_HTTP_ENABLED") == "1"
             and os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite")
+
+
+def budget_available() -> bool:
+    return analytics_api.enabled() and budget_http_available()
 
 
 def receipts_available() -> bool:
-    return (receipt_api.enabled() and os.environ.get("HESTIA_BUDGET_HTTP_ENABLED") == "1"
-            and os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite")
+    return receipt_api.enabled() and budget_http_available()
 
 
 def _available(tool) -> bool:
     if tool.writes or tool.permission == RECEIPTS_VIEW:
         return receipts_available()
+    if tool.operation == _SYNC_STATUS:
+        return budget_http_available()
     return tool.operation is None or budget_available()
 
 
@@ -386,8 +407,11 @@ def _budget_owner(username) -> str:
 
 
 def _read_budget(access, operation, pairs, secret):
-    query = pairs if isinstance(pairs, dict) else analytics_api.query_values(operation, pairs)
     owner = _budget_owner(access.username)
+    if operation == _SYNC_STATUS:
+        with ingress_credential.bound(_credential(access, owner)):
+            return sync_status.read_bank_sync_status(budget_api._store(secret), owner, actor=access.username)
+    query = pairs if isinstance(pairs, dict) else analytics_api.query_values(operation, pairs)
     with ingress_credential.bound(_credential(access, owner)):
         result = analytics_api._read(owner, operation, query, secret, actor=access.username)
     return json.loads(result) if isinstance(result, (bytes, bytearray)) else result

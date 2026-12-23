@@ -33,7 +33,7 @@ from itertools import groupby
 import re
 import unicodedata
 
-from .loan_references import _reference_tokens as _loan_reference_spans
+from .loan_references import _reference_tokens as _loan_reference_spans, is_fee_debit, normalized_loan_label
 
 RULE_VERSION = 7
 MIN_OCCURRENCES = 3
@@ -135,6 +135,7 @@ class RecurringHint:
     matching_only: bool = False
     receipt_label: bool = False
     match_evidence: tuple[RecurringOccurrence, ...] = ()
+    remittance_fee: bool = False
 
 
 @dataclass(frozen=True, repr=False)
@@ -149,6 +150,7 @@ class _Charge:
     references: dict[str, bool]  # Whether each token is structured or explicitly contract-marked.
     receipt_merchant: bool
     contract_ids: frozenset[str]  # Remittance loan/contract/account ids, including 26-digit NRBs.
+    remittance_fee: bool = False
 
 
 def _text(value, maximum=MAX_TEXT):
@@ -328,10 +330,11 @@ def _validated_charge(owner, entry, accounts, seen):
     reference_texts = ((entry.description, display) if source == "counterparty_name" and not entry.receipt_merchant
                        else (entry.description,))
     references = _reference_tokens(amount, *reference_texts)
+    remittance_fee = not entry.receipt_merchant and is_fee_debit(normalized_loan_label(entry.description))
     return (
         (entry.account_id, entry.currency, source, normalized),
         _Charge(day, day_of_month, year_month, occurrence, display, source, amount, references,
-                entry.receipt_merchant, _remittance_contract_ids(entry.description)),
+                entry.receipt_merchant, _remittance_contract_ids(entry.description), remittance_fee),
     )
 
 
@@ -381,6 +384,7 @@ def _build_hint(currency, cluster, match_evidence=()):
         observed_amounts=tuple(item.amount for item in cluster),
         receipt_label=latest.receipt_merchant,
         match_evidence=match_evidence,
+        remittance_fee=all(item.remittance_fee for item in cluster),
     )
 
 

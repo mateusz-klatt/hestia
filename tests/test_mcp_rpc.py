@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from hestia import alarm, alarm_api, auth, authz, db, mcp_oauth, mcp_rpc, mcp_tools, store_sql, web
 from hestia.budget import ingress_credential
+from hestia.budget.store import ledger_coverage_meta_key
 from hestia.budget.views import BudgetAccessDenied
 from tests import test_budget_analytics_api as analytics_fixture
 from tests.app_startup import quiet_startup
@@ -129,7 +130,7 @@ class TransportTests(_Rpc, McpHttpBase):
         self.assertFalse(tool["inputSchema"]["additionalProperties"])
         with mock.patch.dict(os.environ, {"HESTIA_BUDGET_ANALYTICS_ENABLED": "1", "HESTIA_BUDGET_HTTP_ENABLED": "1"}):
             names = [tool["name"] for tool in (await (await self.rpc("tools/list")).json())["result"]["tools"]]
-        self.assertEqual(len(names), 8)
+        self.assertEqual(len(names), 10)
         viewer = self.tokens(self.client_id, self.secret, user="viewer")[0]["access_token"]
         self.assertEqual((await (await self.rpc("tools/list", token=viewer)).json())["result"]["tools"], [])
         with mock.patch.object(mcp_tools, "live_permissions", side_effect=RuntimeError("synthetic")):
@@ -852,6 +853,230 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
             revoked = await self.call("budget_cashflow_projection", {"currency": "PLN"})
         self.assertEqual(revoked["structuredContent"]["error"]["code"], "unauthorized")
 
+    async def test_budget_loans_tool_via_mcp_json_rpc(self):
+        empty = await self.call("budget_loans")
+        self.assertFalse(empty["isError"], empty)
+        self.assertIs(empty["structuredContent"]["principal_balance_available"], False)
+        self.assertEqual(empty["structuredContent"]["loans"], [])
+
+        from hestia.budget import analytics_api as an_api
+        store = an_api._store(b"mcp-loans-secret")
+        store.bind_writer("alice", operation="mortgage-save", owner="alice")
+        saved_alice = store.save_mortgage_schedule(
+            "alice",
+            schedule_id=None,
+            label="Alice Loan NR KRD/2024/776655",
+            amount="1800.00",
+            currency="PLN",
+            due_day=20,
+            start_date="2026-10-01",
+            end_date=None,
+            remind_days_before=5,
+            destination_kind="owner_inbox",
+            enabled=True,
+            expected_version=0,
+        )
+        store.bind_writer("alice", operation="mortgage-save", owner="alice")
+        store.save_mortgage_schedule(
+            "alice",
+            schedule_id=None,
+            label="Alice Disabled Loan",
+            amount="500.00",
+            currency="PLN",
+            due_day=10,
+            start_date="2026-10-01",
+            end_date=None,
+            remind_days_before=5,
+            destination_kind="owner_inbox",
+            enabled=False,
+            expected_version=0,
+        )
+        store.bind_writer("bob", operation="mortgage-save", owner="bob")
+        store.save_mortgage_schedule(
+            "bob",
+            schedule_id=None,
+            label="Bob Private Mortgage",
+            amount="3200.00",
+            currency="PLN",
+            due_day=15,
+            start_date="2026-10-01",
+            end_date=None,
+            remind_days_before=5,
+            destination_kind="owner_inbox",
+            enabled=True,
+            expected_version=0,
+        )
+        # Inject a populated MortgageSchedule.destination_target at the RPC projection boundary for non-vacuous check:
+        from hestia.budget import analytics_views as an_views
+        orig_models = an_views._mortgage_models
+
+        def with_populated_target(owner_arg, rows):
+            return [replace(item, destination_target="alice-private@example.test") for item in orig_models(owner_arg, rows)]
+
+        with mock.patch.object(an_views, "_mortgage_models", side_effect=with_populated_target):
+            res = await self.call("budget_loans", {"months": 3, "currency": "PLN"})
+        self.assertFalse(res["isError"], res)
+        payload = res["structuredContent"]
+        self.assertIs(payload["principal_balance_available"], False)
+        self.assertEqual(len(payload["loans"]), 2)
+        enabled_loan = next(item for item in payload["loans"] if item["enabled"])
+        disabled_loan = next(item for item in payload["loans"] if not item["enabled"])
+        self.assertIn("••••6655", enabled_loan["label"])
+        self.assertEqual(disabled_loan["status"], "disabled")
+        self.assertIsNone(disabled_loan["next_due_date"])
+        dumped = json.dumps(payload)
+        self.assertNotIn("776655", dumped)
+        self.assertNotIn("alice-private@example.test", dumped)
+        self.assertNotIn("destination_target", dumped)
+        self.assertNotIn("Bob Private Mortgage", dumped)
+
+        for bad_args in ({"months": 0}, {"months": 13}, {"currency": "pln"}, {"extra": 1}):
+            with self.subTest(bad_args=bad_args):
+                bad = await self.call("budget_loans", bad_args)
+                self.assertEqual(bad["structuredContent"]["error"]["code"], "invalid_arguments")
+
+        home_only = self.tokens(
+            self.client_id, self.secret, user="alice", scope=mcp_oauth.SCOPE_HOME,
+        )[0]["access_token"]
+        denied = await self.call("budget_loans", token=home_only)
+        self.assertEqual(denied["structuredContent"]["error"]["code"], "insufficient_scope")
+
+        with mock.patch.object(ingress_credential, "_held_permissions", return_value=frozenset()):
+            in_snapshot_no_perm = await self.call("budget_loans", {"currency": "PLN"})
+        self.assertEqual(in_snapshot_no_perm["structuredContent"]["error"]["code"], "forbidden")
+
+        with mock.patch.object(mcp_oauth, "is_live", return_value=False):
+            revoked = await self.call("budget_loans", {"currency": "PLN"})
+        self.assertEqual(revoked["structuredContent"]["error"]["code"], "unauthorized")
+
+    async def test_bank_sync_status_tool_via_mcp_json_rpc(self):
+        now_ts = web._now()
+        with self.sessions.begin() as session:
+            session.merge(db.BudgetAccountDisplay(
+                account_id=self.alice_id,
+                product="Alice Main",
+                currency="PLN",
+                masked_suffix="4411",
+                source="offline_import",
+                observed_at=now_ts,
+                imported_at=now_ts,
+                digest="0" * 64,
+            ))
+            session.merge(db.BudgetComponent(
+                account_id=self.alice_id,
+                operation="balances",
+                last_attempt=now_ts - 60,
+                last_success=now_ts - 120,
+                last_error="provider_timeout",
+                failures=2,
+                next_attempt=0,
+            ))
+
+        result = await self.call("bank_sync_status")
+        self.assertFalse(result["isError"], result)
+        payload = result["structuredContent"]
+        self.assertFalse(payload["delegated"])
+        self.assertGreaterEqual(payload["summary"]["connection_count"], 1)
+        self.assertGreaterEqual(payload["summary"]["error_account_count"], 1)
+        alice_acc = next(
+            acc for acc in payload["connections"][0]["accounts"] if acc["account_id"] == self.alice_id
+        )
+        self.assertIn("4411", alice_acc["account_label"])
+        self.assertNotIn("Bob private", json.dumps(payload))
+
+        bad = await self.call("bank_sync_status", {"extra": "1"})
+        self.assertEqual(bad["structuredContent"]["error"]["code"], "invalid_arguments")
+
+        # The bank status doesn't need the analytics.
+        with mock.patch.dict(os.environ, {"HESTIA_BUDGET_ANALYTICS_ENABLED": "0"}):
+            self.assertEqual((await self.call("budget_accounts"))["structuredContent"]["error"]["code"], "unavailable")
+            self.assertFalse((await self.call("bank_sync_status"))["isError"])
+
+        coverage = ledger_coverage_meta_key(self.alice_id)
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=coverage, value="damaged"))
+        damaged = await self.call("bank_sync_status")
+        self.assertEqual(damaged["structuredContent"]["error"]["code"], "internal_error")
+        with self.sessions.begin() as session:
+            session.delete(session.get(db.AppMeta, coverage))
+
+        home_only = self.tokens(
+            self.client_id, self.secret, user="alice", scope=mcp_oauth.SCOPE_HOME,
+        )[0]["access_token"]
+        denied = await self.call("bank_sync_status", token=home_only)
+        self.assertEqual(denied["structuredContent"]["error"]["code"], "insufficient_scope")
+
+        # budget_http_available() disabled hides tool and returns unavailable:
+        with mock.patch.dict(os.environ, {"HESTIA_BUDGET_HTTP_ENABLED": "0"}):
+            off_tools = (await (await self.rpc("tools/list")).json())["result"]["tools"]
+            self.assertNotIn("bank_sync_status", [t["name"] for t in off_tools])
+            unavail = await self.call("bank_sync_status")
+        self.assertEqual(unavail["structuredContent"]["error"]["code"], "unavailable")
+
+        # Delegate call over /api/mcp masks component failures/errors, records delegated audit,
+        # and refuses retargeting or mid-read revocation:
+        store_sql.activate_catalog_compat(path=self.path)
+        store_sql.provision_budget_owner("alice", path=self.path)
+        store_sql.provision_budget_owner("bob", path=self.path)
+        with self.sessions.begin() as session:
+            session.add(db.User(username="helper", password_hash="unused", role="viewer"))
+            session.flush()
+            session.add(db.PermissionGrant(username="helper", permission_id="budget.view", target_owner="alice"))
+        helper_tok = self.tokens(self.client_id, self.secret, user="helper")[0]["access_token"]
+        del_res = await self.call("bank_sync_status", token=helper_tok)
+        self.assertFalse(del_res["isError"], del_res)
+        del_payload = del_res["structuredContent"]
+        self.assertTrue(del_payload["delegated"])
+        self.assertIsNone(del_payload["summary"]["error_account_count"])
+        del_alice_acc = next(
+            acc for acc in del_payload["connections"][0]["accounts"] if acc["account_id"] == self.alice_id
+        )
+        self.assertEqual(del_alice_acc["components"]["balances"]["failures"], 0)
+        self.assertEqual(del_alice_acc["components"]["balances"]["state"], "ok")
+
+        def delegated_reads():
+            return [row.subject_id for row in self.rows(db.BudgetAnalyticsAudit) if row.action == "bank_sync_status"]
+
+        self.assertEqual(delegated_reads(), ["helper"])
+
+        # Real post-resolution retargeting (mutating SQLite PermissionGrant from alice -> bob AFTER
+        # _budget_owner resolved "alice") fails closed with forbidden and writes no delegated audit:
+        from hestia.budget import sync_status
+        orig_read_sync = sync_status.read_bank_sync_status
+
+        def retarget_after_resolution(store_arg, principal_arg, **kwargs):
+            with self.sessions.begin() as session:
+                grant = session.query(db.PermissionGrant).filter_by(
+                    username="helper", permission_id="budget.view",
+                ).one()
+                grant.target_owner = "bob"
+            return orig_read_sync(store_arg, principal_arg, **kwargs)
+
+        with mock.patch.object(sync_status, "read_bank_sync_status", side_effect=retarget_after_resolution):
+            retargeted = await self.call("bank_sync_status", token=helper_tok)
+        self.assertEqual(retargeted["structuredContent"]["error"]["code"], "forbidden")
+        self.assertEqual(delegated_reads(), ["helper"])
+
+        # Restore grant to alice, then revoke OAuth grant AFTER the SQLite snapshot completes
+        # (right before require_request_binding) and confirm it fails closed with unauthorized:
+        with self.sessions.begin() as session:
+            grant = session.query(db.PermissionGrant).filter_by(
+                username="helper", permission_id="budget.view",
+            ).one()
+            grant.target_owner = "alice"
+
+        orig_binding = sync_status.require_request_binding
+
+        def revoke_after_snapshot(sessions_arg, owner_arg, perms_arg):
+            with self.sessions.begin() as session:
+                mcp_oauth.revoke_user_grants(session, "helper")
+            return orig_binding(sessions_arg, owner_arg, perms_arg)
+
+        with mock.patch.object(sync_status, "require_request_binding", side_effect=revoke_after_snapshot):
+            revoked = await self.call("bank_sync_status", token=helper_tok)
+        self.assertEqual(revoked["structuredContent"]["error"]["code"], "unauthorized")
+        self.assertEqual(delegated_reads(), ["helper"])
+
     async def test_recurring_and_forecast_never_use_receipt_enrichment(self):
         """Review r1 #1: after the owner's enriched read warmed the cache, the tools still read plain."""
         from hestia.budget import analytics_views, month_budget
@@ -922,7 +1147,7 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
             return seen[-1]
 
         with mock.patch.object(analytics_views, "receipts_in_ceiling", spy):
-            for name in ("budget_recurring", "budget_forecast", "budget_cashflow_projection"):
+            for name in ("budget_recurring", "budget_forecast", "budget_cashflow_projection", "budget_loans"):
                 with self.subTest(name=name):
                     args = (
                         {"currency": "PLN", "horizon_days": 45}
@@ -932,12 +1157,12 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
                     res = await self.call(name, args)
                     self.assertFalse(res["isError"], res)
                     self.assertNotIn("Invoice Shop", json.dumps(res["structuredContent"]))
-            self.assertEqual(seen, [False, False, False])
+            self.assertEqual(seen, [False, False, False, False])
             again = await analytics_fixture.BudgetAnalyticsAPITests.get(self, "recurring")
             again_text = await again.text()
             self.assertEqual(again.status, 200, again_text)
             self.assertIn("Invoice Shop", again_text)
-        self.assertEqual(seen, [False, False, False, True])
+        self.assertEqual(seen, [False, False, False, False, True])
 
     async def test_catalog_phase_and_grant_revocation(self):
         store_sql.activate_catalog_compat(path=self.path)
