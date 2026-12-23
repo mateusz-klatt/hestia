@@ -716,6 +716,7 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
                     (None, False, False), ("0.89.0", False, False), ("0.110.0", False, False),
                     (api_contract.MONTH_FORECAST_VERSION_LABEL, True, False),
                     (api_contract.MONTH_RESULT_VERSION_LABEL, True, True),
+                    (api_contract.INCOME_MONTH_VERSION_LABEL, True, True),
                 ):
                     with self.subTest(operation=operation, version=version):
                         negotiated = {} if version is None else {header: version}
@@ -725,6 +726,8 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual("forecast" in budget, present)
                         self.assertEqual({"month_result", "savings_transfers"} & set(budget),
                                          {"month_result", "savings_transfers"} if with_result else set())
+                        self.assertEqual("income_suggestions" in budget,
+                                         version == api_contract.INCOME_MONTH_VERSION_LABEL)
                         if present:
                             self.assertEqual(budget["forecast"]["everyday"]["end"], "2026-11-14")
                             self.assertEqual(budget["forecast"]["spent"], budget["summary"]["spent"])

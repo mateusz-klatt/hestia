@@ -2120,6 +2120,18 @@
       },
       "BudgetAnalyticsAnnotation": {
         "properties": {
+          "budget_period": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The month that somebody chose for this income. Omitted before 0.116.0.",
+            "title": "Budget Period"
+          },
           "category_id": {
             "anyOf": [
               {
@@ -2188,6 +2200,19 @@
             "minLength": 1,
             "title": "Account Id",
             "type": "string"
+          },
+          "budget_period": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The month (YYYY-MM) that an income counts towards: one of counts_towards.choices. Null returns to the month of its date, omitted changes nothing. Requires 0.116.0.",
+            "title": "Budget Period"
           },
           "category_id": {
             "anyOf": [
@@ -2285,6 +2310,18 @@
           "account_id": {
             "title": "Account Id",
             "type": "string"
+          },
+          "budget_period": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The month that somebody chose for this income. Omitted before 0.116.0.",
+            "title": "Budget Period"
           },
           "category_id": {
             "anyOf": [
@@ -2950,6 +2987,35 @@
           "expected_version"
         ],
         "title": "BudgetAnalyticsCategoryUpdateRequest",
+        "type": "object"
+      },
+      "BudgetAnalyticsCountsTowards": {
+        "description": "The month (YYYY-MM) whose budget an income is part of.",
+        "properties": {
+          "automatic": {
+            "description": "The month that the date alone gives. period differs if it was changed.",
+            "title": "Automatic",
+            "type": "string"
+          },
+          "choices": {
+            "description": "The months that annotation.budget_period accepts, in order.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "period": {
+            "title": "Period",
+            "type": "string"
+          }
+        },
+        "required": [
+          "period",
+          "automatic",
+          "choices"
+        ],
+        "title": "BudgetAnalyticsCountsTowards",
         "type": "object"
       },
       "BudgetAnalyticsCurrency": {
@@ -4445,6 +4511,62 @@
         "title": "BudgetAnalyticsInboxSpendingLimitRef",
         "type": "object"
       },
+      "BudgetAnalyticsIncomeSuggestion": {
+        "description": "An income that may belong to another month: its payer paid twice for one month and not at all for the other.\n\nTo answer, send the annotation request with this annotation and fingerprint, and with suggested_period or period as\nbudget_period. Either one ends the suggestion.",
+        "properties": {
+          "account_id": {
+            "title": "Account Id",
+            "type": "string"
+          },
+          "amount": {
+            "maxLength": 192,
+            "title": "Amount",
+            "type": "string"
+          },
+          "annotation": {
+            "$ref": "#/components/schemas/BudgetAnalyticsAnnotation"
+          },
+          "category_id": {
+            "title": "Category Id",
+            "type": "string"
+          },
+          "entry_reference": {
+            "title": "Entry Reference",
+            "type": "string"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "period": {
+            "description": "The month (YYYY-MM) that it counts towards now.",
+            "title": "Period",
+            "type": "string"
+          },
+          "posted_on": {
+            "title": "Posted On",
+            "type": "string"
+          },
+          "suggested_period": {
+            "description": "The month without a payment, right before or after period.",
+            "title": "Suggested Period",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_id",
+          "entry_reference",
+          "fingerprint",
+          "annotation",
+          "category_id",
+          "amount",
+          "posted_on",
+          "period",
+          "suggested_period"
+        ],
+        "title": "BudgetAnalyticsIncomeSuggestion",
+        "type": "object"
+      },
       "BudgetAnalyticsLeg": {
         "properties": {
           "account_id": {
@@ -5780,6 +5902,14 @@
               }
             ],
             "description": "The month-end forecast of the current month. Null for a past month, without a configured budget, and until there are 14 days of history. Omitted before 0.111.0."
+          },
+          "income_suggestions": {
+            "description": "Only those that concern the response's month, as period or as suggested_period. Omitted before 0.116.0.",
+            "items": {
+              "$ref": "#/components/schemas/BudgetAnalyticsIncomeSuggestion"
+            },
+            "title": "Income Suggestions",
+            "type": "array"
           },
           "month_result": {
             "anyOf": [
@@ -9020,6 +9150,17 @@
               }
             ],
             "title": "Counterparty Account Key"
+          },
+          "counts_towards": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetAnalyticsCountsTowards"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Null for an entry that isn't income of the monthly budget. Omitted before 0.116.0."
           },
           "credit_debit_indicator": {
             "enum": [
@@ -23810,7 +23951,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.114.0"
+    "version": "0.116.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -26339,7 +26480,7 @@
         "operationId": "annotateBudgetAnalyticsTransaction",
         "parameters": [
           {
-            "description": "Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it.",
+            "description": "Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. budget_period, the month that an income counts towards, requires 0.116.0.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,
@@ -28015,7 +28156,7 @@
     },
     "/api/budget/analytics/monthly-budget": {
       "get": {
-        "description": "Pure read-only single-snapshot monthly budget dashboard evaluated in Europe/Warsaw from one UTC instant. Computes booked configured start budget, adjusted category spending and limits, rent/mortgage pass-through, unresolved transfer and repayment candidate provisional flags, previous-month expected income estimates (including cross-account salary matching), and spending pace. Legacy card_exposure stays unavailable for 0.47.0 compatibility; additive card_debt computes credit card debt as max(0, credit_limit - ITAV) in the budget currency from owner-set limits and fresh ITAV balances. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients. From 0.113.0, X-Hestia-Contract-Version adds month_result, which says how to settle an ended month with savings, and savings_transfers, which says what moved to and from savings. Neither changes summary.remaining.",
+        "description": "Pure read-only single-snapshot monthly budget dashboard evaluated in Europe/Warsaw from one UTC instant. Computes booked configured start budget, adjusted category spending and limits, rent/mortgage pass-through, unresolved transfer and repayment candidate provisional flags, previous-month expected income estimates (including cross-account salary matching), and spending pace. Legacy card_exposure stays unavailable for 0.47.0 compatibility; additive card_debt computes credit card debt as max(0, credit_limit - ITAV) in the budget currency from owner-set limits and fresh ITAV balances. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients. From 0.113.0, X-Hestia-Contract-Version adds month_result, which says how to settle an ended month with savings, and savings_transfers, which says what moved to and from savings. Neither changes summary.remaining. From 0.116.0, X-Hestia-Contract-Version adds income_suggestions: payments that may belong to the month next to the one they count towards. Hestia never moves them by itself.",
         "operationId": "getBudgetAnalyticsMonthlyBudget",
         "parameters": [
           {
@@ -28149,7 +28290,7 @@
     },
     "/api/budget/analytics/monthly-budget/charts": {
       "get": {
-        "description": "Pure read-only single-snapshot monthly budget dashboard and chart series evaluated in Europe/Warsaw from one UTC instant. Returns the MonthlyBudget dashboard alongside cumulative daily spending through cutoff and 6 or 12 historical monthly category/income buckets computed with each month's configured income window. Returns series=null when unconfigured. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients. From 0.113.0, X-Hestia-Contract-Version adds month_result, which says how to settle an ended month with savings, and savings_transfers, which says what moved to and from savings. Neither changes summary.remaining.",
+        "description": "Pure read-only single-snapshot monthly budget dashboard and chart series evaluated in Europe/Warsaw from one UTC instant. Returns the MonthlyBudget dashboard alongside cumulative daily spending through cutoff and 6 or 12 historical monthly category/income buckets computed with each month's configured income window. Returns series=null when unconfigured. Makes no bank requests and no database writes. From 0.111.0, X-Hestia-Contract-Version adds forecast to the current month: what will be left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients. From 0.113.0, X-Hestia-Contract-Version adds month_result, which says how to settle an ended month with savings, and savings_transfers, which says what moved to and from savings. Neither changes summary.remaining. From 0.116.0, X-Hestia-Contract-Version adds income_suggestions: payments that may belong to the month next to the one they count towards. Hestia never moves them by itself.",
         "operationId": "getBudgetAnalyticsMonthlyBudgetCharts",
         "parameters": [
           {
@@ -30299,7 +30440,7 @@
             }
           },
           {
-            "description": "Negotiate linked receipt summaries on transaction rows starting at 0.60.0. Earlier versions or an omitted header omit the receipt key entirely.",
+            "description": "Negotiate linked receipt summaries on transaction rows starting at 0.60.0. Earlier versions or an omitted header omit the receipt key entirely. From 0.116.0, counts_towards says which month's budget an income is part of.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,
@@ -30412,7 +30553,7 @@
         "operationId": "listBudgetAnalyticsTransactionsByKeys",
         "parameters": [
           {
-            "description": "Negotiate linked receipt summaries on transaction rows starting at 0.60.0. Earlier versions or an omitted header omit the receipt key entirely.",
+            "description": "Negotiate linked receipt summaries on transaction rows starting at 0.60.0. Earlier versions or an omitted header omit the receipt key entirely. From 0.116.0, counts_towards says which month's budget an income is part of.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,

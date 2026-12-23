@@ -51,6 +51,7 @@ from .account_holder import load_holders
 from .analytics_store import BudgetAnalyticsStore, _CATEGORY_LIMIT_FIELDS, _dict
 from .bank_metadata import exchange_evidence
 from .client import _reject_constant, _unique_error_fields
+from .config import BudgetConfigError
 from .loan_references import bank_loan_debit_kind, loan_debit_kind, loan_reference_candidates, normalized_loan_label
 from .mortgage_reminders import MAX_PAID_MONTHS, MAX_SCHEDULES, MortgageInputError, MortgageSchedule
 from .receipt_parser import redact_digit_field
@@ -273,12 +274,13 @@ def _category(category_id, categories):
 
 def _annotation(row, financial_fp):
     if row is None:
-        return {"version": 0, "mode": "auto", "category_id": None, "kind": "auto", "stale": False, "label": None}
+        return {"version": 0, "mode": "auto", "category_id": None, "kind": "auto", "stale": False, "label": None,
+                "budget_period": None}
     if row.mode not in ("auto", "manual") or row.kind not in core.KINDS:
         raise AnalyticsError()
     return {"version": row.version, "mode": row.mode, "category_id": row.category_id,
             "kind": row.kind, "stale": row.ledger_fingerprint != financial_fp,
-            "label": core.stored_one_off_label(row.label)}
+            "label": core.stored_one_off_label(row.label), "budget_period": row.budget_period}
 
 
 def _memoized_rule_match(compiled, payload, texts, default_kind, memo):
@@ -1110,8 +1112,30 @@ def _wire_transaction(row):
             "source": row["source"], "observed_at": row["observed_at"], "api_observed_at": row["api_observed_at"],
             "fingerprint": row["financial_fp"], "transfer_fingerprint": row["transfer_fp"],
             "counterparty_account_key": account_key, "counterparty_account": masked,
-            "annotation": row["annotation"], "effective": row["effective"], "transfer": row["transfer"],
+            "annotation": {key: value for key, value in row["annotation"].items() if key != "budget_period"},
+            "effective": row["effective"], "transfer": row["transfer"],
             "metadata": None if metadata is None else {key: metadata.get(key) for key in ("creditor_name", "debtor_name", "mcc")}}
+
+
+def _month_settings_for_list(owner):
+    """The month settings, or ``None``. A broken configuration stops the month budget, but not the list of entries."""
+    try:
+        return month_budget_mod.owner_month_settings(owner)
+    except BudgetConfigError:
+        return None
+
+
+def _counts_towards(row, settings):
+    """The month that a budget income counts towards, and the ones the owner can choose. ``None`` for other entries."""
+    effective = row["effective"]
+    if (settings is None or effective["kind"] != "income"
+            or effective["category_id"] not in settings.income_category_ids):
+        return None
+    posted, start_day = core.effective_date(row["payload"]), settings.income_window_start_day
+    choices = month_budget_mod.income_period_choices(posted, start_day)
+    period = month_budget_mod.income_period(row, posted, start_day)
+    # A choice made before the start day of the window changed stays visible.
+    return {"period": period, "automatic": choices[1], "choices": sorted({*choices, period})}
 
 
 def _currency(value):
@@ -1431,7 +1455,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         return None if query is None else query.casefold().strip()
 
     def _transactions_response(self, owner, period, start, end, cursor, filters, select_rows, *,
-                               include_receipts=False):
+                               include_receipts=False, include_income_months=False):
         category_id, kind, query = filters["category_id"], filters["kind"], filters["query"]
         with _read_lock, self._read(owner) as session:
             snapshot = self._projection(session, owner)
@@ -1443,6 +1467,11 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                       reverse=True)
             page, next_cursor = self._page(rows, cursor, filters, snapshot["digest"])
             wired = deepcopy([_wire_transaction(row) for row in page])
+            if include_income_months:
+                settings = _month_settings_for_list(owner)
+                for item, row in zip(wired, page):
+                    item["annotation"]["budget_period"] = row["annotation"]["budget_period"]
+                    item["counts_towards"] = _counts_towards(row, settings)
             if include_receipts and self._receipt_links(session, owner, self._viewer_device):
                 receipts_by_key = (
                     _linked_receipts_for_transactions(
@@ -1458,7 +1487,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     "next_cursor": next_cursor}
 
     def transactions(self, owner, period, *, currency=None, category_id=None, kind=None, query=None, limit=50,
-                     cursor=None, include_receipts=False):
+                     cursor=None, include_receipts=False, include_income_months=False):
         start, end = core.parse_period(period)
         currency = _currency(currency)
         query = self._validate_transaction_filters(category_id, kind, query)
@@ -1467,7 +1496,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         return self._transactions_response(
             owner, period, start, end, cursor, filters,
             lambda snapshot: _period_rows(snapshot, start, end, currency),
-            include_receipts=include_receipts,
+            include_receipts=include_receipts, include_income_months=include_income_months,
         )
 
     def uncategorised(self, owner, period=None):
@@ -1489,7 +1518,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             )}
 
     def transactions_by_keys(self, owner, *, row_keys, currency=None, category_id=None, kind=None, query=None,
-                             limit=50, cursor=None, include_receipts=False):
+                             limit=50, cursor=None, include_receipts=False, include_income_months=False):
         if row_keys is None:
             raise AnalyticsError()
         parsed_keys = _validate_row_keys(row_keys)
@@ -1504,7 +1533,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             lambda snapshot: [row for row in snapshot["transactions"]
                               if (row["account_id"], row["entry_reference"]) in key_set
                               and (currency is None or row["payload"]["currency"] == currency)],
-            include_receipts=include_receipts,
+            include_receipts=include_receipts, include_income_months=include_income_months,
         )
 
     def transfers(self, owner, period, *, currency=None, status="suggested", limit=50, cursor=None):
@@ -1877,7 +1906,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
 
     def _evaluate_monthly_budget_snapshot(self, owner, *, period, currency, evaluator, include_pass_through_evidence,
                                           include_expected_rent_pass_through=False, include_forecast=False,
-                                          include_month_result=False):
+                                          include_month_result=False, include_income_suggestions=False):
         key_context = self._rule_key_context(required=False) if include_forecast else None
         try:
             with _read_lock, self._read(owner) as session:
@@ -1918,7 +1947,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     mortgage_debit_evidence=evidence,
                     include_expected_rent_pass_through=include_expected_rent_pass_through,
                     closed_accounts=self._closed_accounts(session, owner), forecast=forecast,
-                    month_result=month_result,
+                    month_result=month_result, include_income_suggestions=include_income_suggestions,
                 )
                 if include_forecast:
                     result.get("budget", result).setdefault("forecast", None)
@@ -1935,19 +1964,20 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             raise
 
     def monthly_budget(self, owner, *, period=None, currency=None, include_pass_through_evidence=False,
-                       include_expected_rent_pass_through=False, include_forecast=False, include_month_result=False):
+                       include_expected_rent_pass_through=False, include_forecast=False, include_month_result=False,
+                       include_income_suggestions=False):
         """Evaluate owner-private monthly budget dashboard in one read-only SQLite snapshot."""
         period, currency = _monthly_budget_query(period, currency)
         return self._evaluate_monthly_budget_snapshot(
             owner, period=period, currency=currency, evaluator=month_budget_mod.evaluate_monthly_budget,
             include_pass_through_evidence=include_pass_through_evidence,
             include_expected_rent_pass_through=include_expected_rent_pass_through, include_forecast=include_forecast,
-            include_month_result=include_month_result,
+            include_month_result=include_month_result, include_income_suggestions=include_income_suggestions,
         )
 
     def monthly_budget_charts(self, owner, *, period=None, currency=None, history=None, include_pass_through_evidence=False,
                               include_expected_rent_pass_through=False, include_forecast=False,
-                              include_month_result=False):
+                              include_month_result=False, include_income_suggestions=False):
         """Evaluate owner-private monthly budget dashboard and chart series in one read-only SQLite snapshot."""
         period, currency, history_months = _monthly_budget_charts_query(period, currency, history)
         return self._evaluate_monthly_budget_snapshot(
@@ -1957,7 +1987,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             evaluator=lambda **kwargs: month_budget_mod.evaluate_monthly_budget_charts(**kwargs, history=history_months),
             include_pass_through_evidence=include_pass_through_evidence,
             include_expected_rent_pass_through=include_expected_rent_pass_through, include_forecast=include_forecast,
-            include_month_result=include_month_result,
+            include_month_result=include_month_result, include_income_suggestions=include_income_suggestions,
         )
 
     def settle_month(self, owner, *, period, currency, amount):
