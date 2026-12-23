@@ -8,9 +8,9 @@ import en from "../../i18n/locales/en";
 import pl from "../../i18n/locales/pl";
 import type { BudgetApi, BudgetResult } from "../api";
 import { account } from "../fixtures";
-import { categoryList, forecastItem, forecastOf, monthlyBudgetCategoryLimit, monthlyBudgetCategorySpend,
-  monthlyBudgetChartsOf, monthlyBudgetExpectedIncome, monthlyBudgetPace, monthlyBudgetPassThrough,
-  monthlyBudgetSeriesOf, mortgagesOf, recurringOf } from "./fixtures";
+import { categoryList, monthForecastDays, monthForecastOf, monthForecastPayment, monthlyBudgetCategoryLimit,
+  monthlyBudgetCategorySpend, monthlyBudgetChartsOf, monthlyBudgetExpectedIncome, monthlyBudgetPace,
+  monthlyBudgetPassThrough, monthlyBudgetSeriesOf } from "./fixtures";
 import { ANALYTICS_ERROR, MONTH_BUDGET_CARD_STATUS_KEYS, MONTH_BUDGET_LIMIT_STATUS_KEYS } from "./model";
 import type { AnalyticsCategory, AnalyticsMonthlyBudgetCharts } from "./model";
 import { MonthBudgetView } from "./month_budget";
@@ -42,10 +42,7 @@ function fakeApi() {
       { id: "cat-mortgage", name: "Synthetic Mortgage", archived: false, version: 1, created_at: 1, updated_at: 1, parent_id: null },
       { id: "cat-lookup", name: "Synthetic Lookup", archived: false, version: 1, created_at: 1, updated_at: 1, parent_id: null },
     ] })),
-    forecast: vi.fn<BudgetApi["forecast"]>().mockResolvedValue(ok(forecastOf())),
-    mortgages: vi.fn<BudgetApi["mortgages"]>().mockResolvedValue(ok(mortgagesOf())),
-    recurring: vi.fn<BudgetApi["recurring"]>().mockResolvedValue(ok(recurringOf())),
-  } satisfies Pick<BudgetApi, "monthlyBudgetCharts" | "categories" | "forecast" | "mortgages" | "recurring">;
+  } satisfies Pick<BudgetApi, "monthlyBudgetCharts" | "categories">;
 }
 
 let host: HTMLElement;
@@ -71,7 +68,7 @@ async function settle(): Promise<void> {
 }
 
 async function show(
-  api: Pick<BudgetApi, "monthlyBudgetCharts" | "categories" | "forecast" | "mortgages" | "recurring">,
+  api: Pick<BudgetApi, "monthlyBudgetCharts" | "categories">,
   options: {
     locale?: string;
     revision?: number;
@@ -262,9 +259,30 @@ describe("MonthBudgetView", () => {
     await settle();
     expect(host.querySelector('[role="status"]')).toBeNull();
     expect(host.querySelector(".budget-month-nav h3")?.textContent).toBe("November 2026");
-    expect(api.forecast).toHaveBeenCalledWith(2, "PLN");
-    expect(api.mortgages).toHaveBeenCalledWith();
-    expect(api.recurring).toHaveBeenCalledWith("PLN");
+  });
+
+  it("keeps the accounts between the summary and the details, also while a month loads", async () => {
+    const pending = deferred<AnalyticsMonthlyBudgetCharts>();
+    const api = fakeApi();
+    api.monthlyBudgetCharts.mockReturnValueOnce(pending.promise);
+    await act(async () => {
+      root.render(
+        <MonthBudgetView api={api} accounts={accounts} locale="en-US"
+          revision={0} onAccessLoss={() => false} onOpenMonth={() => undefined}>
+          <p id="where">Synthetic accounts</p>
+        </MonthBudgetView>,
+      );
+      await Promise.resolve();
+    });
+    const where = host.querySelector("#where");
+    expect(where).not.toBeNull();
+    expect(host.querySelector(".budget-summary")).toBeNull();
+
+    await act(async () => { pending.resolve(ok(monthlyBudgetChartsOf())); await Promise.resolve(); });
+    await settle();
+    expect(host.querySelector("#where")).toBe(where);
+    expect(where?.previousElementSibling?.className).toBe("budget-summary");
+    expect(where?.nextElementSibling?.className).toBe("budget-facts");
   });
 
   it("renders unconfigured state without summary, pace, category tables, or charts, and handles missing ledger timestamp", async () => {
@@ -509,10 +527,9 @@ describe("MonthBudgetView", () => {
     expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 
-  it("renders booked vs expected income, provisional warnings, partial income warnings, pace runs_out, and charts", async () => {
+  it("renders booked vs expected income, provisional warnings, partial income warnings, the forecast and charts", async () => {
     const api = fakeApi();
     api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
-      evaluation_date: "2026-11-22",
       available_currencies: ["PLN", "EUR"],
       coverage: {
         ledger_as_of: 1_795_345_200,
@@ -532,13 +549,15 @@ describe("MonthBudgetView", () => {
           { category_id: "cat-unknown-inc", amount: "1000", expected_date: null, source: "previous_month" },
         ],
       }),
-      pace: monthlyBudgetPace({
-        basis: "received_plus_expected",
-        budget: "7500",
+      pace: monthlyBudgetPace({ basis: "received_plus_expected", budget: "7500" }),
+      forecast: monthForecastOf({
         status: "runs_out",
-        daily_rate: { numerator: "3500", denominator: 22 },
-        projected_month_spend: { numerator: "6000", denominator: 1 },
-        exhaustion_day: 27,
+        budget: "7500",
+        expected_income: "2500",
+        spent: "3500",
+        month_end: { spent: "11500", remaining: "-4000" },
+        runs_out_on: "2026-11-26",
+        days: monthForecastDays(3500, 1000),
       }),
     }, {
       daily: Array.from({ length: 22 }, (_, i) => ({
@@ -552,11 +571,11 @@ describe("MonthBudgetView", () => {
     expect(host.textContent).toContain("1 debit used posting date because purchase date was absent.");
     expect(host.textContent).toContain("Provisional totals. 2 entries with uncertain classification are included.");
     expect(host.textContent).toContain("Own-transfer detection reached its scan limit");
-    expect(host.textContent).toContain("Budget received");
-    expect(host.textContent).toContain("5,000.00 PLN");
-    expect(host.textContent).toContain("Spent to date (Provisional totals)");
-    expect(host.textContent).toContain("Remaining at month end (Provisional totals)");
-    expect(host.textContent).toContain("Remaining (Provisional totals)1,500.00 PLNRemaining at month end");
+    const remaining = host.querySelector('[aria-label="Remaining now"]');
+    expect(remaining?.querySelector(".budget-chip")?.textContent).toBe("Provisional totals");
+    expect(remaining?.textContent).toContain("1,500.00 PLN");
+    expect(remaining?.textContent).toContain("Budget received5,000.00 PLN");
+    expect(remaining?.textContent).toContain("Spent to date3,500.00 PLN");
     expect(host.querySelector("progress")?.value).toBe(70);
 
     const expectedCard = host.querySelector('[aria-label="Expected income"]');
@@ -568,23 +587,20 @@ describe("MonthBudgetView", () => {
     expect(expectedCard?.textContent).toContain("Delayed");
     expect(expectedCard?.textContent).toContain("Combined estimate (no expected date)");
 
-    const paceCard = host.querySelector('[aria-label="Spending pace"]');
-    expect(paceCard?.textContent).toContain("Provisional totals");
-    expect(paceCard?.textContent).toContain("Partial income evidence");
-    expect(paceCard?.textContent).toContain("Based on budget received + expected");
-    expect(paceCard?.textContent).toContain("7,500.00 PLN");
-    expect(paceCard?.textContent).toContain("At this pace the budget runs out around day 27.");
-    expect(paceCard?.textContent).toContain("159.09 PLN / day");
-    expect(paceCard?.textContent).toContain("4,772.73 PLN");
+    const forecast = host.querySelector('[aria-label="Forecast for the month end"]');
+    expect(forecast?.querySelector(".budget-chip")?.textContent).toBe("Partial income evidence");
+    expect(forecast?.querySelector(".budget-headline")?.textContent).toBe("⚠ −4,000.00 PLN");
+    expect(forecast?.textContent).toContain("At this pace the budget runs out around day 26.");
 
     // Chart 1 renders booked budget line, expected-inclusive budget line, pace extension, exhaustion marker, and refund dip!
     const dailyChart = host.querySelector('[aria-label="Cumulative spending · PLN"]');
     expect(dailyChart?.querySelector(".budget-chart-booked-line")).not.toBeNull();
     expect(dailyChart?.querySelector(".budget-chart-expected-line")).not.toBeNull();
     expect(dailyChart?.querySelector(".budget-chart-pace-line")).not.toBeNull();
-    expect(dailyChart?.querySelector(".budget-chart-exhaustion")?.textContent).toContain("27");
+    expect(dailyChart?.querySelector(".budget-chart-exhaustion")?.textContent).toContain("26");
     expect(dailyChart?.textContent).toContain("Budget + expected: 7,500.00 PLN");
-    expect(dailyChart?.textContent).toContain("Exhaustion ~day 27");
+    expect(dailyChart?.textContent).toContain("Pace projection: 11,500.00 PLN");
+    expect(dailyChart?.textContent).toContain("Exhaustion ~day 26");
     expect(dailyChart?.textContent).toContain("-50.00 PLN".replace("-", "−"));
     for (const svg of host.querySelectorAll("svg")) assertBoundedSvgCoordinates(svg);
 
@@ -594,440 +610,157 @@ describe("MonthBudgetView", () => {
     expect(incomeChart?.textContent).toContain("Expected income: 2,500.00 PLN");
   });
 
-  it("draws a scheduled mortgage step and uses it for projected spend and headroom", async () => {
+  it("draws the fixed payments of the forecast as steps, an overdue one today", async () => {
     const api = fakeApi();
-    api.forecast.mockResolvedValue(ok(forecastOf({
-      months: [{
-        month: "2026-12",
-        currencies: [],
-        items: [forecastItem({
-          label: "Kredyt hipoteczny – mieszkanie",
-          amount: "6286.90",
-          expected_date: "2026-12-05",
-          past_due: false,
-        })],
-      }],
-    })));
+    const overdue = monthForecastPayment({
+      label: "Overdue Loan", amount: "1200", budget_amount: "1200", expected_date: "2026-11-20", overdue: true,
+    });
     api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
-      period: "2026-12",
-      current_month: "2026-12",
-      start: "2026-12-01",
-      end: "2026-12-31",
-      cutoff: "2026-12-01",
-      evaluation_date: "2026-12-01",
-      summary: { start_budget: "10000", spent: "100", remaining: "9900" },
-      pace: monthlyBudgetPace({ budget: "10000" }),
-    }, {
-      daily: [{ date: "2026-12-01", cumulative_spent: "100" }],
-      months: [],
-      category_labels: [],
-    })));
-    await show(api, { locale: "pl-PL" });
-
-    expect(api.forecast).toHaveBeenCalledWith(2, "PLN");
-    const paceCard = host.querySelector('[aria-label="Tempo wydatków"]');
-    expect(paceCard?.textContent).toMatch(/9[\s\u00a0]386,90 PLN/);
-    const summaryCard = host.querySelector('[aria-label="Podsumowanie miesiąca"]');
-    expect(summaryCard?.textContent).toContain("Pozostało na koniec miesiąca");
-    expect(summaryCard?.textContent).toContain("613,10 PLN");
-    const marker = host.querySelector(".budget-chart-scheduled-step");
-    expect(marker).not.toBeNull();
-    expect(marker?.getAttribute("data-overdue")).toBe("false");
-    expect(marker?.querySelector("title")?.textContent).toMatch(
-      /5 gru · Kredyt hipoteczny – mieszkanie · 6[\s\u00a0]286,90 PLN · nadchodzące/,
-    );
-    const swatch = host.querySelector(".budget-chart-step-swatch");
-    expect(swatch).not.toBeNull();
-    expect(swatch?.getAttribute("data-overdue")).toBe("false");
-    expect(swatch?.textContent).toBe("");
-    expect(host.textContent).not.toContain("zaległe");
-
-    const dailyChart = host.querySelector('[aria-label="Wydatki narastająco · PLN"]');
-    const dailyTable = dailyChart?.querySelector("table");
-    expect(dailyTable?.textContent).toContain("Prognoza tempa");
-    expect(dailyTable?.textContent).toContain("Zaplanowane płatności");
-    expect(dailyTable?.textContent).toMatch(/9[\s\u00a0]386,90 PLN/);
-    expect(dailyTable?.textContent).toMatch(/5 gru · Kredyt hipoteczny – mieszkanie · 6[\s\u00a0]286,90 PLN · nadchodzące/);
-    for (const svg of host.querySelectorAll("svg")) assertBoundedSvgCoordinates(svg);
-  });
-
-  it("includes the Warsaw month from forecast(2) across midnight, formats overdue vs upcoming in EN, and omits zero-length pace lines on the last day", async () => {
-    const api = fakeApi();
-    api.forecast.mockResolvedValue(ok(forecastOf({
-      evaluation_date: "2026-11-30",
-      start_month: "2026-11",
-      end_month: "2026-12",
-      horizon_months: 2,
-      months: [
-        { month: "2026-11", currencies: [], items: [] },
-        {
-          month: "2026-12",
-          currencies: [],
-          items: [
-            forecastItem({
-              source: "mortgage", schedule_id: "mtg-overdue", label: "Overdue Loan",
-              amount: "1200", expected_date: "2026-12-03", past_due: true,
-            }),
-            forecastItem({
-              source: "recurring", schedule_id: null, confidence: "high", label: "Upcoming Fiber",
-              amount: "100", expected_date: "2026-12-20", past_due: false,
-            }),
-          ],
+      forecast: monthForecastOf({
+        fixed: {
+          amount: "1300",
+          budget_amount: "1300",
+          items: [overdue, monthForecastPayment({
+            source: "recurring", schedule_id: null, label: "Upcoming Fiber", amount: "100", budget_amount: "100",
+            expected_date: "2026-11-28",
+          })],
         },
-      ],
+        month_end: { spent: "2420.5", remaining: "2579.5" },
+        days: monthForecastDays(320.5, 100, { "2026-11-22": 1200, "2026-11-28": 100 }),
+      }),
     })));
-    api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
-      period: "2026-12",
-      current_month: "2026-12",
-      start: "2026-12-01",
-      end: "2026-12-31",
-      cutoff: "2026-12-10",
-      evaluation_date: "2026-12-10",
-      summary: { start_budget: "5000", spent: "500", remaining: "4500" },
-      pace: monthlyBudgetPace({ budget: "5000" }),
-    }, {
-      daily: Array.from({ length: 10 }, (_, i) => ({
-        date: `2026-12-${String(i + 1).padStart(2, "0")}`,
-        cumulative_spent: String((i + 1) * 50),
-      })),
-      months: [],
-      category_labels: [],
-    })));
-    await show(api, { locale: "en-US" });
+    await show(api);
 
-    expect(api.forecast).toHaveBeenCalledWith(2, "PLN");
-    const markers = [...host.querySelectorAll(".budget-chart-scheduled-step")];
-    expect(markers).toHaveLength(2);
-    expect(markers[0]?.getAttribute("data-overdue")).toBe("true");
-    expect(markers[0]?.textContent).toContain("!");
-    expect(markers[0]?.querySelector("title")?.textContent).toBe("Dec 3 · Overdue Loan · 1,200.00 PLN · overdue");
-    expect(markers[1]?.getAttribute("data-overdue")).toBe("false");
-    expect(markers[1]?.textContent).not.toContain("!");
-    expect(markers[1]?.querySelector("title")?.textContent).toBe("Dec 20 · Upcoming Fiber · 100.00 PLN · upcoming");
+    const chart = host.querySelector('[aria-label="Cumulative spending · PLN"]');
+    // From the last booked day, then the start and the end of each of the nine days.
+    expect(chart?.querySelector(".budget-chart-pace-line")?.getAttribute("points")?.split(" ")).toHaveLength(19);
+    const markers = [...(chart?.querySelectorAll(".budget-chart-scheduled-step") ?? [])];
+    expect(markers.map((marker) => marker.getAttribute("data-overdue"))).toEqual(["true", "false"]);
+    expect(markers.map((marker) => marker.textContent.includes("!"))).toEqual([true, false]);
+    const labels = ["Nov 20 · Overdue Loan · 1,200.00 PLN · overdue", "Nov 28 · Upcoming Fiber · 100.00 PLN"];
+    expect(markers.map((marker) => marker.querySelector("title")?.textContent)).toEqual(labels);
+    const swatches = [...(chart?.querySelectorAll(".budget-chart-step-swatch") ?? [])];
+    expect(swatches.map((swatch) => [swatch.getAttribute("data-overdue"), swatch.textContent]))
+      .toEqual([["true", "!"], ["false", ""]]);
+    expect(chart?.querySelector(".budget-chart-exhaustion")).toBeNull();
 
-    const swatches = [...host.querySelectorAll(".budget-chart-step-swatch")];
-    expect(swatches).toHaveLength(2);
-    expect(swatches[0]?.getAttribute("data-overdue")).toBe("true");
-    expect(swatches[0]?.textContent).toBe("!");
-    expect(swatches[1]?.getAttribute("data-overdue")).toBe("false");
-    expect(swatches[1]?.textContent).toBe("");
-
-    const dailyTable = host.querySelector('[aria-label="Cumulative spending · PLN"] table');
-    expect(dailyTable?.textContent).toContain("Pace projection");
-    expect(dailyTable?.textContent).toContain("Scheduled payments");
-    expect(dailyTable?.textContent).toContain("Dec 3 · Overdue Loan · 1,200.00 PLN · overdue");
-    expect(dailyTable?.textContent).toContain("Dec 20 · Upcoming Fiber · 100.00 PLN · upcoming");
+    const table = chart?.querySelector("table");
+    expect([...(table?.querySelectorAll("thead th") ?? [])].map((cell) => cell.textContent))
+      .toEqual(["Date", "Cumulative spending", "Pace projection", "Scheduled payments"]);
+    const row = (date: string) => [...(table?.querySelectorAll("tbody tr") ?? [])]
+      .map((item) => [...item.children].map((cell) => cell.textContent)).find(([first]) => first === date);
+    expect(row("2026-11-10")).toEqual(["2026-11-10", "320.50 PLN", "—", "—"]);
+    expect(row("2026-11-22")).toEqual(["2026-11-22", "—", "1,520.50 PLN", labels[0]]);
+    expect(row("2026-11-30")).toEqual(["2026-11-30", "—", "2,420.50 PLN", "—"]);
+    for (const svg of host.querySelectorAll("svg")) assertBoundedSvgCoordinates(svg);
 
     // On the last day of the month with no steps, no zero-length extension line is drawn.
-    api.forecast.mockResolvedValue(ok(forecastOf()));
-    api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
-      period: "2026-11",
-      current_month: "2026-11",
-      start: "2026-11-01",
-      end: "2026-11-30",
+    const lastDay = (after: string, items = [overdue]) => ok(monthlyBudgetChartsOf({
       cutoff: "2026-11-30",
       evaluation_date: "2026-11-30",
       summary: { start_budget: "5000", spent: "1500", remaining: "3500" },
-      pace: monthlyBudgetPace({ budget: "5000" }),
+      forecast: monthForecastOf({
+        fixed: { amount: "0", budget_amount: "0", items },
+        month_end: { spent: after, remaining: "3500" },
+        days: [{ date: "2026-11-30", before: "1500", after }],
+      }),
     }, {
       daily: Array.from({ length: 30 }, (_, i) => ({
         date: `2026-11-${String(i + 1).padStart(2, "0")}`,
         cumulative_spent: String((i + 1) * 50),
       })),
-      months: [],
-      category_labels: [],
-    })));
-    await show(api, { locale: "en-US", revision: 1 });
+    }));
+    api.monthlyBudgetCharts.mockResolvedValue(lastDay("1500", []));
+    await show(api, { revision: 1 });
     expect(host.querySelector(".budget-chart-pace-line")).toBeNull();
 
-    // On the last day with an overdue scheduled step, the vertical step line and marker do render.
-    api.forecast.mockResolvedValue(ok(forecastOf({
-      months: [{
-        month: "2026-11",
-        currencies: [],
-        items: [forecastItem({ label: "Late Loan", amount: "500", expected_date: "2026-11-20", past_due: true })],
-      }],
-    })));
-    await show(api, { locale: "en-US", revision: 2 });
-    const lastDayPaceLine = host.querySelector(".budget-chart-pace-line");
-    expect(lastDayPaceLine).not.toBeNull();
+    // On the last day with an overdue payment, the vertical step line and marker do render.
+    api.monthlyBudgetCharts.mockResolvedValue(lastDay("2700"));
+    await show(api, { revision: 2 });
+    expect(host.querySelector(".budget-chart-pace-line")).not.toBeNull();
     expect(host.querySelector(".budget-chart-scheduled-step")?.getAttribute("data-overdue")).toBe("true");
     for (const svg of host.querySelectorAll("svg")) assertBoundedSvgCoordinates(svg);
   });
 
-  it("rounds high-confidence recurring forecast estimates to grosze in pace chart labels, tooltips, and table while keeping scheduled mortgages exact", async () => {
+  it("rounds recurring estimates to grosze, marks approximate ones and keeps mortgages exact", async () => {
     const api = fakeApi();
-    api.forecast.mockResolvedValue(ok(forecastOf({
-      evaluation_date: "2026-12-01",
-      start_month: "2026-12",
-      end_month: "2027-01",
-      horizon_months: 2,
-      months: [
-        {
-          month: "2026-12",
-          currencies: [],
+    const recurring = { source: "recurring", schedule_id: null } as const;
+    api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
+      forecast: monthForecastOf({
+        fixed: {
+          amount: "1701.406",
+          budget_amount: "1701.406",
           items: [
-            forecastItem({
-              source: "mortgage", schedule_id: "mtg-exact", confidence: "scheduled", label: "Exact Loan",
-              amount: "1234.567", expected_date: "2026-12-10", past_due: false,
+            monthForecastPayment({ label: "Exact Loan", amount: "1234.567", budget_amount: "1234.567" }),
+            monthForecastPayment({
+              ...recurring, label: "Regular Fiber", amount: "54.335", budget_amount: "54.335", expected_date: "2026-11-26",
             }),
-            forecastItem({
-              source: "recurring", schedule_id: null, confidence: "high", label: "Estimated Utility",
-              amount: "54.335", expected_date: "2026-12-20", past_due: false,
+            monthForecastPayment({
+              ...recurring, label: "GridPower Utility", amount: "412.504", budget_amount: "412.504",
+              expected_date: "2026-11-28", approximate: true,
             }),
           ],
         },
-      ],
-    })));
-    api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
-      period: "2026-12",
-      current_month: "2026-12",
-      start: "2026-12-01",
-      end: "2026-12-31",
-      cutoff: "2026-12-05",
-      evaluation_date: "2026-12-05",
-      summary: { start_budget: "10000", spent: "500", remaining: "9500" },
-      pace: monthlyBudgetPace({ budget: "10000" }),
-    }, {
-      daily: Array.from({ length: 5 }, (_, i) => ({
-        date: `2026-12-${String(i + 1).padStart(2, "0")}`,
-        cumulative_spent: String((i + 1) * 100),
-      })),
-      months: [],
-      category_labels: [],
-    })));
-    await show(api, { locale: "pl-PL" });
-
-    const normalize = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, " ");
-    const dailyChart = host.querySelector('[aria-label="Wydatki narastająco · PLN"]');
-    const markers = [...(dailyChart?.querySelectorAll(".budget-chart-scheduled-step") ?? [])];
-    expect(markers).toHaveLength(2);
-    expect(normalize(markers[0]?.querySelector("title")?.textContent)).toBe("10 gru · Exact Loan · 1 234,567 PLN · nadchodzące");
-    expect(normalize(markers[1]?.querySelector("title")?.textContent)).toBe("20 gru · Estimated Utility · 54,34 PLN · nadchodzące");
-
-    const legendText = normalize(dailyChart?.querySelector(".budget-chart-legend")?.textContent);
-    expect(legendText).toContain("10 gru · Exact Loan · 1 234,567 PLN · nadchodzące");
-    expect(legendText).toContain("20 gru · Estimated Utility · 54,34 PLN · nadchodzące");
-
-    const tableText = normalize(dailyChart?.querySelector("table")?.textContent);
-    expect(tableText).toContain("10 gru · Exact Loan · 1 234,567 PLN · nadchodzące");
-    expect(tableText).toContain("20 gru · Estimated Utility · 54,34 PLN · nadchodzące");
-    expect(normalize(dailyChart?.textContent)).not.toContain("54,335");
-    for (const svg of host.querySelectorAll("svg")) assertBoundedSvgCoordinates(svg);
-  });
-
-  it("marks medium-confidence recurring items as approximate in Polish and English while leaving mortgages and high-confidence items unmarked", async () => {
-    const api = fakeApi();
-    api.forecast.mockResolvedValue(ok(forecastOf({
-      evaluation_date: "2026-12-01",
-      start_month: "2026-12",
-      end_month: "2027-01",
-      horizon_months: 2,
-      months: [
-        {
-          month: "2026-12",
-          currencies: [],
-          items: [
-            forecastItem({
-              source: "mortgage", schedule_id: "mtg-exact", confidence: "scheduled", label: "Exact Loan",
-              amount: "1234.567", expected_date: "2026-12-10", past_due: false,
-            }),
-            forecastItem({
-              source: "recurring", schedule_id: null, confidence: "high", label: "Regular Fiber",
-              amount: "54.335", expected_date: "2026-12-15", past_due: false,
-            }),
-            forecastItem({
-              source: "recurring", schedule_id: null, confidence: "medium", label: "GridPower Utility",
-              amount: "412.504", expected_date: "2026-12-20", past_due: false,
-            }),
-          ],
-        },
-      ],
-    })));
-    api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
-      period: "2026-12",
-      current_month: "2026-12",
-      start: "2026-12-01",
-      end: "2026-12-31",
-      cutoff: "2026-12-05",
-      evaluation_date: "2026-12-05",
-      summary: { start_budget: "10000", spent: "500", remaining: "9500" },
-      pace: monthlyBudgetPace({ budget: "10000" }),
-    }, {
-      daily: Array.from({ length: 5 }, (_, i) => ({
-        date: `2026-12-${String(i + 1).padStart(2, "0")}`,
-        cumulative_spent: String((i + 1) * 100),
-      })),
-      months: [],
-      category_labels: [],
+      }),
     })));
     const normalize = (value: string | null | undefined) => (value ?? "").replace(/\s+/g, " ");
 
-    await show(api, { locale: "pl-PL" });
-    const plChart = host.querySelector('[aria-label="Wydatki narastająco · PLN"]');
-    const plMarkers = [...(plChart?.querySelectorAll(".budget-chart-scheduled-step") ?? [])];
-    expect(plMarkers).toHaveLength(3);
-    expect(normalize(plMarkers[0]?.querySelector("title")?.textContent)).toBe("10 gru · Exact Loan · 1 234,567 PLN · nadchodzące");
-    expect(normalize(plMarkers[1]?.querySelector("title")?.textContent)).toBe("15 gru · Regular Fiber · 54,34 PLN · nadchodzące");
-    expect(normalize(plMarkers[2]?.querySelector("title")?.textContent)).toBe("20 gru · GridPower Utility · 412,50 PLN · szacunkowo · nadchodzące");
-    expect(normalize(plChart?.querySelector(".budget-chart-legend")?.textContent)).toContain("20 gru · GridPower Utility · 412,50 PLN · szacunkowo · nadchodzące");
-    expect(normalize(plChart?.querySelector("table")?.textContent)).toContain("20 gru · GridPower Utility · 412,50 PLN · szacunkowo · nadchodzące");
-
-    await show(api, { locale: "en-US", revision: 1 });
-    const enChart = host.querySelector('[aria-label="Cumulative spending · PLN"]');
-    const enMarkers = [...(enChart?.querySelectorAll(".budget-chart-scheduled-step") ?? [])];
-    expect(enMarkers).toHaveLength(3);
-    expect(normalize(enMarkers[2]?.querySelector("title")?.textContent)).toBe("Dec 20 · GridPower Utility · 412.50 PLN · estimated · upcoming");
-    expect(normalize(enChart?.querySelector(".budget-chart-legend")?.textContent)).toContain("Dec 20 · GridPower Utility · 412.50 PLN · estimated · upcoming");
-    expect(normalize(enChart?.querySelector("table")?.textContent)).toContain("Dec 20 · GridPower Utility · 412.50 PLN · estimated · upcoming");
+    for (const [index, { locale, title, labels }] of [
+      {
+        locale: "pl-PL",
+        title: "Wydatki narastająco · PLN",
+        labels: [
+          "25 lis · Exact Loan · 1 234,567 PLN",
+          "26 lis · Regular Fiber · 54,34 PLN",
+          "28 lis · GridPower Utility · 412,50 PLN · szacunkowo",
+        ],
+      },
+      {
+        locale: "en-US",
+        title: "Cumulative spending · PLN",
+        labels: [
+          "Nov 25 · Exact Loan · 1,234.567 PLN",
+          "Nov 26 · Regular Fiber · 54.34 PLN",
+          "Nov 28 · GridPower Utility · 412.50 PLN · estimated",
+        ],
+      },
+    ].entries()) {
+      await show(api, { locale, revision: index });
+      const chart = host.querySelector(`[aria-label="${title}"]`);
+      const markers = [...(chart?.querySelectorAll(".budget-chart-scheduled-step title") ?? [])];
+      expect(markers.map((marker) => normalize(marker.textContent))).toEqual(labels);
+      for (const label of labels) {
+        expect(normalize(chart?.querySelector(".budget-chart-legend")?.textContent)).toContain(label);
+        expect(normalize(chart?.querySelector("table")?.textContent)).toContain(label);
+      }
+    }
   });
 
-  it("shows pending state while schedule data load, error note on failure, and fires onAccessLoss per call", async () => {
+  it("renders all expected income variants", async () => {
     const api = fakeApi();
-    const pendingForecast = deferred<ReturnType<typeof forecastOf>>();
-    const pendingMortgages = deferred<ReturnType<typeof mortgagesOf>>();
-    const pendingRecurring = deferred<ReturnType<typeof recurringOf>>();
-    api.forecast.mockReturnValueOnce(pendingForecast.promise);
-    api.mortgages.mockReturnValueOnce(pendingMortgages.promise);
-    api.recurring.mockReturnValueOnce(pendingRecurring.promise);
-    api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
-      period: "2026-12",
-      current_month: "2026-12",
-      start: "2026-12-01",
-      end: "2026-12-31",
-      cutoff: "2026-12-01",
-      evaluation_date: "2026-12-01",
-      summary: { start_budget: "10000", spent: "100", remaining: "9900" },
-      pace: monthlyBudgetPace({ budget: "10000" }),
-    }, {
-      daily: [{ date: "2026-12-01", cumulative_spent: "100" }],
-      months: [],
-      category_labels: [],
-    })));
-
-    await show(api, { locale: "pl-PL" });
-    const summaryCard = host.querySelector('[aria-label="Podsumowanie miesiąca"]');
-    expect(summaryCard?.textContent).toContain("Pozostało na koniec miesiąca");
-    expect(summaryCard?.textContent).toContain("Wczytywanie zaplanowanych płatności…");
-    expect(summaryCard?.textContent).not.toContain("6 900,00 PLN");
-    expect(host.querySelector('[aria-label="Tempo wydatków"] [role="status"]')?.textContent)
-      .toBe("Wczytywanie zaplanowanych płatności…");
-
-    // Resolving all three schedule calls replaces pending state with the stepped projection.
-    await act(async () => {
-      pendingForecast.resolve(ok(forecastOf({
-        months: [{
-          month: "2026-12",
-          currencies: [],
-          items: [forecastItem({ label: "Mortgage Step", amount: "6286.90", expected_date: "2026-12-05", past_due: false })],
-        }],
+    const showIncome = async (income: Parameters<typeof monthlyBudgetExpectedIncome>[0], revision: number) => {
+      api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
+        summary: { start_budget: "100", spent: "200", remaining: "-100" },
+        expected_income: monthlyBudgetExpectedIncome(income),
       })));
-      pendingMortgages.resolve(ok(mortgagesOf()));
-      pendingRecurring.resolve(ok(recurringOf()));
-      await Promise.resolve();
-    });
-    await settle();
-    expect(host.querySelector('[role="status"]')).toBeNull();
-    expect(summaryCard?.textContent).toContain("613,10 PLN");
+      await show(api, { revision });
+      return host.querySelector('[aria-label="Expected income"]')?.textContent;
+    };
 
-    // Failing one schedule call immediately triggers the error fallback with an explicit note.
-    const errForecast = deferred<ReturnType<typeof forecastOf>>();
-    api.forecast.mockReturnValueOnce(errForecast.promise);
-    api.mortgages.mockResolvedValueOnce(ok(mortgagesOf()));
-    api.recurring.mockResolvedValueOnce(ok(recurringOf()));
-    await show(api, { locale: "pl-PL", revision: 1 });
-    await act(async () => {
-      errForecast.resolve(fail(500, "budget_internal_error"));
-      await Promise.resolve();
-    });
-    await settle();
-    const errorSummaryCard = host.querySelector('[aria-label="Podsumowanie miesiąca"]');
-    expect(errorSummaryCard?.textContent).toContain("Pozostało na koniec miesiąca (bez zaplanowanych płatności)");
-    expect(errorSummaryCard?.textContent).toMatch(/6[\s\u00a0]900,00 PLN/);
-    expect(host.querySelector('[aria-label="Tempo wydatków"] [role="note"]')?.textContent)
-      .toContain("bez zaplanowanych płatności");
-    expect(host.querySelector('[aria-label="Wydatki narastająco · PLN"] .budget-chart-legend')?.textContent)
-      .toContain("bez zaplanowanych płatności");
-
-    // English error state when mortgages fails while others succeed.
-    api.forecast.mockResolvedValueOnce(ok(forecastOf()));
-    api.mortgages.mockResolvedValueOnce(fail(500, "budget_internal_error"));
-    api.recurring.mockResolvedValueOnce(ok(recurringOf()));
-    await show(api, { locale: "en-US", revision: 2 });
-    expect(host.querySelector('[aria-label="Monthly summary"]')?.textContent)
-      .toContain("Remaining at month end (without scheduled payments)");
-    expect(host.querySelector('[aria-label="Spending pace"] [role="note"]')?.textContent)
-      .toContain("without scheduled payments");
-
-    // Access loss from one call triggers onAccessLoss immediately without waiting for slow siblings.
-    const slowMortgages = deferred<ReturnType<typeof mortgagesOf>>();
-    const slowRecurring = deferred<ReturnType<typeof recurringOf>>();
-    const fastDenied = deferred<ReturnType<typeof forecastOf>>();
-    api.forecast.mockReturnValueOnce(fastDenied.promise);
-    api.mortgages.mockReturnValueOnce(slowMortgages.promise);
-    api.recurring.mockReturnValueOnce(slowRecurring.promise);
-    const barrier = vi.fn((result: AccessResult) => !result.ok && result.status === 401);
-    await show(api, { locale: "en-US", revision: 3, onAccessLoss: barrier });
-    expect(barrier).not.toHaveBeenCalledWith(expect.objectContaining({ status: 401 }));
-
-    const denied = { ok: false as const, status: 401, error: "budget_http_401" };
-    await act(async () => { fastDenied.resolve(denied); await Promise.resolve(); });
-    await settle();
-    expect(barrier).toHaveBeenCalledWith(denied);
-  });
-
-  it("renders all expected income variants and all remaining pace variants", async () => {
-    const api = fakeApi();
-    // 1. partial with total=null and items=[], runs_out with exhaustion_day=null
-    api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
-      summary: { start_budget: "100", spent: "200", remaining: "-100" },
-      expected_income: monthlyBudgetExpectedIncome({ status: "partial", total: null, items: [] }),
-      pace: monthlyBudgetPace({ status: "runs_out", exhaustion_day: null, daily_rate: null, projected_month_spend: null }),
-    })));
-    await show(api);
-    expect(host.textContent).toContain("Partial income evidence — remaining expected income could not be estimated reliably.");
-    expect(host.textContent).toContain("At this pace the budget will run out before month end.");
+    expect(await showIncome({ status: "partial", total: null }, 0))
+      .toContain("Partial income evidence — remaining expected income could not be estimated reliably.");
     expect(host.querySelector("progress")?.value).toBe(100);
     expect(host.textContent).toContain("Spent compared to budget received: 200%");
 
-    // 2. estimated + already_reached with day (marks exhaustion on current day)
-    api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
-      expected_income: monthlyBudgetExpectedIncome({
-        status: "estimated", total: "1000",
-        items: [{ category_id: "cat-salary", amount: "1000", expected_date: "2026-11-28", source: "previous_month" }],
-      }),
-      pace: monthlyBudgetPace({ status: "already_reached", exhaustion_day: 22 }),
-    })));
-    await show(api, { revision: 1 });
-    expect(host.textContent).toContain("1,000.00 PLN");
-    expect(host.textContent).not.toContain("Delayed");
-    expect(host.textContent).toContain("Spending has already reached the budget (day 22).");
-    expect(host.querySelector(".budget-chart-exhaustion")?.textContent).toContain("22");
+    const estimated = await showIncome({
+      status: "estimated", total: "1000",
+      items: [{ category_id: "cat-salary", amount: "1000", expected_date: "2026-11-28", source: "previous_month" }],
+    }, 1);
+    expect(estimated).toContain("1,000.00 PLN");
+    expect(estimated).not.toContain("Delayed");
 
-    // 3. unavailable + already_reached with day=null
-    api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
-      expected_income: monthlyBudgetExpectedIncome({ status: "unavailable", total: null, items: [] }),
-      pace: monthlyBudgetPace({ status: "already_reached", exhaustion_day: null }),
-    })));
-    await show(api, { revision: 2 });
-    expect(host.textContent).toContain("Unavailable (no prior-month income data).");
-    expect(host.textContent).toContain("Spending has already reached the budget.");
-
-    // 4. none with total=null + within_budget + no_positive_pace
-    api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
-      expected_income: monthlyBudgetExpectedIncome({ status: "none", total: null, items: [] }),
-      pace: monthlyBudgetPace({ status: "no_positive_pace", daily_rate: null, projected_month_spend: null }),
-    })));
-    await show(api, { revision: 3 });
-    expect(host.textContent).toContain("No additional income expected this month.");
-    expect(host.textContent).toContain("No positive spending pace yet.");
-
-    // 5. within_budget explicitly
-    api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
-      pace: monthlyBudgetPace({ status: "within_budget" }),
-    })));
-    await show(api, { revision: 4 });
-    expect(host.textContent).toContain("At this pace spending stays within the budget.");
+    expect(await showIncome({ status: "unavailable", total: null }, 2)).toContain("Unavailable (no prior-month income data).");
+    expect(await showIncome({ status: "none", total: null }, 3)).toContain("No additional income expected this month.");
   });
 
   it("renders closed / historical months with Wydano / Spent and omits pace extension and exhaustion on Chart 1", async () => {
@@ -1053,6 +786,7 @@ describe("MonthBudgetView", () => {
       current_month: "2026-11",
       expected_income: monthlyBudgetExpectedIncome({ status: "historical", total: null, items: [] }),
       pace: monthlyBudgetPace({ status: "historical", basis: "received", daily_rate: null, projected_month_spend: null }),
+      forecast: null,
     }, closedSeries)));
     await show(api, { locale: "pl-PL" });
 
@@ -1060,10 +794,7 @@ describe("MonthBudgetView", () => {
     expect(host.textContent).toContain("Wydano320,50 PLN");
     expect(host.textContent).not.toContain("Wydano do dziś");
     expect(host.textContent).toContain("Zamknięty miesiąc — tylko zaksięgowane wpływy.");
-    expect(host.textContent).toContain("Zamknięty miesiąc — nie wylicza się prognozy tempa.");
-    expect(api.forecast).not.toHaveBeenCalled();
-    expect(api.mortgages).not.toHaveBeenCalled();
-    expect(api.recurring).not.toHaveBeenCalled();
+    expect(host.textContent).not.toContain("Prognoza na koniec miesiąca");
     expect(host.querySelector(".budget-chart-pace-line")).toBeNull();
     expect(host.querySelector(".budget-chart-exhaustion")).toBeNull();
     expect(host.querySelector(".budget-chart-expected-line")).toBeNull();
@@ -1076,7 +807,7 @@ describe("MonthBudgetView", () => {
     expect(host.textContent).toContain("Spent320.50 PLN");
     expect(host.textContent).not.toContain("Spent to date");
     expect(host.textContent).toContain("Closed month — booked income only.");
-    expect(host.textContent).toContain("Closed month — forward pace is not calculated.");
+    expect(host.textContent).not.toContain("Forecast for the month end");
     expect(host.querySelector(".budget-chart-pace-line")).toBeNull();
     expect(host.querySelector(".budget-chart-exhaustion")).toBeNull();
   });
@@ -1376,6 +1107,17 @@ describe("MonthBudgetView", () => {
     expect(spending?.textContent).not.toContain("0.00 PLN");
     expect(host.querySelector('[aria-label="Charts"]')).toBeNull();
     expect(host.querySelector('[aria-label="Monthly summary"]')).not.toBeNull();
+  });
+
+  it.each<[string, string | undefined, boolean]>([
+    ["is still expected", "2500", true], ["has arrived", undefined, false], ["is unknown", "0", false],
+  ])("explains why the forecast has less income than this card while rent %s", async (_case, rent, explained) => {
+    const api = fakeApi();
+    const passThrough = monthlyBudgetPassThrough(rent === undefined ? {} : { expected_rent: rent });
+    api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({ pass_through: passThrough })));
+    await show(api);
+    const card = host.querySelector('[aria-label="Expected income"]')?.textContent ?? "";
+    expect(card.includes("Includes rent. The forecast leaves it out, because rent covers the mortgage.")).toBe(explained);
   });
 
   it("renders pass-through legs, uncovered mortgage, category limits table, and Unavailable card exposure in Polish and English", async () => {

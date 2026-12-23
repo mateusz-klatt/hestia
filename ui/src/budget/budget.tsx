@@ -952,8 +952,6 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           moreOpen={moreOpen} onOpenChange={setMoreOpen} onSelectView={selectNavView} />
       ) : null}
       {shownView === "monthly_budget" ? (
-        <>
-        <MoneyPanel api={api} locale={locale} revision={revision} onAccessLoss={barrier} />
         <MonthBudgetView key={focusMonth ?? "current"} initialMonth={focusMonth} api={api} accounts={accounts} locale={locale} revision={revision}
           onAccessLoss={barrier} onOpenMonth={(month, serverCurrentMonth, options) => {
             openAuthorizedView("month", () => {
@@ -966,8 +964,9 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
                 truncated: options.provisionalTruncated === true,
               });
             });
-          }} />
-        </>
+          }}>
+          <MoneyPanel api={api} locale={locale} revision={revision} onAccessLoss={barrier} />
+        </MonthBudgetView>
       ) : shownView === "inbox" ? (
         <InboxView api={api} connections={connections} consentEnabled={consentEnabled} locale={locale}
           revision={revision} onAccessLoss={barrier}
