@@ -28,7 +28,7 @@ from .store import NEUTRAL_SHARED
 from .ingress_credential import bound_credential, verify_bound_credential, verify_request_binding
 from .job_store import BudgetJobStore
 from .store import (BudgetControlConflict, BudgetNotFound, BudgetStore, BudgetStoreError, OPERATIONS,
-                    load_account_credit_limit, observed_balance_currencies)
+                    link_check_failing, load_account_credit_limit, observed_balance_currencies)
 
 CURSOR_TTL = 900
 MAX_CURSOR_CHARS = 8192
@@ -188,6 +188,10 @@ class BudgetHTTPStore(BudgetJobStore):
         with self._read(owner) as session:
             return [self._connection_view(session, row) for row in session.scalars(
                 select(Connection).where(Connection.owner == owner).order_by(Connection.id))]
+
+    def receipt_link_check_failing(self, owner):
+        with self._read(owner) as session:
+            return link_check_failing(session, owner)
 
     def accounts(self, owner, connection_id=None):
         with self._read(owner) as session:
