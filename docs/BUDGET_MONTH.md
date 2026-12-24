@@ -202,7 +202,7 @@ The result is `final` once `waiting_for` is empty:
 
 ### Money flow of the accounts
 
-`GET /api/budget/analytics/money-flow?period=YYYY-MM` (contract `0.119.0`, #563) shows for each selected account what came in, what went out and where it went. Without `period` it is the current month, and a month in the future gives `400`. It reads the stored ledger and makes no bank request. The web page "Money flow" under "More" shows the lines of each person's current accounts (`holders`) to the owner of the budget. The accounts with their check, and the changes since the first of the month and of the year, are on no page yet. No app shows any of it. `hestia/budget/money_flow.py`
+`GET /api/budget/analytics/money-flow?period=YYYY-MM` (contract `0.119.0`, #563) shows for each selected account what came in, what went out and where it went. Without `period` it is the current month, and a month in the future gives `400`. It reads the stored ledger and makes no bank request. The web page "Money flow" under "More" shows the owner of the budget the lines of each person's current accounts (`holders`) and every account with its balances and the check. The changes since the first of the month and of the year are on no page yet. No app shows any of it. `hestia/budget/money_flow.py`
 
 **Each payment is listed once, on its own account**
 
@@ -228,7 +228,7 @@ So nothing counts twice: a purchase with a credit card is listed on the card, an
 
 **Each holder.** `holders` takes the current accounts of one holder together. A transfer between two of them isn't listed if both sides are in the month. `month` and `year` say by how much the money on the current, savings and other accounts and the debt on the cards changed, in the month and since 1 January. If `complete` is false, payments since then can be missing. A joint account is its own group and is never split.
 
-**Known limit.** Hestia has kept the balances of each day only since migration `0060` (December 2026), so there is no check for earlier months.
+**Known limit.** Hestia has kept the balances of each day only since migration `0060` (late December 2026), and a check needs one from the days before the month. So January 2027 is usually the first month with a check.
 
 ### Card exposure release gate
 
