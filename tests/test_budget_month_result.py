@@ -331,7 +331,8 @@ class SavingsTransferTests(ResultCase):
 
         for name, rows, moved in (
             ("eight days later", sides("2026-12-10", "2026-12-18"), "700"),
-            ("four weeks later", sides("2026-12-01", "2026-12-29"), "700"),
+            ("two weeks later", sides("2026-12-01", "2026-12-15"), "700"),
+            ("two halves", sides("2026-12-01", "2026-12-16"), "1400"),
             ("it can't arrive long before it left", sides("2026-12-18", "2026-12-10"), "1400"),
             ("two late ones", (*sides("2026-12-01", "2026-12-10"), *sides("2026-12-02", "2026-12-12")), "1400"),
             ("the budget counts it as spending", sides("2026-12-10", "2026-12-18", kind="expense"), "0"),
@@ -345,14 +346,15 @@ class SavingsTransferTests(ResultCase):
         self.assert_moved(self.transfers(*late, today="2027-01-10", period="2027-01"))
 
     def test_payments_that_name_different_accounts_are_two_transfers(self):
-        # The bank gives the number of the deposit in another form, so it can't be compared with that of the savings.
+        # The bank gives some numbers in another form, so they can't be compared with the others.
         def mixed(account):
-            return {"scheme": "BBAN" if account == "deposit" else "IBAN", "identification": f"SYNTHETIC-{account.upper()}"}
+            return {"scheme": "BBAN" if account in ("deposit", "joint") else "IBAN", "identification": f"SYNTHETIC-{account.upper()}"}
 
-        with mock.patch(f"{__name__}.number", side_effect=mixed):
-            found = self.transfers(left("700", "2026-12-10", names="deposit"),
-                                   came("700", "2026-12-18", "savings", names="daily"))
-        self.assert_moved(found, to="1400")
+        for debit, credit in (("deposit", "daily"), ("savings", "joint")):
+            with self.subTest(debit=debit), mock.patch(f"{__name__}.number", side_effect=mixed):
+                found = self.transfers(left("700", "2026-12-10", names=debit),
+                                       came("700", "2026-12-18", "savings", names=credit))
+                self.assert_moved(found, to="1400")
 
     def test_a_rejected_pair_that_names_each_other_counts_once(self):
         for status in ("rejected", "undone"):
