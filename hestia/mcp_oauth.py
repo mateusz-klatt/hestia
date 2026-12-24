@@ -57,6 +57,7 @@ SCOPE_HOME = "hestia.home.read"
 SCOPE_RECEIPTS_READ = "hestia.receipts.read"
 SCOPE_RECEIPTS = "hestia.receipts.write"
 SCOPE_DEVICES_READ = "hestia.devices.read"
+SCOPE_DEVICES_WRITE = "hestia.devices.write"
 SCOPE_AUTOMATIONS_READ = "hestia.automations.read"
 SCOPE_AUTOMATIONS_WRITE = "hestia.automations.write"
 SCOPE_OFFLINE = "offline_access"
@@ -66,6 +67,7 @@ SCOPE_PERMISSIONS = {
     SCOPE_RECEIPTS_READ: frozenset({"budget.receipts.view"}),
     SCOPE_RECEIPTS: frozenset({"budget.receipts.add"}),
     SCOPE_DEVICES_READ: frozenset({"ioc.view"}),
+    SCOPE_DEVICES_WRITE: frozenset({"ioc.control"}),
     SCOPE_AUTOMATIONS_READ: frozenset({"ioc.configure"}),
     SCOPE_AUTOMATIONS_WRITE: frozenset({"ioc.configure"}),
     SCOPE_OFFLINE: frozenset(),
@@ -80,6 +82,8 @@ SCOPE_DESCRIPTIONS = {
                     "card numbers first.",
     SCOPE_DEVICES_READ: "Read the state of your home's devices, such as lights, blinds, doors, heating and plugs, with their "
                         "names and rooms and when each one last reported. This can show whether somebody is at home.",
+    SCOPE_DEVICES_WRITE: "Write to Hestia: control the devices that an administrator has chosen for assistants, such as "
+                         "lights, blinds, heating and plugs. Commands take effect at once.",
     SCOPE_AUTOMATIONS_READ: "Read your home automations: what starts them, their conditions and what they do. "
                             "Includes the names of your devices and rooms.",
     SCOPE_AUTOMATIONS_WRITE: "Write to Hestia: change your home automations, which control blinds, heating, lights and "
@@ -91,6 +95,9 @@ SCOPES_SUPPORTED = tuple(SCOPE_PERMISSIONS)
 # Read scopes that didn't exist when the first clients were registered. Any client may ask for them: the user sees each
 # one on the consent page, and an existing connection keeps the scopes its user approved.
 ADDED_READ_SCOPES = frozenset({SCOPE_RECEIPTS_READ, SCOPE_DEVICES_READ, SCOPE_AUTOMATIONS_READ})
+# What a client that controls devices may never have: these contain texts written by strangers, such as the title of a
+# bank transfer, and an assistant could follow an instruction in one.
+NOT_WITH_DEVICES = frozenset({SCOPE_BUDGET, SCOPE_RECEIPTS_READ, SCOPE_RECEIPTS})
 AUTH_METHODS = ("client_secret_basic", "client_secret_post")
 PRESETS = {
     "claude": ("https://claude.ai/api/mcp/auth_callback",),
@@ -320,6 +327,8 @@ def valid_redirect_uri(uri) -> bool:
 def _client_scopes(client) -> list:
     """What a client may ask for: the scopes it was registered with, and the read scopes added since."""
     own = ADDED_READ_SCOPES.union(_scopes(client.scopes))
+    if SCOPE_DEVICES_WRITE in own:
+        own -= NOT_WITH_DEVICES
     return [scope for scope in SCOPES_SUPPORTED if scope in own]
 
 
@@ -356,11 +365,12 @@ def _check_member_client(session, client, *, preset, redirect_uris, opt_in) -> N
 
 
 def create_client(*, name, preset, redirect_uris, auth_method, actor, allow_receipts=False, allow_automations=False,
-                  browser=None) -> tuple:
+                  allow_devices=False, browser=None) -> tuple:
     """Register a client and return ``(client view, secret)``; the secret is never stored or shown again.
 
     Only a client registered with ``allow_receipts`` may be granted the scope that adds receipts, and only one
-    registered with ``allow_automations`` the scope that changes automations. What a member registers belongs to
+    registered with ``allow_automations`` the scope that changes automations. One registered with
+    ``allow_devices`` may be granted the scope that controls devices, but none in :data:`NOT_WITH_DEVICES`. What a member registers belongs to
     that member; what an administrator registers is for everybody."""
     if _CONTROL.search(name) or not name.strip():
         raise OAuthError("mcp_client_invalid")
@@ -368,7 +378,10 @@ def create_client(*, name, preset, redirect_uris, auth_method, actor, allow_rece
     if not uris or len(uris) > MAX_REDIRECT_URIS or not all(valid_redirect_uri(uri) for uri in uris):
         raise OAuthError("mcp_client_invalid")
     secret = _SECRET_PREFIX + secrets.token_urlsafe(32)
-    opt_in = {SCOPE_RECEIPTS: allow_receipts, SCOPE_AUTOMATIONS_WRITE: allow_automations}
+    if allow_devices and allow_receipts:
+        raise OAuthError("mcp_client_invalid")
+    opt_in = {SCOPE_RECEIPTS: allow_receipts, SCOPE_AUTOMATIONS_WRITE: allow_automations,
+              SCOPE_DEVICES_WRITE: allow_devices}
     row = McpOAuthClient(
         client_id=_CLIENT_PREFIX + secrets.token_urlsafe(16), name=name.strip()[:_MAX_NAME],
         secret_hash=digest(secret), auth_method=auth_method, redirect_uris=json.dumps(uris),

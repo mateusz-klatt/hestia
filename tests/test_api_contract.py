@@ -67,6 +67,13 @@ class OpenApiArtifactTests(unittest.TestCase):
         self.assertEqual(set(added), {"get", "post"})
         for operation in added.values():
             self.assertIn(api_contract.ASSISTANT_DEVICES_VERSION_LABEL, operation["description"])
+        created = schemas["McpClientCreateRequest"]
+        self.assertNotIn("allow_devices", created["required"])
+        added = created["properties"].pop("allow_devices")
+        self.assertNotIn("default", added)
+        self.assertIn(api_contract.ASSISTANT_DEVICES_VERSION_LABEL, added["description"])
+        for parameter in paths["/api/mcp-oauth/clients"]["post"]["parameters"]:
+            parameter["description"] = parameter["description"].replace(api_contract._MCP_DEVICES_NOTE, "")
         del schemas["AssistantDeviceRequest"], schemas["AssistantDevices"], schemas["AssistantTarget"]
         # 0.123.0 (#637): the version of an automation.
         label = api_contract.AUTOMATION_VERSION_VERSION_LABEL

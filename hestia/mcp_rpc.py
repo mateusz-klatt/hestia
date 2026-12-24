@@ -33,7 +33,7 @@ import time
 
 from aiohttp import web
 
-from . import api_contract, mcp_automations, mcp_oauth, mcp_tools, store_sql
+from . import api_contract, mcp_automations, mcp_control, mcp_oauth, mcp_tools, store_sql
 from .alarm import QuotaTable
 from .budget import consent_context
 from .budget.config import BudgetConfigError
@@ -56,6 +56,7 @@ def reset_limits() -> None:
     SOURCE_LIMITS.reset()
     GRANT_LIMITS.reset()
     mcp_automations.CHANGES.reset()
+    mcp_control.COMMANDS.reset()
 
 
 def encoded_body(request) -> "web.Response | None":
@@ -68,10 +69,10 @@ def encoded_body(request) -> "web.Response | None":
     return None
 RATE_WINDOW = 60.0
 _INSTRUCTIONS = ("Hestia is a private household server. Its tools read budget reports and receipts of the signed-in "
-                 "user's ledger, the away-alarm status, the state of devices and the home automations. Two "
+                 "user's ledger, the away-alarm status, the state of devices and the home automations. These "
                  "tools write: receipt_add saves a receipt as a draft that the user confirms in Hestia, and "
-                 "automation_update changes a home automation at once, so use it only for a change the user asked "
-                 "for. Amounts are decimal strings.")
+                 "automation_update changes a home automation at once, and device_set and air_conditioning_set "
+                 "control real devices, so use these only for what the user asked for. Amounts are decimal strings.")
 _INVALID_REQUEST, _METHOD_NOT_FOUND, _INVALID_PARAMS, _INTERNAL_ERROR = -32600, -32601, -32602, -32603
 AUDIT_DRAIN = 5.0  # seconds shutdown waits for tool calls that still owe their audit row
 _log = logging.getLogger(__name__)

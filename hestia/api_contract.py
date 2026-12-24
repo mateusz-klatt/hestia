@@ -344,8 +344,10 @@ RECEIPT_LINK_CHECK_VERSION = tuple(int(part) for part in RECEIPT_LINK_CHECK_VERS
 AUTOMATION_VERSION_VERSION_LABEL = "0.123.0"
 AUTOMATION_VERSION_VERSION = tuple(int(part) for part in AUTOMATION_VERSION_VERSION_LABEL.split("."))
 # 0.125.0: GET/POST /api/assistant-devices (#597): the devices that an administrator allows assistants to control.
-#          No migration.
+#          Optional allow_devices when registering an MCP connector client: only such a client may be granted
+#          hestia.devices.write. No migration.
 ASSISTANT_DEVICES_VERSION_LABEL = "0.125.0"
+ASSISTANT_DEVICES_VERSION = tuple(int(part) for part in ASSISTANT_DEVICES_VERSION_LABEL.split("."))
 CONTRACT_VERSION = ASSISTANT_DEVICES_VERSION_LABEL
 _AUTOMATION_VERSION_DESC = (
     "An opaque digest of the rule, for expected_version. Omitted before "
@@ -363,12 +365,13 @@ _MONTH_RESULT_NOTE = (
     "month with savings, and savings_transfers, which says what moved to and from savings. Neither changes "
     "summary.remaining.")
 _MCP_AUTOMATIONS_NOTE = f" Likewise for allow_automations: {MCP_AUTOMATIONS_VERSION_LABEL} or later."
+_MCP_DEVICES_NOTE = f" Likewise for allow_devices: {ASSISTANT_DEVICES_VERSION_LABEL} or later."
 _INCOME_MONTH_NOTE = (
     f" From {INCOME_MONTH_VERSION_LABEL}, X-Hestia-Contract-Version adds income_suggestions: payments that may belong "
     "to the month next to the one they count towards. Hestia never moves them by itself.")
 _MCP_MEMBERS_NOTE = f" From {MCP_MEMBERS_VERSION_LABEL} also with mcp.connect, then only for the caller's own clients."
 _MCP_MEMBER_CHOICE_NOTE = (
-    " Such a client has the preset claude or chatgpt, no redirect_uris and no allow_automations, and allow_receipts "
+    " Such a client has the preset claude or chatgpt, no redirect_uris, no allow_automations and no allow_devices, and allow_receipts "
     "needs budget.receipts.add.")
 _MCP_OWNER_NOTE = f" {MCP_MEMBERS_VERSION_LABEL} or later adds owner to a client."
 _MCP_OWNER_ONLY_NOTE = (
@@ -1514,6 +1517,11 @@ class McpClientCreateRequest(BaseModel):
         default=None, json_schema_extra=_OMIT,
         description=f"From {MCP_AUTOMATIONS_VERSION_LABEL}: whether the client may be granted "
                     "hestia.automations.write. Needs X-Hestia-Contract-Version. Omitted means no.")] = None
+    allow_devices: Annotated[bool, Field(
+        default=None, json_schema_extra=_OMIT,
+        description=f"From {ASSISTANT_DEVICES_VERSION_LABEL}: whether the client may be granted hestia.devices.write. "
+                    "Such a client gets no scope for the budget or receipts, so allow_receipts with it is refused. "
+                    "Needs X-Hestia-Contract-Version. Omitted means no.")] = None
 
 
 class McpClient(BaseModel):
@@ -7417,7 +7425,7 @@ def _mcp_paths(err):
                 clients + _MCP_MEMBER_CHOICE_NOTE + " The secret is returned once.",
                 "McpClientCreated", err, request="McpClientCreateRequest", parameters=_mcp_version_header(
                     f"Required for allow_receipts: {MCP_RECEIPTS_VERSION_LABEL} or later. Otherwise that field is "
-                    "refused with 400." + _MCP_AUTOMATIONS_NOTE + _MCP_OWNER_NOTE),
+                    "refused with 400." + _MCP_AUTOMATIONS_NOTE + _MCP_DEVICES_NOTE + _MCP_OWNER_NOTE),
                 extra={"409": {"description": "mcp_client_limit: the member has too many active clients", **err},
                        "429": {"description": "mcp_client_rate: the member registered too many clients in 24 hours",
                                **err}}),

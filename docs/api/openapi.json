@@ -22658,6 +22658,11 @@
             "title": "Allow Automations",
             "type": "boolean"
           },
+          "allow_devices": {
+            "description": "From 0.125.0: whether the client may be granted hestia.devices.write. Such a client gets no scope for the budget or receipts, so allow_receipts with it is refused. Needs X-Hestia-Contract-Version. Omitted means no.",
+            "title": "Allow Devices",
+            "type": "boolean"
+          },
           "allow_receipts": {
             "description": "From 0.97.0: whether the client may be granted hestia.receipts.write. Needs X-Hestia-Contract-Version. Omitted means no.",
             "title": "Allow Receipts",
@@ -41149,11 +41154,11 @@
         "x-required-role": "admin"
       },
       "post": {
-        "description": "Requires system.manage_users. From 0.117.0 also with mcp.connect, then only for the caller's own clients. Such a client has the preset claude or chatgpt, no redirect_uris and no allow_automations, and allow_receipts needs budget.receipts.add. The secret is returned once. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.",
+        "description": "Requires system.manage_users. From 0.117.0 also with mcp.connect, then only for the caller's own clients. Such a client has the preset claude or chatgpt, no redirect_uris, no allow_automations and no allow_devices, and allow_receipts needs budget.receipts.add. The secret is returned once. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.",
         "operationId": "mcpClientCreate",
         "parameters": [
           {
-            "description": "Required for allow_receipts: 0.97.0 or later. Otherwise that field is refused with 400. Likewise for allow_automations: 0.112.0 or later. 0.117.0 or later adds owner to a client.",
+            "description": "Required for allow_receipts: 0.97.0 or later. Otherwise that field is refused with 400. Likewise for allow_automations: 0.112.0 or later. Likewise for allow_devices: 0.125.0 or later. 0.117.0 or later adds owner to a client.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,

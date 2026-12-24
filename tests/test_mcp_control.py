@@ -1,0 +1,255 @@
+"""The MCP tools that control devices, with made-up devices: nothing here reaches a real home."""
+import copy
+import itertools
+import json
+import os
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+from hestia import alarm, mcp_control, mcp_oauth, mcp_rpc, mcp_tools, proxy, store_sql
+from hestia.registry import KLIMA_KEY, Registry
+from tests.mcp_fixture import ALL_SCOPES, McpHttpBase, McpServiceBase
+from tests.test_mcp_rpc import _Rpc
+
+READ, WRITE = "hestia.devices.read", "hestia.devices.write"
+DEVICE, KLIMA_TOOL = "device_set", "air_conditioning_set"
+KLIMA = {"file": "/ext/infrared/synthetic.ir", "modes": {}, "power_on": {"cool": [20, 22]}, "presets": ["off"]}
+LAMP, PLUG, DIMMER, DOUBLE, BLIND, THERMOSTAT, DOOR = 5, 6, 7, 8, 9, 10, 11
+NODES = {"5": {"type": "light"}, "6": {"type": "plug"}, "7": {"type": "light"}, "8": {"type": "light"},
+         "9": {"type": "blind"}, "10": {"type": "thermostat"}, "11": {"type": "door"}}
+
+
+class ScopeTests(McpServiceBase):
+    def test_the_scope_means_controlling_the_home_and_no_other_scope_does(self):
+        self.assertEqual(mcp_oauth.scope_ceiling([WRITE]), {"ioc.control"})
+        self.assertNotIn("ioc.control", mcp_oauth.scope_ceiling(set(mcp_oauth.SCOPES_SUPPORTED) - {WRITE}))
+        self.assertNotIn(WRITE, mcp_oauth.ADDED_READ_SCOPES)
+
+    def test_a_client_without_the_choice_cannot_be_granted_control(self):
+        client_id, secret = self.new_client(allow_automations=True)
+        wide = f"{ALL_SCOPES} {WRITE}"
+        self.assertEqual(self.tokens(client_id, secret, scope=wide)[0]["scope"], ALL_SCOPES)
+
+    def test_a_client_that_controls_devices_never_reads_what_strangers_wrote(self):
+        client_id, secret = self.new_client(allow_devices=True)
+        wide = " ".join(mcp_oauth.SCOPES_SUPPORTED)
+        granted = set(self.tokens(client_id, secret, scope=wide)[0]["scope"].split())
+        self.assertEqual(granted, {mcp_oauth.SCOPE_HOME, READ, WRITE, mcp_oauth.SCOPE_AUTOMATIONS_READ,
+                                   mcp_oauth.SCOPE_OFFLINE})
+        self.assertFalse(granted & mcp_oauth.NOT_WITH_DEVICES)
+        with self.assertRaises(mcp_oauth.OAuthError) as refused:
+            self.new_client(allow_devices=True, allow_receipts=True)
+        self.assertEqual(refused.exception.code, "mcp_client_invalid")
+
+
+class OperationTests(unittest.TestCase):
+    """Every state for every kind of device: the ops, or the refusal."""
+
+    def ops(self, kind, *, level=None, endpoints=None, **args):
+        try:
+            return mcp_control._device_ops(1, {"type": kind, "level": level, "endpoints": endpoints}, args)
+        except mcp_control._Refused as refused:
+            return refused.code, refused.field
+
+    def test_lights_and_plugs(self):
+        for kind, on in itertools.product(("light", "plug"), (True, False)):
+            self.assertEqual(self.ops(kind, switch=on), [{"op": "switch", "node": 1, "on": on}])
+            self.assertEqual(self.ops(kind, endpoints={1: True, 2: None}, switch=on, channel=2),
+                             [{"op": "switch", "node": 1, "endpoint": 2, "on": on}])
+            self.assertEqual(self.ops(kind, endpoints={1: True}, switch=on), ("invalid_arguments", "channel"))
+            self.assertEqual(self.ops(kind, endpoints={1: True}, switch=on, channel=2), ("invalid_arguments", "channel"))
+            self.assertEqual(self.ops(kind, switch=on, channel=1), ("invalid_arguments", "channel"))
+        self.assertEqual([self.ops("light", level=0, switch=on)[0]["value"] for on in (True, False)], [99, 0])
+
+    def test_levels(self):
+        def op(kind, reported):
+            try:
+                return mcp_control._device_ops(1, {"type": kind, "level": reported, "endpoints": None}, {"level": 40})
+            except mcp_control._Refused as refused:
+                return refused.code
+
+        self.assertEqual(op("blind", None), [{"op": "cover", "node": 1, "value": 40}])
+        self.assertEqual(op("light", 3), [{"op": "level", "node": 1, "value": 40}])
+        self.assertEqual([op(kind, None) for kind in ("light", "plug", "thermostat")], ["not_supported"] * 3)
+
+    def test_thermostats(self):
+        on = {"op": "thermostat_power", "node": 1, "on": True}
+        self.assertEqual(self.ops("thermostat", setpoint=21), [on, {"op": "thermostat", "node": 1, "celsius": 21}])
+        self.assertEqual(self.ops("thermostat", thermostat_on=True), [on])
+        self.assertEqual(self.ops("thermostat", thermostat_on=False),
+                         [{"op": "thermostat", "node": 1, "celsius": 4}, {**on, "on": False}])
+        self.assertEqual(self.ops("thermostat", setpoint=21, channel=1), ("invalid_arguments", "channel"))
+        for state in ({"setpoint": 21}, {"thermostat_on": True}):
+            self.assertEqual(self.ops("blind", **state), ("not_supported", *state))
+        self.assertEqual(self.ops("blind", switch=True), ("not_supported", "switch"))
+
+    def test_the_air_conditioning(self):
+        def button(klima=KLIMA, **args):
+            try:
+                op, = mcp_control._klima_ops(klima, args)
+                self.assertEqual((op["op"], op["file"]), ("ir", KLIMA["file"]))
+                return op["button"]
+            except mcp_control._Refused as refused:
+                return refused.code, refused.field
+
+        self.assertEqual(button(on=True, mode="cool", temperature=22), "on_cool_22")
+        self.assertEqual(button(on=False), "off")
+        self.assertEqual(button(on=True, mode="cool", temperature=21), ("invalid_arguments", "temperature"))
+        self.assertEqual(button(on=True, mode="cool"), ("invalid_arguments", "temperature"))
+        self.assertEqual(button(on=True, mode="heat", temperature=22), ("invalid_arguments", "mode"))
+        self.assertEqual(button(on=True), ("invalid_arguments", "mode"))
+        self.assertEqual(button(on=False, mode="cool"), ("invalid_arguments", "on"))
+        self.assertEqual(button({**KLIMA, "presets": []}, on=False), ("not_supported", "on"))
+
+
+class ControlTests(_Rpc, McpHttpBase):
+    def runtime(self):
+        return proxy.ProxyRuntime(registry=Registry(self.path.with_name("registry.json"), copy.deepcopy(NODES)))
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.addCleanup(alarm.reset_limits)
+        self.addCleanup(mcp_rpc.reset_limits)
+        self.client_id, self.secret = self.new_client(allow_devices=True)
+        self.access_token = self.sign_in()
+        self.wire_audit()
+        self.rt.alarm_engine = None
+        self.sent, self.answer = [], {"ok": True}
+        real = proxy.process_control_op
+
+        async def record(rt, op):
+            if op["op"] == "assistant_set":
+                return await real(rt, op)
+            self.sent.append(op)
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            return self.answer
+
+        for patch in (mock.patch.object(proxy, "KLIMA", KLIMA), mock.patch.object(proxy, "process_control_op", record)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def sign_in(self, user="admin", scope=f"{READ} {WRITE}"):
+        return self.tokens(self.client_id, self.secret, user=user, scope=scope)[0]["access_token"]
+
+    async def allow(self, target, allowed=True):
+        await proxy.process_control_op(self.rt, {"op": "assistant_set", "target": target, "allowed": allowed})
+
+    async def refused(self, code, name=DEVICE, arguments=None, token=None):
+        before = len(self.sent)
+        result = await self.call(name, {"node": LAMP, "switch": True} if arguments is None else arguments, token=token)
+        self.assertTrue(result["isError"], result)
+        self.assertEqual(result["structuredContent"]["error"]["code"], code)
+        self.assertEqual(len(self.sent), before)
+
+    def history(self):
+        return [row for row in store_sql.recent_audit(self.engine) if row["action"] in ("switch", "cover", "ir", "thermostat", "thermostat_power")]
+
+    async def test_nothing_can_be_controlled_until_an_administrator_allows_it(self):
+        for node in (LAMP, PLUG, DOOR, 99):
+            await self.refused("device_not_allowed", arguments={"node": node, "switch": True})
+        await self.refused("device_not_allowed", KLIMA_TOOL, {"on": False})
+        await self.allow(LAMP)
+        result = await self.call(DEVICE, {"node": LAMP, "switch": True})
+        self.assertEqual(result["structuredContent"], {"sent": {"node": LAMP, "switch": True}, "confirmed": False})
+        self.assertEqual(self.sent, [{"op": "switch", "node": LAMP, "on": True}])
+        await self.refused("device_not_allowed", arguments={"node": PLUG, "switch": True})
+        await self.allow(LAMP, False)
+        await self.refused("device_not_allowed")
+
+    async def test_the_air_conditioning_and_what_can_be_controlled(self):
+        await self.allow(KLIMA_KEY)
+        await self.allow(BLIND)
+        self.assertFalse((await self.call(KLIMA_TOOL, {"on": True, "mode": "cool", "temperature": 22.0}))["isError"])
+        self.assertEqual(self.sent, [{"op": "ir", "file": KLIMA["file"], "button": "on_cool_22"}])
+        status = (await self.call("device_status"))["structuredContent"]
+        self.assertEqual([device["node"] for device in status["devices"] if "can_control" in device], [BLIND])
+        self.assertEqual(status["air_conditioning"], {"confirmed": False, "last_command": None, "can_control": True,
+                                                      "options": {"cool": [20, 22]}})
+
+    async def test_a_mark_does_not_count_for_an_inactive_or_retyped_device_or_one_of_the_alarm(self):
+        await self.allow(LAMP)
+        self.rt.registry.set_inactive(LAMP, True)
+        await self.refused("device_not_allowed")
+        self.rt.registry.set_inactive(LAMP, False)
+        self.rt.registry.set_user(LAMP, dtype="door")
+        await self.refused("device_not_allowed")
+        self.rt.registry.set_user(LAMP, dtype="light")
+        self.rt.alarm_engine = SimpleNamespace(uses_sensor=lambda node: node == LAMP)
+        await self.refused("device_not_allowed")
+        self.rt.alarm_engine = SimpleNamespace(uses_sensor=mock.Mock(side_effect=RuntimeError("synthetic")))
+        with self.assertLogs("hestia.proxy", "ERROR"):
+            await self.refused("unavailable")
+
+    async def test_a_mark_taken_away_while_the_alarm_is_asked_counts(self):
+        await self.allow(LAMP)
+
+        async def objection(rt, target):
+            rt.registry.set_assistant(target, False)
+
+        with mock.patch.object(proxy, "_alarm_objection", objection):
+            await self.refused("device_not_allowed")
+
+    async def test_bad_arguments(self):
+        await self.allow(LAMP)
+        for arguments in ({}, {"node": LAMP}, {"switch": True}, {"node": LAMP, "switch": 1}, {"node": 256, "switch": True},
+                          {"node": LAMP, "switch": True, "level": 5}, {"node": LAMP, "level": 100}, {"node": True, "switch": True},
+                          {"node": LAMP, "switch": True, "op": "raw"}, {"node": LAMP, "switch": True, "channel": 3}):
+            with self.subTest(arguments=arguments):
+                await self.refused("invalid_arguments", arguments=arguments)
+        await self.refused("invalid_arguments", KLIMA_TOOL, {})
+        for args in (None, [], "x"):
+            with self.assertRaises(mcp_control._Refused):
+                mcp_control._parsed(mcp_tools.TOOLS[DEVICE], args)
+
+    async def test_scope_permission_and_liveness(self):
+        await self.allow(LAMP)
+        reader = self.sign_in(scope=READ)
+        await self.refused("insufficient_scope", token=reader)
+        await self.refused("insufficient_scope", arguments={}, token=reader)
+        store_sql.activate_catalog_compat(path=self.path)
+        viewer = self.sign_in("viewer")
+        for permissions in ((), ("ioc.view",)):
+            self.grant(*permissions)
+            await self.refused("forbidden", token=viewer)
+        self.grant("ioc.view", "ioc.control")
+        self.assertFalse((await self.call(DEVICE, {"node": LAMP, "switch": True}, token=viewer))["isError"])
+        with mock.patch.object(mcp_oauth, "is_live", return_value=False):
+            await self.refused("unauthorized")
+        with mock.patch.dict(os.environ, {"HESTIA_PERSIST": "json"}):
+            await self.refused("unavailable")
+        with mock.patch.object(self.rt, "audit_engine", None):
+            await self.refused("unavailable")
+
+    def grant(self, *permissions):
+        grants = [{"permission_id": permission, "target_owner": None} for permission in permissions]
+        store_sql.replace_user_grants("viewer", grants, actor="admin", path=self.path)
+
+    async def test_every_command_is_in_the_history(self):
+        await self.allow(THERMOSTAT)
+        await self.call(DEVICE, {"node": THERMOSTAT, "setpoint": 21})
+        rows = self.history()
+        self.assertEqual([(row["action"], row["target"], json.loads(row["detail"]), row["result"]) for row in rows], [
+            ("thermostat", "10", {"celsius": 21, "node": 10}, "ok"),
+            ("thermostat_power", "10", {"node": 10, "on": True}, "ok")])
+        self.assertEqual({row["actor"] for row in rows}, {"mcp-client:" + self.client_id})
+
+    async def test_a_command_that_fails_stops_the_rest(self):
+        await self.allow(THERMOSTAT)
+        for answer in ({"ok": False, "error": "no device connected"}, ValueError("synthetic")):
+            self.answer = answer
+            self.sent.clear()
+            result = await self.call(DEVICE, {"node": THERMOSTAT, "setpoint": 21})
+            self.assertEqual(result["structuredContent"]["error"]["code"], "command_failed")
+            self.assertEqual(len(self.sent), 1)
+        self.assertEqual({row["result"] for row in self.history()}, {"error: not sent"})
+
+    async def test_the_limit_per_hour(self):
+        await self.allow(LAMP)
+        with mock.patch.object(mcp_control, "COMMAND_LIMIT", 2):
+            for _ in range(2):
+                self.assertFalse((await self.call(DEVICE, {"node": LAMP, "switch": True}))["isError"])
+            await self.refused("too_many_commands")
+            other = self.sign_in()
+            self.assertFalse((await self.call(DEVICE, {"node": LAMP, "switch": True}, token=other))["isError"])
