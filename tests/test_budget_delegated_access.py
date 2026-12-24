@@ -562,6 +562,55 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads(browser_create.after_json)["actor"], "member")
             self.assertNotIn("token_id", json.loads(browser_create.after_json))
 
+    async def test_reading_the_banks_texts_of_a_suggestion_is_audited(self):
+        self.grant(*FULL)
+        BudgetStore(self.sessions).commit_snapshot("bank", snapshot(
+            transaction("owner-shop", amount="100", booking_date="2026-11-30",
+                        remittance_information=[receipt_tests.PRIVATE_SHOP]),
+            account_hash=OWNER_HASH, valid_until=web._now() + 31536000))
+        current = api_contract.CONTRACT_VERSION
+
+        def browser(user, version=current):
+            return self.cookie(user, version=version, origin=True)
+
+        async def draft(total):
+            return (await (await self.post(device_token.PARSE_PATH, {"text": receipt_text(total=total)},
+                                           browser("member"))).json())["receipt_id"]
+
+        async def detail(receipt_id, headers):
+            response = await self.get(receipt_api.PREFIX + "/detail", headers, {"receipt_id": receipt_id})
+            self.assertEqual(response.status, 200, await response.text())
+            return (await response.json())["candidates"]
+
+        async def preview(headers):
+            response = await self.post(receipt_api.PREFIX + "/bulk-preview", {}, headers)
+            self.assertEqual(response.status, 200, await response.text())
+            return (await response.json())["rows"]
+
+        # Nothing of the bank is shown, or the owner reads it in their own browser.
+        self.assertEqual(await preview(browser("member")), [])
+        unmatched, matched = await draft("77"), await draft("100")
+        self.assertEqual(await detail(unmatched, browser("member")), [])
+        self.assertTrue(await detail(matched, browser("member", "0.113.0")))
+        self.assertTrue(await detail(matched, browser("owner")))
+        self.assertTrue(await preview(browser("owner")))
+        self.assertEqual(self.audit_rows(delegated_audit.MATCH_READ), [])
+
+        issued, own = await self.exchange(), await self.exchange("owner")
+        expected = []
+        for read, actor, operation, details in (
+            (lambda: detail(matched, browser("member")), "member", "detail", {"via": "browser"}),
+            (lambda: preview(browser("member")), "member", "bulk_preview", {"via": "browser"}),
+            (lambda: detail(matched, self.bearer(issued, current)), "member", "detail",
+             {"via": "device", "token_id": issued["token_id"]}),
+            (lambda: detail(matched, self.bearer(own, current)), "owner", "detail",
+             {"via": "device", "token_id": own["token_id"]}),
+        ):
+            expected.append(("owner", actor, operation, {"actor": actor, **details}))
+            for _ in range(2):  # the second read within a minute adds nothing
+                self.assertTrue(await read())
+                self.assertEqual(self.audit_rows(delegated_audit.MATCH_READ), expected)
+
     async def test_bulk_preview_counts_only_the_delegate_drafts_as_its_own(self):
         self.grant(*FULL)
         store = receipt_bulk.ReceiptBulkPreview(self.sessions, clock=web._now, cursor_secret=SECRET, actor="member")
