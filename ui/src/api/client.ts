@@ -18,6 +18,7 @@ import type {
   ControlResult,
   DbStats,
   Discovery,
+  AssistantDevices,
   InactiveDevices,
   NamePayload,
   NameResult,
@@ -327,6 +328,32 @@ export async function setInactive(target: InactiveTarget, inactive: boolean): Pr
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ target, inactive }),
+    });
+    if (response.ok) return "ok";
+    const body = (await response.json()) as { error?: string };
+    return body.error === "alarm_sensor_in_use" ? "alarm" : "failed";
+  } catch {
+    return "failed";
+  }
+}
+
+/** GET `/api/assistant-devices`; what an admin may allow assistants to control, or `null` on failure. */
+export async function fetchAssistantDevices(): Promise<AssistantDevices | null> {
+  try {
+    const response = await fetch(apiUrl("assistant-devices"));
+    return response.ok ? ((await response.json()) as AssistantDevices) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** POST `/api/assistant-devices`. `alarm` = refused, because the alarm uses this device. */
+export async function setAssistantDevice(target: InactiveTarget, allowed: boolean): Promise<InactiveOutcome> {
+  try {
+    const response = await fetch(apiUrl("assistant-devices"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target, allowed }),
     });
     if (response.ok) return "ok";
     const body = (await response.json()) as { error?: string };

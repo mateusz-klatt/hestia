@@ -24,6 +24,7 @@ export type IrButton = Schemas["IrButton"];
 export type Klima = Schemas["Klima"];
 export type KlimaState = Schemas["KlimaState"];
 export type InactiveDevices = Schemas["InactiveDevices"];
+export type AssistantDevices = Schemas["AssistantDevices"];
 
 /** A rule trigger — the discriminated union the backend inlines into a rule's `trigger` field. */
 export type Trigger =
