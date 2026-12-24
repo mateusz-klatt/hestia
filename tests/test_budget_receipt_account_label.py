@@ -78,6 +78,9 @@ class _FakeStore:
         self.sessions, self._result = sessions, result
         self.bound_owner = "alice"
 
+    def note_bank_text_read(self, operation):
+        """The fake has no owner to tell."""
+
     def bulk_preview(self, owner):
         return self._result
 

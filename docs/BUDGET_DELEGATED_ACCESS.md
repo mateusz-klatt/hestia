@@ -153,6 +153,7 @@ Record all delegated budget activity privately in `BudgetAnalyticsAudit` (`hesti
    - Currently, `BudgetReceiptStore._owner` (`receipt_store.py` line 1238) sets `self._actor = f"device:{device_id}"` on native calls (omitting the human username) and `None` when `actor == target`, while `ReceiptTransactionSearch.search_transactions` (`receipt_transaction_search.py` line 353) audits only device calls.
    - Update `audit_payload` and `group_audit_payload` (`receipt_reconcile.py`) on `create`, `confirm` (including manual bank links), `delete`, `attach_evidence`, `group_link`, and `group_unlink` to record `"actor": self._session_actor` whenever a user session/token drives the write (preserving `"actor": "gmail_import"` for background imports in `hestia/budget/gmail_card_import.py`) plus `"token_id": self._device_id` when `self._device_id is not None`.
    - In `ReceiptTransactionSearch.search_transactions`, pass `actor=self._session_actor` to `write_device_audit` on device calls and emit a throttled (`60s`) `subject_type="receipt_match_read"`, `subject_id=actor`, `action="transaction_search"` row when `actor != owner` on browser calls.
+   - The details of a receipt and the bulk preview show the bank's texts of suggested payments, too. When they do, write the same throttled `receipt_match_read` row with `action="detail"` or `action="bulk_preview"`, for a delegate and for every device, the owner's own included. An answer without a suggestion, or for a client that doesn't get the texts, writes nothing.
 
 ### Rejected Alternatives
 

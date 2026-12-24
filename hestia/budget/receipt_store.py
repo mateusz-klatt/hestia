@@ -36,6 +36,7 @@ from ..db import (AppMeta, BudgetAccount as Account, BudgetAccountDisplay as Acc
                   BudgetTransferLeg as Leg, McpReceiptSubmission as Submission, _is_sqlite_contention)
 from .account_label import label_candidates
 from .analytics_core import _parts, AnalyticsError, canonical_money, compare_money, financial_fingerprint, negate_money, sum_money
+from .delegated_audit import MATCH_READ, record_delegated_read
 from .device_token import (DeviceTokenError, _issued_mask, _legacy_bearer_allowed, _live_device_mask,
                            update_issued_permissions, write_device_audit)
 from .gmail_address import canonical_domain
@@ -1289,6 +1290,13 @@ class BudgetReceiptStore(BudgetHTTPStore):
         self._actor = actor if self._authenticated else None
         self.bound_owner = target
         return target
+
+    def note_bank_text_read(self, operation):
+        """Tell the owner that a device or another person has read what the bank calls their payments (#645)."""
+        if self._device_id is not None or self._session_actor != self.bound_owner:
+            record_delegated_read(self.sessions, owner=self.bound_owner, actor=self._session_actor,
+                                  operation=operation, now=self._now(), device_id=self._device_id,
+                                  subject_type=MATCH_READ, permission="budget.receipts.match")
 
     def _now(self):
         now = self.clock()

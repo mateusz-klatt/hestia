@@ -164,6 +164,8 @@ def _run(owner, operation, values, secret, device_id, actor=None, *,
         result = store.bulk_preview(owner)
         if include_account_label:
             _with_account_labels(store, result, [row["candidate"] for row in result["rows"]])
+        if result["rows"]:
+            store.note_bank_text_read("bulk_preview")
         return result
     if operation == "confirm" and values["link"] is not None and "transaction_id" in values["link"]:
         store = _store(secret, device_id, actor, store_type=ReceiptTransactionSearch)
@@ -630,7 +632,12 @@ def _run_read(owner, operation, identifier, secret, device_id=None, actor=None, 
     if operation == "detail":
         result = store.detail(owner, identifier, include_display_shop_name=include_display_shop_name,
                               include_evidence_target=include_evidence_target, include_fx=include_fx)
-        return _with_account_labels(store, result, result.get("candidates")) if include_account_label else result
+        candidates = result.get("candidates")
+        if include_account_label:
+            _with_account_labels(store, result, candidates)
+        if include_candidate_texts and candidates:
+            store.note_bank_text_read("detail")
+        return result
     if operation == "group/detail":
         return store.group_detail(owner, identifier, include_payment_summary=include_payment_summary)
     if operation == _DEVICE_GROUP_DETAIL:
