@@ -187,7 +187,7 @@ The result is `final` once `waiting_for` is empty:
 - Only payments that the budget leaves out count, so nothing is both spending and a transfer. A payment that is still counted as spending appears here after the owner has accepted its pair or excluded it.
 - A transfer counts if exactly one of its two accounts is a savings account. Transfers between two savings accounts don't count.
 - A transfer counts once, in the month in which the money left.
-- Its two sides are found in this order: the pairs that the owner accepted, then pairs in which one side names the other's account and that are at most seven days apart, then equal amounts at most three days apart. A pair that the owner rejected is never used.
+- Its two sides are found in this order: the pairs that the owner accepted, then pairs in which one side names the other's account and that are at most seven days apart, then equal amounts at most three days apart, if the budget counts neither of them. A pair that the owner rejected isn't used here. At last, payments that are left and name each other's account are joined, also if the money arrived later than after seven days or the owner rejected the pair. Otherwise one transfer would count twice.
 - If only one side is in the ledger, the account that it names decides.
 - `unknown` holds what may have been savings: payments of a current account that are marked as a transfer or as excluded and whose other account isn't in Hestia, and transfers from or to an account without a confirmed kind. If there are any, `status` is `partial`. A credit that nobody has classified yet isn't counted.
 - `status` is `unavailable`, with null amounts, if Hestia knows no savings account in this currency. That is unknown, not zero.
