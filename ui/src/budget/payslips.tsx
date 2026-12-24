@@ -40,6 +40,7 @@ import type {
   PayslipLinkCandidatesResult,
   PayslipSummary,
 } from "./payslips_model";
+import { StatusLine } from "./status_line";
 import "./payslips.css";
 
 type Failure = { ok: false; status: number; error: string };
@@ -89,10 +90,12 @@ function accountName(accounts: readonly BudgetAccount[], accountId: string): str
 }
 
 function NoticeLine({ notice }: { notice: Notice }) {
-  if (notice === null) return null;
-  return notice.tone === "error"
-    ? <p className="budget-notice" role="alert">{notice.text}</p>
-    : <p className="budget-status" role="status">{notice.text}</p>;
+  return (
+    <>
+      <StatusLine text={notice?.tone === "ok" ? notice.text : null} className="budget-status" />
+      {notice?.tone === "error" ? <p className="budget-notice" role="alert">{notice.text}</p> : null}
+    </>
+  );
 }
 
 function Dialog({ label, busy, onClose, children }: { label: string; busy: boolean; onClose: () => void; children: ReactNode }) {

@@ -128,3 +128,49 @@ it("shows why a save failed, and doesn't send what isn't JSON", async () => {
   expect([status.textContent, status.className]).toEqual(["error 0", "status err"]);
   expect(sent).toEqual([null, [1]]);
 });
+
+it("leaves a rule alone that was opened while a save was running", async () => {
+  const other = rule({ id: "r2", version: "w1" });
+  const failed: RuleResult = { ok: false, status: 500, body: null };
+  const { json, status, sent, reload, editor } = setup([saved("v2"), CONFLICT, failed, failed, saved("w2")]);
+  const saveThenOpen = async (first: () => void, open: () => void): Promise<void> => {
+    first();
+    const running = editor.save();
+    open();
+    await running;
+  };
+  const openFirst = (): void => { editor.edit(rule()); };
+  const openOther = (): void => { editor.edit(other); };
+  await saveThenOpen(openFirst, openOther);
+  expect(JSON.parse(json.value)).toMatchObject({ id: "r2" });
+  expect(status.textContent).toBe("editing r2");
+  expect(reload).toHaveBeenCalledOnce();
+  await saveThenOpen(openFirst, openOther);
+  expect(status.textContent).toBe("r1: Not done, because this automation was changed in the meantime.");
+  await saveThenOpen(openFirst, editor.template);
+  expect(status.textContent).toBe("r1: error 500");
+  await saveThenOpen(() => { json.value = "[1]"; }, openOther);
+  expect([status.textContent, status.className]).toEqual(["error 500", "status err"]);
+  expect(JSON.parse(json.value)).toMatchObject({ id: "r2" });
+  await editor.save();
+  expect(sent[4]).toMatchObject({ id: "r2", expected_version: "w1" });
+});
+
+it("keeps what the person wrote while the save was running", async () => {
+  const { json, status, editor } = setup([saved("v2")]);
+  editor.edit(rule());
+  const running = editor.save();
+  json.value = "still writing";
+  await running;
+  expect([json.value, status.textContent]).toEqual(["still writing", "saved"]);
+});
+
+it("doesn't replace a rule that was opened while the new version was loading", async () => {
+  const { json, status, editor } = setup([CONFLICT], [rule({ version: "v2" })]);
+  editor.edit(rule());
+  await editor.save();
+  status.querySelector("button")?.click();
+  editor.edit(rule({ id: "r2" }));
+  await flush();
+  expect(JSON.parse(json.value)).toMatchObject({ id: "r2" });
+});

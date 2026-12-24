@@ -186,6 +186,7 @@ describe("ForecastView", () => {
       forecastDeduplication({ schedule_id: "mtg-2", match_type: "inferred", amount_delta: "0.50" }),
     ] })));
     await show(api);
+    expect(host.querySelectorAll(".budget-status-region:empty")).toHaveLength(1);
     const audit = host.querySelector("details.budget-recurring-evidence");
     expect(audit?.querySelectorAll("li")).toHaveLength(3);
     expect(audit?.textContent).toContain("Synthetic insurance");

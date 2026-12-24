@@ -132,6 +132,7 @@ describe("payslips list", () => {
     api.payslipsList.mockImplementationOnce(() => ok({ payslips: [summary({ id: "cccccccc-3333-4333-8333-cccccccccccc",
       pay_period: "2026-09", linked: true })], next_cursor: null }));
     await render(api);
+    expect(host.querySelectorAll(".budget-status-region:empty")).toHaveLength(1);
     const text = host.textContent;
     expect(text).toContain("October 2026");
     expect(text).toContain("5,800.00 PLN");
