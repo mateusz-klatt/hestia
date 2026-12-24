@@ -85,7 +85,7 @@ export type NamePayload = Schemas["NameRequest"];
 export interface RuleResult {
   ok: boolean;
   status: number;
-  body: { ok?: boolean; error?: string; id?: string } | null;
+  body: { ok?: boolean; error?: string; id?: string; version?: string } | null;
 }
 
 /** Normalised result of a control POST: `ok`, plus an `error` to surface on failure. */

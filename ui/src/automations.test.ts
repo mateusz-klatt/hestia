@@ -65,6 +65,13 @@ describe("trigSummary", () => {
   }
 });
 
+/** A click; a checkbox outside the document doesn't report its change by itself. */
+function press(tbody: HTMLElement, selector: string): void {
+  const control = tbody.querySelector<HTMLElement>(selector);
+  control?.click();
+  if (control instanceof HTMLInputElement) control.dispatchEvent(new Event("change"));
+}
+
 describe("renderAutomations", () => {
   it("renders a row per rule: id / enabled / trigger / cond count / action ops", () => {
     const tbody = document.createElement("tbody");
@@ -276,5 +283,43 @@ describe("renderAutomations", () => {
     await flush();
     expect(box?.checked).toBe(true); // reverted to the server's truth
     expect(tbody.querySelector(".status")?.textContent).toBe("bad rule");
+  });
+
+  it("sends the version of the rule with a toggle and a deletion", async () => {
+    const tbody = document.createElement("tbody");
+    const sent: unknown[] = [];
+    renderAutomations(tbody, [rule({ version: "v1" })], deps({
+      postRule: (payload) => {
+        sent.push(payload);
+        return Promise.resolve(okRule);
+      },
+      deleteRule: (id, version) => {
+        sent.push([id, version]);
+        return Promise.resolve(okRule);
+      },
+    }));
+    press(tbody, ".auto-en");
+    press(tbody, ".auto-del");
+    await flush();
+    expect(sent).toEqual([{ ...rule({ enabled: false }), expected_version: "v1" }, ["r1", "v1"]]);
+  });
+
+  it.each([".auto-en", ".auto-del"])("offers the new version if somebody else changed the rule (%s)", async (control) => {
+    const tbody = document.createElement("tbody");
+    const conflict = { ok: false, status: 409, body: { ok: false, error: "automation_version_conflict" } };
+    let reloaded = 0;
+    renderAutomations(tbody, [rule({ version: "v1" })], deps({
+      reload: () => { reloaded += 1; },
+      postRule: () => Promise.resolve(conflict),
+      deleteRule: () => Promise.resolve(conflict),
+    }));
+    press(tbody, control);
+    await flush();
+    expect(tbody.querySelector("[role=alert]")?.textContent)
+      .toBe("Not done, because this automation was changed in the meantime.");
+    expect(tbody.querySelector<HTMLInputElement>(".auto-en")?.checked).toBe(true);
+    expect(reloaded).toBe(0); // the row stays until the person has read it
+    tbody.querySelector<HTMLButtonElement>(".auto-load-new")?.click();
+    expect(reloaded).toBe(1);
   });
 });
