@@ -62,6 +62,21 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.123.0 (#637): the version of an automation.
+        label = api_contract.AUTOMATION_VERSION_VERSION_LABEL
+        self.assertNotIn("version", schemas["Rule"]["required"])
+        self.assertIn(label, schemas["Rule"]["properties"].pop("version")["description"])
+        self.assertNotIn("expected_version", schemas["RuleInput"]["required"])
+        self.assertIn(label, schemas["RuleInput"]["properties"].pop("expected_version")["description"])
+        listing = paths["/api/automations"]["get"]
+        self.assertIn(label, listing.pop("parameters")[0]["description"])
+        listing["responses"].pop("400")
+        deletion = paths["/api/automations/delete"]["post"]
+        body = deletion["requestBody"]["content"]["application/json"]["schema"]
+        self.assertEqual(body["required"], ["id"])
+        self.assertIn(label, body["properties"].pop("expected_version")["description"])
+        for operation in (paths["/api/automations"]["post"], deletion):
+            self.assertIn("automation_version_conflict", operation["responses"].pop("409")["description"])
         # 0.121.0 (#620): the links between receipts and payments can't be checked.
         connections = schemas["BudgetConnections"]
         self.assertNotIn("receipt_link_check_failing", connections["required"])
@@ -2079,7 +2094,7 @@ class AutomationsContractTests(unittest.TestCase):
         api_contract.RuleInput.model_validate({"id": "r", "trigger": self.TRIGGERS["scene"], "actions": self.SWITCH})
         api_contract.RuleInput.model_validate(  # with the optional defaults
             {"id": "r", "trigger": self.TRIGGERS["cron"], "actions": self.SWITCH,
-             "enabled": False, "modes": ["standalone"], "debounce": 2.0, "conditions": []})
+             "enabled": False, "modes": ["standalone"], "debounce": 2.0, "conditions": [], "expected_version": "0"})
         with self.assertRaises(ValueError):
             api_contract.RuleInput.model_validate({"id": "r", "trigger": self.TRIGGERS["scene"]})  # actions required
         api_contract.AutomationSaved.model_validate({"ok": True, "id": "r"})

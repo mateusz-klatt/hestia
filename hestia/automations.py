@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import hashlib
 import json
 import logging
 import math
@@ -552,6 +553,13 @@ def _copy_condition(cond):
     if isinstance(out.get("days"), list):
         out["days"] = list(out["days"])
     return out
+
+
+def spec_version(spec: dict) -> str:
+    """An opaque digest of a rule in the form of ``Rule.to_dict``. 128 bits tell its versions apart and are short
+    enough to copy. It depends on nothing else, so it stays the same after a restart."""
+    canonical = json.dumps(spec, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()[:32]
 
 
 class Rule:

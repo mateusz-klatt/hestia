@@ -61,7 +61,7 @@ from .alarm import PATH_SETTINGS as _PATH_ALARM_SETTINGS
 from .alarm import PATH_STATUS as _PATH_ALARM_STATUS
 from .classifier import DeviceType
 from .db import AppMeta
-from .automations import rule_vocab
+from .automations import rule_vocab, spec_version
 from .proxy import (INJECT_GAP_SECS, IR_BUTTONS, KLIMA, KLIMA_IR_FILE, _CLOSED_SENTINEL, _LOOPBACK, _audit,
                     _battery_warn_enabled, _has_control_chars, _merged_discovery, _num_env, _truthy_env,
                     active_part, globals_snapshot, process_control_op)
@@ -2460,7 +2460,7 @@ def _audit_fields(op):
 
 async def _dispatch_op(rt, op, *, actor="system", fail_status=HTTPStatus.INTERNAL_SERVER_ERROR):
     """Run a control op and map the outcome: ValueError/KeyError/TypeError → 400, ``ok`` → 200, else
-    → ``fail_status``. Records the action to the audit log (#56) with ``actor`` + outcome (fire-and-
+    → ``fail_status``, or 409 for a rule that has changed since it was read. Records the action to the audit log (#56) with ``actor`` + outcome (fire-and-
     forget — ``_audit`` never blocks the response)."""
     target, detail = _audit_fields(op)
     action = op.get("op", "?")
@@ -2473,6 +2473,8 @@ async def _dispatch_op(rt, op, *, actor="system", fail_status=HTTPStatus.INTERNA
            result="ok" if resp.get("ok") else f"error: {resp.get('error')}")
     if resp.get("ok"):
         return _json(HTTPStatus.OK, resp)
+    if resp.get("error") == _proxy.AUTOMATION_VERSION_CONFLICT:
+        fail_status = HTTPStatus.CONFLICT
     return _json(fail_status, resp)
 
 
@@ -2528,17 +2530,31 @@ async def _ir(request):
 
 async def _automations_list(request):
     """List every authored rule. The ``automations`` op is read-only and returns ``ok: True``."""
+    try:
+        contract = _contract_version(request)
+    except ValueError as exc:
+        return _json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
     resp = await process_control_op(_rt(request), {"op": "automations"})
+    if contract >= api_contract.AUTOMATION_VERSION_VERSION:
+        resp["automations"] = [{**rule, "version": spec_version(rule)} for rule in resp["automations"]]
     return _json(HTTPStatus.OK, resp)
 
 
 async def _automations_set(request):
     """Create/replace a rule. The body IS the rule spec; ``Rule.from_dict`` (inside
-    the op) is the authoritative validator — its ValueError maps to 400."""
+    the op) is the authoritative validator — its ValueError maps to 400.
+    ``expected_version`` next to the rule's own fields is the version it is based on."""
     body, err = await _read_json_body(request, MAX_RULE_BODY)
     if err:
         return body
-    return await _dispatch_op(_rt(request), {"op": "automation_set", "rule": body}, actor=_actor(request))
+    op = {"op": "automation_set", "rule": body, **_expected_version(body)}
+    return await _dispatch_op(_rt(request), op, actor=_actor(request))
+
+
+def _expected_version(body) -> dict:
+    if not isinstance(body, dict) or "expected_version" not in body:
+        return {}
+    return {"expected_version": body["expected_version"]}
 
 
 async def _automations_delete(request):
@@ -2549,7 +2565,8 @@ async def _automations_delete(request):
     if err:
         return body
     rid = body.get("id") if isinstance(body, dict) else None
-    return await _dispatch_op(_rt(request), {"op": "automation_delete", "id": rid}, actor=_actor(request))
+    op = {"op": "automation_delete", "id": rid, **_expected_version(body)}
+    return await _dispatch_op(_rt(request), op, actor=_actor(request))
 
 
 def _validate_name_payload(op) -> "str | None":

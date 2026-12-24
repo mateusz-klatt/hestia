@@ -11526,6 +11526,11 @@ export interface components {
             modes: string[];
             /** Trigger */
             trigger: components["schemas"]["TriggerScene"] | components["schemas"]["TriggerState"] | components["schemas"]["TriggerTime"] | components["schemas"]["TriggerSun"] | components["schemas"]["TriggerPresence"] | components["schemas"]["TriggerCron"];
+            /**
+             * Version
+             * @description An opaque digest of the rule, for expected_version. Omitted before 0.123.0 in X-Hestia-Contract-Version.
+             */
+            version?: string;
         };
         /**
          * RuleAction
@@ -11556,6 +11561,11 @@ export interface components {
             debounce?: number;
             /** Enabled */
             enabled?: boolean;
+            /**
+             * Expected Version
+             * @description From 0.123.0: the version that the change is based on. If the rule has changed since, or a rule to be saved has been deleted, the answer is 409 and nothing is saved. Omitted means that the last save wins.
+             */
+            expected_version?: string;
             /** Id */
             id: string;
             /** Modes */
@@ -13381,7 +13391,10 @@ export interface operations {
     listAutomations: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 0.123.0 or later adds version to each rule. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -13394,6 +13407,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AutomationsList"];
+                };
+            };
+            /** @description invalid contract version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
                 };
             };
         };
@@ -13429,6 +13451,15 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
+            /** @description automation_version_conflict: the rule isn't the expected_version any more, nothing was saved */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
             /** @description save failed */
             500: {
                 headers: {
@@ -13450,6 +13481,8 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
+                    /** @description From 0.123.0: the version that the change is based on. If the rule has changed since, or a rule to be saved has been deleted, the answer is 409 and nothing is saved. Omitted means that the last save wins. */
+                    expected_version?: string;
                     id: string;
                 };
             };
@@ -13466,6 +13499,15 @@ export interface operations {
             };
             /** @description invalid id */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description automation_version_conflict: the rule isn't the expected_version any more, nothing was saved */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

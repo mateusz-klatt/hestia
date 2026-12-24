@@ -40,7 +40,7 @@ import time
 from dataclasses import dataclass, field
 
 from . import commands, resolve
-from .automations import AutomationEngine, AutomationStore, Rule, read_present_macs
+from .automations import AutomationEngine, AutomationStore, Rule, read_present_macs, spec_version
 from .classifier import Classifier, DeviceType
 from .protocol import FLAG, FRAME_TYPES, Deframer, Frame
 from .registry import KLIMA_KEY, Registry, _key, is_inactive
@@ -1828,15 +1828,42 @@ def _control_automations(rt, _op):
     return {"ok": True, "automations": rt.engine.store.snapshot()}
 
 
+# The error when a rule isn't the ``expected_version`` any more. Nothing was saved; the web answers 409.
+AUTOMATION_VERSION_CONFLICT = "automation_version_conflict"
+
+
+class _VersionConflict(Exception):
+    """Raised under the lock of ``_commit_automation``, so that nothing is saved."""
+
+
+def _expected_version(op) -> "str | None":
+    if "expected_version" not in op:
+        return None
+    expected = op["expected_version"]
+    if not isinstance(expected, str):            # null too: it looks like a check, but there would be none
+        raise ValueError("expected_version must be a string")
+    return expected
+
+
+def _require_version(rule, expected) -> None:
+    """``rule`` is None if somebody has deleted it. Without ``expected``, the last save wins, as it always did."""
+    if expected is not None and (rule is None or spec_version(rule.to_dict()) != expected):
+        raise _VersionConflict
+
+
 async def _control_automation_set(rt, op):
     rule = Rule.from_dict(op.get("rule"))        # ValueError -> execute_control_line's catch
+    expected = _expected_version(op)
 
     def _add(candidate):
+        _require_version(candidate.get(rule.id), expected)
         candidate[rule.id] = rule
         return rule.id
 
     try:
         await _commit_automation(rt, _add)       # persist-before-live; engine untouched on failure
+    except _VersionConflict:
+        return {"ok": False, "error": AUTOMATION_VERSION_CONFLICT}
     except OSError as exc:
         return {"ok": False, "error": f"automations save failed: {exc!r}"}
     return {"ok": True, "id": rule.id}
@@ -1846,15 +1873,19 @@ async def _control_automation_delete(rt, op):
     rid = op.get("id")
     if not isinstance(rid, str):                  # match Rule.from_dict's strictness
         raise ValueError(f"automation_delete: id must be a string, got {rid!r}")
+    expected = _expected_version(op)
 
     def _remove(candidate):                       # absence decided INSIDE the lock
         if rid not in candidate:                  # → concurrent double-delete is linearizable
             return None                           #   (no write), never a KeyError
+        _require_version(candidate[rid], expected)
         del candidate[rid]
         return rid
 
     try:
         touched = await _commit_automation(rt, _remove)
+    except _VersionConflict:
+        return {"ok": False, "error": AUTOMATION_VERSION_CONFLICT}
     except OSError as exc:
         return {"ok": False, "error": f"automations save failed: {exc!r}"}
     return {"ok": True, "deleted": touched is not None}

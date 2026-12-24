@@ -40,7 +40,7 @@ from zoneinfo import ZoneInfo
 
 from . import mcp_oauth, store_sql
 from .alarm import QuotaTable, configured_zone
-from .automations import Rule, rule_vocab
+from .automations import Rule, rule_vocab, spec_version
 from .budget import ingress_credential
 from .budget.views import BudgetAccessDenied
 
@@ -224,10 +224,8 @@ def _public(rule, phone=_phone) -> dict:
 
 
 def version(rule) -> str:
-    """An opaque digest of the rule as the tools have it, so nobody can find out the address of a phone from it either.
-    128 bits tell its versions apart and are short enough to copy."""
-    canonical = json.dumps(_public(rule), sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode()).hexdigest()[:32]
+    """An opaque digest of the rule as the tools have it, so nobody can find out the address of a phone from it either."""
+    return spec_version(_public(rule))
 
 
 def _shown(value):

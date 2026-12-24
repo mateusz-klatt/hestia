@@ -293,8 +293,13 @@ toggle · trigger summary · condition/action counts · Edit/Delete) plus a JSON
 | Endpoint | Method | Body | Maps to |
 |----------|--------|------|---------|
 | `/api/automations` | `GET` | — | `automations` (list) |
-| `/api/automations` | `POST` | the rule object | `automation_set` |
-| `/api/automations/delete` | `POST` | `{"id":"<id>"}` | `automation_delete` |
+| `/api/automations` | `POST` | the rule object, optionally with `expected_version` | `automation_set` |
+| `/api/automations/delete` | `POST` | `{"id":"<id>"}`, optionally with `expected_version` | `automation_delete` |
+
+From contract 0.123.0 (`X-Hestia-Contract-Version`) each rule in the list has a `version`. A client that sends it back
+as `expected_version` doesn't undo a change that somebody else made in the meantime: the answer is `409`
+(`automation_version_conflict`) and nothing is saved. It is also `409` if the rule to be saved was deleted. Without
+`expected_version` the last save wins.
 
 The editor is a JSON textarea (with a *New rule template* button), not a per-field form:
 the rule schema spans three trigger types, ANDed conditions, and seven action ops, so the
