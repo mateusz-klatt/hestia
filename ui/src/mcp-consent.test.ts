@@ -15,6 +15,7 @@ const consentView = {
     { scope: "hestia.home.read", description: "Home read" },
     { scope: "hestia.receipts.read", description: "Receipt read" },
     { scope: "hestia.receipts.write", description: "Receipt write" },
+    { scope: "hestia.devices.read", description: "Devices read" },
     { scope: "hestia.automations.read", description: "Automations read" },
     { scope: "hestia.automations.write", description: "Automations write" },
     { scope: "offline_access", description: "Keep access" },

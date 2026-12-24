@@ -68,10 +68,10 @@ def encoded_body(request) -> "web.Response | None":
     return None
 RATE_WINDOW = 60.0
 _INSTRUCTIONS = ("Hestia is a private household server. Its tools read budget reports and receipts of the signed-in "
-                 "user's ledger, the away-alarm status and the home automations. Two tools write: receipt_add "
-                 "saves a receipt as a draft that the user confirms in Hestia, and automation_update changes a "
-                 "home automation at once, so use it only for a change the user asked for. Amounts are decimal "
-                 "strings.")
+                 "user's ledger, the away-alarm status, the state of devices and the home automations. Two "
+                 "tools write: receipt_add saves a receipt as a draft that the user confirms in Hestia, and "
+                 "automation_update changes a home automation at once, so use it only for a change the user asked "
+                 "for. Amounts are decimal strings.")
 _INVALID_REQUEST, _METHOD_NOT_FOUND, _INVALID_PARAMS, _INTERNAL_ERROR = -32600, -32601, -32602, -32603
 AUDIT_DRAIN = 5.0  # seconds shutdown waits for tool calls that still owe their audit row
 _log = logging.getLogger(__name__)

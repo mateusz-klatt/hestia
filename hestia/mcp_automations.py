@@ -460,22 +460,29 @@ def _merge(known, rule, patch) -> "tuple[Rule, list]":
     return merged, changed
 
 
-def _authorize(access) -> None:
+def _authorize(access, permission) -> None:
     """The live checks, in one snapshot: the token, its grant, the client and the user, then the permission."""
     from . import mcp_tools
 
     with store_sql.authorization_snapshot() as session:
         credential = mcp_tools._credential(access)
         ingress_credential.verify_ingress_credential(session, credential)
-        if CONFIGURE not in mcp_tools.permissions_in(session, access.username) & credential.mcp_ceiling:
+        if permission not in mcp_tools.permissions_in(session, access.username) & credential.mcp_ceiling:
             raise BudgetAccessDenied(403)
 
 
+def _require_current_accounts() -> None:
+    """Refuse with JSON persistence: there the web takes accounts and roles from ``users.json``, so the ones in the
+    database, which this connector checks, may be out of date."""
+    if os.environ.get("HESTIA_PERSIST", "json").lower() != "sqlite":
+        raise _Refused("unavailable")
+
+
 def _store(rt):
-    """The live rules. They are unavailable with JSON persistence: there the web takes accounts and roles from
-    ``users.json``, so the ones in the database, which this connector checks, may be out of date."""
+    """The live rules."""
+    _require_current_accounts()
     engine = getattr(rt, "engine", None)
-    if engine is None or os.environ.get("HESTIA_PERSIST", "json").lower() != "sqlite":
+    if engine is None:
         raise _Refused("unavailable")
     return engine.store
 
@@ -503,7 +510,7 @@ def _reader(payload):
             arguments = mcp_tools.arguments(tool, args)
             if arguments is None:
                 raise _Refused("invalid_arguments")
-            await asyncio.to_thread(_authorize, access)
+            await asyncio.to_thread(_authorize, access, tool.permission)
             return mcp_tools.success_result(payload(rt, *(value for _name, value in arguments)))
 
         return await _answer(access, tool, work)
@@ -558,7 +565,7 @@ async def _save(access, args, rt, attempt) -> dict:
         return rule.id
 
     try:
-        await _commit_automation(rt, change, guard=lambda: asyncio.to_thread(_authorize, access))
+        await _commit_automation(rt, change, guard=lambda: asyncio.to_thread(_authorize, access, CONFIGURE))
     except OSError as exc:
         _log.warning("automation_update could not save (%s)", type(exc.__cause__ or exc).__name__)
         raise _Refused("save_failed") from None

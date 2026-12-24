@@ -77,7 +77,7 @@ Budget tools additionally need `HESTIA_BUDGET_ANALYTICS_ENABLED=1`,
 do not advertise `hestia.receipts.read` and `hestia.receipts.write`. Otherwise they are hidden from
 `tools/list`.
 
-The automation tools need `HESTIA_PERSIST=sqlite`; without it they answer `unavailable`.
+`device_status` and the automation tools need `HESTIA_PERSIST=sqlite`; without it they answer `unavailable`.
 
 While the connector is disabled, every connector path returns an empty `404` with `no-store`, before
 any credential is read: `/api/mcp` and everything under it, the discovery documents, the consent
@@ -151,9 +151,9 @@ server URL, their own clients and the form. The client ID and the secret go into
 
 An assistant still reads only what the member may read. In the legacy policy phase there are no such clients.
 
-A read scope added in a later version, such as `hestia.receipts.read` or `hestia.automations.read`, needs no new
-client. Connections that already exist don't get it. Reconnect the assistant: the consent page then names the new
-scope.
+A read scope added in a later version, such as `hestia.receipts.read`, `hestia.devices.read` or
+`hestia.automations.read`, needs no new client. Connections that already exist don't get it. Reconnect the
+assistant: the consent page then names the new scope.
 
 ## Connecting
 
@@ -283,6 +283,7 @@ configured public `Origin`.
 | `hestia.home.read` | `alarm.view` | `alarm_status` |
 | `hestia.receipts.read` | `budget.receipts.view` | `list_receipts`, `get_receipt_status` |
 | `hestia.receipts.write` | `budget.receipts.add` | `receipt_add` |
+| `hestia.devices.read` | `ioc.view` | `device_status` |
 | `hestia.automations.read` | `ioc.configure` | `automations_list`, `automation_get` |
 | `hestia.automations.write` | `ioc.configure` | `automation_update` |
 | `offline_access` | none | (enables refresh tokens) |
@@ -294,15 +295,16 @@ permission **now**, by the same rules as the matching HTTP route:
   ledger or a delegated one), the tools that read receipts need `budget.receipts.view` there, and
   `receipt_add` needs `budget.receipts.add`.
   `alarm_status` needs `alarm.view` and the `hestia.home.read` scope. In the legacy
-  roles-only phase, `alarm_status` remains administrator-only. The automation tools need
+  roles-only phase, `alarm_status` remains administrator-only. `device_status` needs `ioc.view`, as
+  `/api/discovery` does. The automation tools need
   `ioc.configure`, as `/api/automations` does.
 - **Legacy policy:** every tool needs the `admin` role.
 
 Permissions are re-read on each `tools/list` and `tools/call`, so removing a permission takes effect
 at once without revoking the grant. Each call re-checks token, grant, client and user liveness in
 the same database snapshot that serves the data, or inside the write transaction of `receipt_add`.
-The automation tools re-check the same right before they use the rules, `automation_update` under the lock that
-every change of a rule takes.
+`device_status` and the automation tools re-check the same right before they read the home or the rules,
+`automation_update` under the lock that every change of a rule takes.
 
 ## Tools
 
@@ -325,6 +327,7 @@ is annotated `destructiveHint: true`, because it replaces what was there, and `i
 | `get_receipt_status` | `receipt_id` (required) | The same fields and the sum of the lines |
 | `receipt_add` | See [Adding receipts](#adding-receipts) | Whether a draft was created, the sum of its lines, the difference from the total, and warnings |
 | `alarm_status` | none | Mode, effective armed state, household and per-member presence, last event, why Auto mode cannot arm, which members it does not count |
+| `device_status` | none | The devices with their state. See [Reading devices](#reading-devices) |
 | `automations_list` | none | Each automation's id, whether it is on, its trigger and its version, and the devices an automation can use, with their names |
 | `automation_get` | `id` | The whole automation, its version, the fields that cannot be changed here, and the time zone of its times |
 | `automation_update` | `id`, `patch`, `expected_version`. See [Changing automations](#changing-automations) | The saved automation, its new version, the changed fields and what they were before |
@@ -340,6 +343,22 @@ wire response can exceed this payload cap. Errors use a closed vocabulary: `inva
 For `automation_update` there are also `version_conflict`, `unknown_device`, `action_not_allowed`, `field_not_editable`,
 `too_many_changes` and `save_failed`; next to the code, `field` names the place of the mistake if it is known, for example
 `actions[0]`.
+
+### Reading devices
+
+`device_status` answers questions such as "which blinds are open?" and changes nothing. It gives:
+
+- **Devices:** node number, name, room, type, battery, names of the channels, and the state the device last
+  reported: `level` (0 is closed or off, 99 is fully open or full brightness), `switch`, `door`, `setpoint`,
+  `thermostat_on`, `temperature`, `power_w`, `energy_kwh` and `channels` of a double switch. A field that Hestia has
+  not heard since it started is missing. `last_seen` is when the device last reported, in UTC.
+- **Sensors:** temperature and humidity of the crib and outdoor sensors, where there are any.
+- **Air conditioning:** the last command that Hestia sent (`last_command`). The unit cannot confirm it, so
+  `confirmed` is always false. It is `null` if there is no air conditioning here.
+
+Lamps, doors and plugs can show whether somebody is at home. So this has a scope of its own, `hestia.devices.read`,
+and the consent page says so. Never part of the result: whether a sensor detects motion and when a motion sensor last
+reported, devices marked inactive, infrared files and buttons, and addresses.
 
 ### Reading receipts
 
@@ -550,6 +569,8 @@ revocation forms, 4 KiB for consent and administration requests.
 - **`receipt_add` missing.** Check `HESTIA_BUDGET_RECEIPTS_ENABLED=1`, that the grant has
   `hestia.receipts.write` (only a client registered with the receipt option can get it, see
   [Registering clients](#registering-clients)), and that the user holds `budget.receipts.add`.
+- **`device_status` missing.** Check that the user holds `ioc.view`. A connection approved before
+  `hestia.devices.read` existed doesn't have it: reconnect the assistant.
 - **Automation tools missing.** Check that the user holds `ioc.configure`. A connection approved before
   `hestia.automations.read` existed doesn't have it: reconnect the assistant. `automation_update` also needs
   `hestia.automations.write`, which only a client registered with the automation option can get, see
