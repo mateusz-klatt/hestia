@@ -517,10 +517,17 @@ class StoredResultTests(StoredCase):
         with self.sessions.begin() as session:
             session.merge(db.BudgetComponent(account_id=self.accounts["a"], operation="transactions",
                                              last_success=self.now))
-        self.assertEqual(self.read()["month_result"]["waiting_for"], ["unread_accounts"])
-        for name in "cd":
-            self.account(name, closed=True)
-        self.assertEqual(self.read()["month_result"]["status"], "final")
+            session.merge(db.BudgetComponent(account_id=self.accounts["c"], operation="transactions",
+                                             last_success=at("2026-10-03")))
+        # An open account next to a closed one still has to be read, and so does one that is opened again.
+        for closed, waiting_for in (("", ["unread_accounts"]), ("c", ["unread_accounts"]), ("d", ["unread_accounts"]),
+                                    ("cd", []), ("d", ["unread_accounts"])):
+            with self.subTest(closed=closed):
+                for name in "cd":
+                    self.account(name, closed=name in closed)
+                result = self.read()["month_result"]
+                self.assertEqual((result["waiting_for"], result["status"]),
+                                 (waiting_for, "provisional" if waiting_for else "final"))
 
     def test_savings_are_known_by_the_kind_and_the_currency_of_the_accounts(self):
         def status(**changes):
