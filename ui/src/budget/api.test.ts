@@ -293,6 +293,16 @@ describe("budget api", () => {
     expect(Object.fromEntries(sent(fetchMock, 3).url.searchParams)).toEqual({ currency: "PLN" });
   });
 
+  it("reads the money flow of the running or of a given month", async () => {
+    const fetchMock = respond(200, {});
+    expect(await budgetApi.moneyFlow()).toEqual({ ok: true, data: {} });
+    await budgetApi.moneyFlow("2026-10");
+    const { url, init } = sent(fetchMock);
+    expect(url.pathname + url.search).toMatch(/\/api\/budget\/analytics\/money-flow$/);
+    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.119.0");
+    expect(sent(fetchMock, 1).url.search).toBe("?period=2026-10");
+  });
+
   it("reads the monthly budget with optional period and currency query parameters", async () => {
     const data = monthlyBudgetOf();
     const fetchMock = respond(200, data);

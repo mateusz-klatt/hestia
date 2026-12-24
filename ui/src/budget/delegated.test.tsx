@@ -161,6 +161,13 @@ async function click(element: HTMLElement): Promise<void> {
   await act(async () => { element.click(); await Promise.resolve(); });
   for (let index = 0; index < 3; index += 1) await settle();
 }
+/** The names of the pages under "More". */
+async function morePages(): Promise<(string | null)[]> {
+  const toggle = host.querySelector<HTMLButtonElement>(".budget-nav-more-toggle");
+  if (toggle === null) throw new Error("more navigation toggle missing");
+  if (toggle.getAttribute("aria-expanded") !== "true") await click(toggle);
+  return [...host.querySelectorAll(".budget-nav-more button")].map((item) => item.textContent);
+}
 async function openView(text: string): Promise<void> {
   const direct = findButton(text);
   if (direct !== undefined && direct.closest(".budget-nav-more") === null && direct.closest(".budget-nav-bar") !== null) {
@@ -262,7 +269,7 @@ describe("delegate with budget.edit", () => {
     const seen = new Set<string>();
     await visitEveryView(seen);
     for (const control of BOOKKEEPING_CONTROLS) expect(seen, control).toContain(control);
-    for (const control of [...OWNER_CONTROLS, "Inbox", "Money flow"]) expect(seen, control).not.toContain(control);
+    for (const control of [...OWNER_CONTROLS, "Inbox"]) expect(seen, control).not.toContain(control);
     await openView("Mortgages");
     await click(button("Unmark"));
     expect(harness.calls.filter((call) => call.method === "POST").map((call) => call.path))
@@ -317,7 +324,8 @@ describe("delegate Budget view", () => {
     expect(writes).toEqual([]);
     for (const control of EDIT_CONTROLS) expect(seen, control).not.toContain(control);
     expect(seen).not.toContain("Inbox");
-    expect(seen).not.toContain("Money flow");
+    expect(await morePages()).toContain("Forecast");
+    expect(await morePages()).not.toContain("Money flow");
     expect(host.querySelector('select[name="account_kind"], input[name="selected"], input[name="background_enabled"]'))
       .toBeNull();
   });
@@ -472,6 +480,7 @@ describe("owner Budget view", () => {
     await visitEveryView(seen);
     for (const control of EDIT_CONTROLS) expect(seen, control).toContain(control);
     expect(seen).toContain("Inbox");
+    expect(await morePages()).toContain("Money flow");
     expect(harness.calls.some((call) => call.path === "/api/budget/jobs")).toBe(true);
     // The owner-only payslips probe does run for the owner (and never for a delegate, see OWNER_ONLY above).
     expect(harness.calls.some((call) => call.path.startsWith("/api/budget/payslips/"))).toBe(true);

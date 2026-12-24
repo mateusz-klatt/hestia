@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import type { BudgetApi } from "../api";
 import { formatAmount } from "../model";
-import { MAIN_KIND_KEYS, compareCurrencies, isZero, monthLabel, shiftMonth } from "./model";
+import { compareCurrencies, isZero, monthLabel, shiftMonth } from "./model";
 import type { AnalyticsMoneyFlow, AnalyticsMoneyFlowLine, AnalyticsMoneyFlowTotal } from "./model";
 import { holderName } from "./money";
 
@@ -127,6 +127,6 @@ function otherAccount(line: AnalyticsMoneyFlowLine, accounts: AnalyticsMoneyFlow
     return [account.bank_name, account.product, account.masked_suffix === null ? null : `••${account.masked_suffix}`]
       .filter((part) => part !== null).join(" ");
   }
-  const kind = line.account_kind === null ? undefined : MAIN_KIND_KEYS[line.account_kind];
-  return kind === undefined || line.account_kind === "other" ? t("budget.flow.anotherAccount") : t(kind);
+  if (line.account_kind === "savings") return t("budget.main.kinds.savings");
+  return t(line.account_kind === "credit_card" ? "budget.main.kinds.credit_card" : "budget.flow.anotherAccount");
 }
