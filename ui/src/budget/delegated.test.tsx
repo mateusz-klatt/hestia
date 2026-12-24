@@ -430,6 +430,20 @@ describe("delegate Budget view", () => {
     expect(host.textContent).toContain("Only the budget's owner");
     expect(host.textContent).not.toContain("Synthetic Bank");
   });
+
+  it("clears an open money flow when the budget isn't shared any more", async () => {
+    const harness = install(delegateCapabilities());
+    await render(MEMBER);
+    await openView("Money flow");
+    expect(host.textContent).toContain("No payments on current accounts in this month.");
+    harness.capabilities = { ...delegateCapabilities(), delegated_budget: null };
+    harness.override.set("/api/budget/analytics/money-flow", () => json({ error: "budget_forbidden" }, 403));
+    const previous = host.querySelector<HTMLButtonElement>('section[aria-label="Money flow"] nav button');
+    if (previous === null) throw new Error("previous month missing");
+    await click(previous);
+    expect(host.textContent).toContain("Only the budget's owner");
+    expect(host.querySelector('section[aria-label="Money flow"]')).toBeNull();
+  });
 });
 
 describe("delegate pagination conflicts", () => {
