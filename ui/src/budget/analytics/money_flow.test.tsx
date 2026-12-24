@@ -109,6 +109,7 @@ describe("MoneyFlowView", () => {
     const texts = (label: string) => [...host.querySelectorAll(`article[aria-label="${label}"] :is(.budget-chip, p)`)]
       .map((item) => item.textContent);
     const spent = { lines: [line({ name: "Food" })], money_out: "10" };
+    const problems = vi.spyOn(console, "error");
     await show(reader(ok(flow({ holders: [], accounts: [
       { ...account, account_id: "a", product: "Checked", kind: "current", holder: { kind: "joint", name: null }, opening: "100",
         closing: "90", check: "matches", unexplained: "0", ...spent },
@@ -121,6 +122,7 @@ describe("MoneyFlowView", () => {
       { ...account, account_id: "f", product: "Opening only", opening: "7" },
     ] }))));
     const [pln, eur, card] = ["Checked ••0002 (PLN)", "Checked ••0002 (EUR)", "Card ••0002 (PLN)"].map((name) => `Example Bank ${name}`);
+    expect(problems).not.toHaveBeenCalled();  // React complains about two cards with the same key.
     expect(cards()).toEqual([pln, eur, "Example Bank (PLN)", card, "Example Bank Opening only ••0002 (PLN)"]);
     const flows = [["Money in", "0.00 PLN"], ["Money out", "10.00 PLN"], ["Food", "10.00 PLN"]];
     expect(rows(pln ?? "")).toEqual([["Balance at the start", "100.00 PLN"], ...flows, ["Balance at the end", "90.00 PLN"]]);

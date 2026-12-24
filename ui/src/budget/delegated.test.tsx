@@ -471,7 +471,7 @@ describe("delegate pagination conflicts", () => {
 });
 
 describe("owner Budget view", () => {
-  it("leaves the money flow when the person may only see a shared budget from now on", async () => {
+  it("closes the money flow with the whole budget when the person isn't its owner any more", async () => {
     const harness = install(ownerCapabilities());
     await render(OWNER);
     await openView("Money flow");
@@ -479,7 +479,7 @@ describe("owner Budget view", () => {
     expect(title()).not.toBeNull();
     harness.capabilities = { ...editorCapabilities(), user: OWNER };
     await click(button("Reload"));
-    expect(host.querySelector(".budget-shared-indicator")).not.toBeNull();
+    expect(host.textContent).toContain("Only the budget's owner can view it.");
     expect(title()).toBeNull();
   });
 
