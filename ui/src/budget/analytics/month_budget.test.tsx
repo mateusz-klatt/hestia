@@ -1880,6 +1880,26 @@ describe("MonthBudgetView", () => {
       expect(host.querySelector('[role="alert"]')).toBeNull();
     });
 
+    it("says in another month that the save failed, until the next save", async () => {
+      const answer = deferred<{ settlement: AnalyticsMonthSettlement }>();
+      const api = fakeApi();
+      const past = { period: "2026-10", summary: { start_budget: "1000", spent: "1350", remaining: "-350" }, forecast: null };
+      api.monthlyBudgetCharts.mockResolvedValueOnce(october())
+        .mockResolvedValue(ok(monthlyBudgetChartsOf({ ...past, month_result: monthResultOf() })));
+      api.settleMonth.mockReturnValueOnce(answer.promise);
+      await show(api);
+      await click(textButton("Mark as settled"));
+      await click(labelledButton("Previous month"));
+      await act(async () => { answer.resolve(fail(0, "budget_network")); await Promise.resolve(); });
+      await settle();
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe("October 2026 · Could not save. Try again.");
+      expect(textButton("Mark as settled").disabled).toBe(false);
+
+      api.settleMonth.mockResolvedValueOnce(saved);
+      await click(textButton("Mark as settled"));
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+    });
+
     it("leaves the budget when saving shows that access is gone", async () => {
       const api = fakeApi();
       api.monthlyBudgetCharts.mockResolvedValueOnce(october());
