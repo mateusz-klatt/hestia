@@ -13,8 +13,8 @@ Every call asks again, before anything is sent:
 * that the connection has not used up :data:`COMMAND_LIMIT`.
 
 A call names one device and the state it should have, never "switch over", so a repeated call does no harm. The command
-goes the way of the web page (:func:`hestia.proxy.process_control_op`), and each one leaves a row in the household's
-history with the assistant's client as the actor. Without a place for that row nothing is sent.
+goes the way of the web page (:func:`hestia.proxy.process_control_op`). Before each one a row is written to the
+household's history with the assistant's client as the actor. If that fails, the command is not sent.
 """
 from __future__ import annotations
 
@@ -29,21 +29,22 @@ from .registry import KLIMA_KEY
 
 CONTROL = "ioc.control"
 MESSAGES = {
-    "device_not_allowed": ("An administrator has not allowed assistants to control this device. Nothing was sent. "
+    "device_not_allowed": ("An administrator has not allowed assistants to control this device, or the alarm uses it. "
+                           "Nothing was sent. "
                            "device_status shows which ones may be controlled (can_control). Do not try another way: "
                            "tell the user, who can control it in Hestia."),
     "not_supported": "This device cannot be set like that. Nothing was sent.",
     "too_many_commands": ("Too many commands were sent through this connection in the last hour. Nothing was sent. Tell "
                           "the user, or try again later."),
-    "command_failed": ("The command could not be sent, or only a part of it. Tell the user, and check with "
-                       "device_status before you try again."),
+    "command_failed": ("The command failed, or only a part of it was sent. The device may still have got it. Tell the "
+                       "user, and check with device_status before you try again."),
 }
 COMMAND_LIMIT = 60
 _WINDOW = 3600.0
 COMMANDS = QuotaTable()
 _AUDIT_DETAIL_MAX = 256
 # The states of device_set. A call has exactly one of them.
-_STATES = ("switch", "level", "setpoint", "thermostat_on")
+_STATES = ("switch", "level", "setpoint")
 _FROST = 4  # what the web page sets before it switches a thermostat off: a lost command then leaves it cool
 _ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False}
 
@@ -68,9 +69,10 @@ def _device_ops(node, entry, args) -> list:
         return [{"op": "level", "node": node, "value": value}]
     if kind == "thermostat" and state == "setpoint":  # it ignores a temperature while it is off
         return [{"op": "thermostat_power", "node": node, "on": True}, {"op": "thermostat", "node": node, "celsius": value}]
-    if kind == "thermostat" and state == "thermostat_on":
-        power = {"op": "thermostat_power", "node": node, "on": value}
-        return [power] if value else [{"op": "thermostat", "node": node, "celsius": _FROST}, power]
+    if kind == "thermostat" and state == "switch":
+        if value:  # switched off at _FROST, it would stay cold: only a temperature turns it on
+            raise _Refused("not_supported", "setpoint")
+        return [{"op": "thermostat", "node": node, "celsius": _FROST}, {"op": "thermostat_power", "node": node, "on": False}]
     raise _Refused("not_supported", state)
 
 
@@ -116,21 +118,28 @@ def _ops(rt, target, args) -> list:
     return _device_ops(target, proxy._merged_discovery(rt)[str(target)], args)
 
 
-async def _send(rt, actor, target, op) -> bool:
-    """Send one command and wait for its row in the history. Returns whether it was sent."""
+async def _recorded(rt, actor, target, op, result=None) -> bool:
+    """Write a row about ``op`` to the history. Returns whether it is there."""
     from . import proxy
 
-    answer = None
+    detail = json.dumps({name: value for name, value in op.items() if name != "op"}, sort_keys=True)
+    row = proxy._audit(rt, actor, op["op"], target=str(target), detail=detail[:_AUDIT_DETAIL_MAX], result=result)
+    await asyncio.wait({row})
+    return row.exception() is None
+
+
+async def _send(rt, actor, target, op) -> bool:
+    """Send one command. Returns whether that worked; if not, a second row in the history says why."""
+    from . import proxy
+
     try:
         answer = await proxy.process_control_op(rt, op)
-        return answer.get("ok") is True
-    except (ValueError, KeyError, TypeError):
-        return False
-    finally:
-        detail = json.dumps({name: value for name, value in op.items() if name != "op"}, sort_keys=True)
-        row = proxy._audit(rt, actor, op["op"], target=str(target), detail=detail[:_AUDIT_DETAIL_MAX],
-                           result="ok" if answer is not None and answer.get("ok") else "error: not sent")
-        await asyncio.wait({row})
+        error = None if answer.get("ok") else answer.get("error")
+    except (ValueError, KeyError, TypeError) as exc:
+        answer, error = {}, exc
+    if not answer.get("ok"):
+        await _recorded(rt, actor, target, op, f"error: {error}"[:_AUDIT_DETAIL_MAX])
+    return answer.get("ok") is True
 
 
 def _controller(target_of):
@@ -153,9 +162,16 @@ def _controller(target_of):
             ops = _ops(rt, target, wanted)  # again: the mark may have gone while the alarm was asked
             if COMMANDS.take((access.grant_id,), COMMAND_LIMIT, _WINDOW, time.time()) is not None:
                 raise _Refused("too_many_commands")
+            actor, sent = _client_actor(access.client_id), False
             for op in ops:
-                if not await _send(rt, _client_actor(access.client_id), target, op):
+                if not await _recorded(rt, actor, target, op):
+                    raise _Refused("command_failed" if sent else "unavailable")
+                if proxy.assistant_targets(rt).get(target) is not True:  # taken away while the row was written
+                    await _recorded(rt, actor, target, op, "cancelled")
+                    raise _Refused("command_failed" if sent else "device_not_allowed")
+                if not await _send(rt, actor, target, op):
                     raise _Refused("command_failed")
+                sent = True
             return mcp_tools.success_result({"sent": wanted, "confirmed": False})
 
         return await _answer(access, tool, work)
@@ -187,17 +203,17 @@ def tools(tool) -> tuple:
              properties={
                  "node": {"type": "integer", "minimum": 0, "maximum": 255,
                           "description": "The device, by its node number from device_status."},
-                 "switch": {"type": "boolean", "description": "Lights and plugs: on or off."},
+                 "switch": {"type": "boolean",
+                            "description": "Lights and plugs: on or off. Thermostats: only false; setpoint turns one on."},
                  "channel": {"type": "integer", "minimum": 1, "maximum": 2,
                              "description": "Only with switch, and required for a double switch: which channel."},
                  "level": {"type": "integer", "minimum": 0, "maximum": 99,
                            "description": "Blinds: 0 is closed, 99 is open. Lights that can be dimmed: the brightness."},
                  "setpoint": {"type": "integer", "minimum": 4, "maximum": 28,
                               "description": "Thermostats: the temperature in degrees Celsius. This also turns it on."},
-                 "thermostat_on": {"type": "boolean", "description": "Thermostats: on, at its last temperature, or off."},
              },
-             description="Set one real device in the home to a state. Give the node and exactly one of switch, level, "
-                         "setpoint or thermostat_on. Only devices with can_control in device_status work. " + sent),
+             description="Set one real device in the home to a state. Give the node and exactly one of switch, level or "
+                         "setpoint. Only devices with can_control in device_status work. " + sent),
         tool(name="air_conditioning_set", title="Control the air conditioning", **write, required=("on",),
              run=_controller(lambda _args: KLIMA_KEY),
              properties={

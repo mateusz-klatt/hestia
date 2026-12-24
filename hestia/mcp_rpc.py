@@ -149,7 +149,8 @@ def register(app, read_json_body, *, session_secret) -> None:
         internal error and its result is dropped. A read had no side effects, so nothing is lost;
         ``receipt_add`` has saved its draft with an audit row of its own, and recognizes the
         repeated call instead of saving it again. ``automation_update`` has a row of its own too, and
-        answers the repeated call with ``version_conflict``. Either way the client can retry. A refusal
+        answers the repeated call with ``version_conflict``. The tools that control devices write their rows
+        before they send, and a repeated call sets the same state again. Either way the client can retry. A refusal
         (any non-``ok`` outcome) discloses no data, so it is returned unchanged. The failure is logged
         by exception class only.
         """

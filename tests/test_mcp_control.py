@@ -76,12 +76,11 @@ class OperationTests(unittest.TestCase):
     def test_thermostats(self):
         on = {"op": "thermostat_power", "node": 1, "on": True}
         self.assertEqual(self.ops("thermostat", setpoint=21), [on, {"op": "thermostat", "node": 1, "celsius": 21}])
-        self.assertEqual(self.ops("thermostat", thermostat_on=True), [on])
-        self.assertEqual(self.ops("thermostat", thermostat_on=False),
+        self.assertEqual(self.ops("thermostat", switch=True), ("not_supported", "setpoint"))
+        self.assertEqual(self.ops("thermostat", switch=False),
                          [{"op": "thermostat", "node": 1, "celsius": 4}, {**on, "on": False}])
         self.assertEqual(self.ops("thermostat", setpoint=21, channel=1), ("invalid_arguments", "channel"))
-        for state in ({"setpoint": 21}, {"thermostat_on": True}):
-            self.assertEqual(self.ops("blind", **state), ("not_supported", *state))
+        self.assertEqual(self.ops("blind", setpoint=21), ("not_supported", "setpoint"))
         self.assertEqual(self.ops("blind", switch=True), ("not_supported", "switch"))
 
     def test_the_air_conditioning(self):
@@ -176,6 +175,8 @@ class ControlTests(_Rpc, McpHttpBase):
         self.rt.registry.set_user(LAMP, dtype="door")
         await self.refused("device_not_allowed")
         self.rt.registry.set_user(LAMP, dtype="light")
+        await self.refused("device_not_allowed")
+        await self.allow(LAMP)
         self.rt.alarm_engine = SimpleNamespace(uses_sensor=lambda node: node == LAMP)
         await self.refused("device_not_allowed")
         self.rt.alarm_engine = SimpleNamespace(uses_sensor=mock.Mock(side_effect=RuntimeError("synthetic")))
@@ -231,8 +232,8 @@ class ControlTests(_Rpc, McpHttpBase):
         await self.call(DEVICE, {"node": THERMOSTAT, "setpoint": 21})
         rows = self.history()
         self.assertEqual([(row["action"], row["target"], json.loads(row["detail"]), row["result"]) for row in rows], [
-            ("thermostat", "10", {"celsius": 21, "node": 10}, "ok"),
-            ("thermostat_power", "10", {"node": 10, "on": True}, "ok")])
+            ("thermostat", "10", {"celsius": 21, "node": 10}, None),
+            ("thermostat_power", "10", {"node": 10, "on": True}, None)])
         self.assertEqual({row["actor"] for row in rows}, {"mcp-client:" + self.client_id})
 
     async def test_a_command_that_fails_stops_the_rest(self):
@@ -243,7 +244,44 @@ class ControlTests(_Rpc, McpHttpBase):
             result = await self.call(DEVICE, {"node": THERMOSTAT, "setpoint": 21})
             self.assertEqual(result["structuredContent"]["error"]["code"], "command_failed")
             self.assertEqual(len(self.sent), 1)
-        self.assertEqual({row["result"] for row in self.history()}, {"error: not sent"})
+        self.assertEqual([row["result"] for row in self.history()],
+                         ["error: synthetic", None, "error: no device connected", None])
+
+    async def test_nothing_is_sent_without_its_row_in_the_history(self):
+        await self.allow(THERMOSTAT)
+        real, allowed_rows = store_sql.append_audit, 0
+
+        def append(engine, **row):
+            nonlocal allowed_rows
+            if row["action"].startswith("thermostat"):
+                if not allowed_rows:
+                    raise OSError("synthetic")
+                allowed_rows -= 1
+            return real(engine, **row)
+
+        with mock.patch.object(store_sql, "append_audit", append), self.assertLogs("hestia.proxy", "WARNING"):
+            for allowed_rows, code, sent in ((0, "unavailable", 0), (1, "command_failed", 1)):
+                self.sent.clear()
+                result = await self.call(DEVICE, {"node": THERMOSTAT, "setpoint": 21})
+                self.assertEqual(result["structuredContent"]["error"]["code"], code)
+                self.assertEqual(len(self.sent), sent)
+
+    async def test_a_mark_taken_away_between_two_commands_stops_the_second(self):
+        for written, code in ((1, "device_not_allowed"), (2, "command_failed")):
+            await self.allow(THERMOSTAT)
+            self.sent.clear()
+            real, rows = mcp_control._recorded, []
+
+            async def recorded(rt, actor, target, op, result=None):
+                rows.append(result)
+                if len(rows) == written:
+                    rt.registry.set_assistant(target, False)
+                return await real(rt, actor, target, op, result)
+
+            with mock.patch.object(mcp_control, "_recorded", recorded):
+                result = await self.call(DEVICE, {"node": THERMOSTAT, "setpoint": 21})
+            self.assertEqual(result["structuredContent"]["error"]["code"], code)
+            self.assertEqual((len(self.sent), rows), (written - 1, [None] * written + ["cancelled"]))
 
     async def test_the_limit_per_hour(self):
         await self.allow(LAMP)

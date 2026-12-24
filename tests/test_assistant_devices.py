@@ -36,6 +36,16 @@ class RegistryTests(unittest.TestCase):
         for value in (1, "true", None, False):
             self.assertFalse(assistant_allowed(Registry("unused.json", {"5": {"assistant": value}}), 5))
 
+    def test_a_type_that_cannot_be_allowed_takes_the_mark_away_for_good(self):
+        for change in (lambda registry: registry.set_user(5, dtype="door"),
+                       lambda registry: registry.observe(5, "door", "high")):
+            registry = Registry("unused.json", {"5": {"type": "light", "assistant": True}})
+            registry.observe(5, "blind", "high")
+            self.assertTrue(assistant_allowed(registry, 5))
+            change(registry)
+            registry.set_user(5, dtype="light")
+            self.assertFalse(assistant_allowed(registry, 5))
+
     def test_the_two_marks_of_the_air_conditioning_do_not_remove_each_other(self):
         registry = Registry("unused.json")
         registry.set_assistant(KLIMA_KEY, True)

@@ -1788,13 +1788,16 @@ async def _ir_worker(rt) -> None:
     Disabled (no queue) → returns at once, like the other opt-in tasks. A transmit error never kills the
     loop (``CancelledError`` is a ``BaseException`` so cancellation still propagates and the task ends
     cleanly). Because ONE worker owns the port, a cancelled control-op request can never leave a second
-    transmit running concurrently — the worker simply moves on once the current transmit returns."""
+    transmit running concurrently — the worker simply moves on once the current transmit returns. A request cancelled
+    while it still waited in the queue is not transmitted."""
     queue = rt.ir_queue
     if queue is None:                                 # Flipper IR disabled -> nothing to drain
         return
     loop = asyncio.get_running_loop()
     while True:
         ir_file, button, future = await queue.get()
+        if future is not None and future.cancelled():
+            continue                                  # its caller gave up and was told that it failed: too late to send
         try:
             await loop.run_in_executor(
                 None, lambda i=ir_file, b=button: flipper.transmit_ir(i, b, device=FLIPPER_DEV))

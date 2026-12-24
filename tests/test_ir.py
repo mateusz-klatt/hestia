@@ -240,6 +240,9 @@ class IrWorkerTests(unittest.IsolatedAsyncioTestCase):
             if file == "/bad.ir":
                 raise FlipperError("nope")
 
+        given_up = asyncio.get_running_loop().create_future()
+        given_up.cancel()
+        rt.ir_queue.put_nowait(("/late.ir", "W", given_up))       # its caller was told that it failed → never sent
         rt.ir_queue.put_nowait(("/bad.ir", "X", None))            # rule action (no future) that fails
         rt.ir_queue.put_nowait(("/good.ir", "Z", None))           # rule action (no future) that succeeds
         rt.ir_queue.put_nowait(("/ok.ir", "Y", done))             # FIFO after both → resolves last

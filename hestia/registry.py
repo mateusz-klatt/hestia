@@ -49,6 +49,13 @@ def is_inactive(registry, key, *, include_pending: bool = False) -> bool:
 ASSISTANT_TYPES = frozenset({"light", "blind", "thermostat", "plug"})
 
 
+def _set_type(entry, dtype) -> None:
+    """A type that assistants may not control also takes the mark away: the list of devices would no longer show it."""
+    entry["type"] = dtype
+    if dtype not in ASSISTANT_TYPES:
+        entry.pop("assistant", None)
+
+
 def assistant_allowed(registry, key) -> bool:
     """Whether an admin allowed assistants to control the device (a node id, or :data:`KLIMA_KEY`). The mark alone:
     whether the device may be controlled right now is for :func:`hestia.proxy.assistant_targets`."""
@@ -186,7 +193,7 @@ class Registry:
             prior_type = entry.get("type")
             if dtype != "unknown" or prior_type in (None, "unknown"):
                 if entry.get("type") != dtype or entry.get("confidence") != confidence:
-                    entry["type"] = dtype
+                    _set_type(entry, dtype)
                     entry["confidence"] = confidence
                     self.dirty = True
                     changed = True
@@ -216,7 +223,7 @@ class Registry:
         if room is not None:
             entry["room"] = room
         if dtype is not None:
-            entry["type"] = dtype
+            _set_type(entry, dtype)
             entry["confidence"] = "confirmed"
             entry["type_confirmed"] = True
         if exclude_from_all is not None:

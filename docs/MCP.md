@@ -336,7 +336,7 @@ of those except `receipt_add` also `readOnlyHint: true` and `idempotentHint: tru
 | `receipt_add` | See [Adding receipts](#adding-receipts) | Whether a draft was created, the sum of its lines, the difference from the total, and warnings |
 | `alarm_status` | none | Mode, effective armed state, household and per-member presence, last event, why Auto mode cannot arm, which members it does not count |
 | `device_status` | none | The devices with their state. See [Reading devices](#reading-devices) |
-| `device_set` | `node` and one of `switch` (with `channel` for a double switch), `level`, `setpoint`, `thermostat_on` | What was sent. See [Controlling devices](#controlling-devices) |
+| `device_set` | `node` and one of `switch` (with `channel` for a double switch), `level`, `setpoint` | What was sent. See [Controlling devices](#controlling-devices) |
 | `air_conditioning_set` | `on`, and with `true` also `mode` and `temperature` | What was sent |
 | `automations_list` | none | Each automation's id, whether it is on, its trigger and its version, and the devices an automation can use, with their names |
 | `automation_get` | `id` | The whole automation, its version, the fields that cannot be changed here, and the time zone of its times |
@@ -391,13 +391,17 @@ devices of an unknown type and everything that the alarm uses, also for an admin
 
 - **A target state, not "switch over".** `device_set` takes one device and the state it should have, so a repeated
   call does no harm. `level` is 0 (closed or dark) to 99, `setpoint` is 4 to 28 °C and also turns the thermostat on.
-  Turning a thermostat off first sets it to 4 °C, as the web page does.
+  `switch: false` turns a thermostat off and first sets it to 4 °C, as the web page does. Only a `setpoint` turns it
+  on again.
 - **Checked on every call.** The tick, the type, the alarm and the permission are asked again right before sending. If
-  the alarm cannot be asked, nothing is sent. Taking the tick away works at once.
+  the alarm cannot be asked, nothing is sent. Taking the tick away works at once. A device that gets a type which cannot
+  be ticked loses its tick.
 - **Sent, not confirmed.** `confirmed` is always false: Hestia knows that it sent the command, not that the device did
-  it. If a part fails, the answer is `command_failed` and the rest is not sent.
+  it. If a part fails, the answer is `command_failed` and the rest is not sent. The device may still have got the part
+  that failed.
 - **At most 60 calls an hour** for each connection (`too_many_commands`). The count starts again with a restart.
-- **In the history.** Every command is in the activity log with the client as the actor.
+- **In the history.** Every command is in the activity log with the client as the actor. The row is written first, and
+  without it nothing is sent. A second row follows only if the command failed.
 - **No texts from strangers.** A client that controls devices cannot read the budget or receipts, because a bank
   transfer or a receipt can contain text that an assistant takes for an instruction. This holds for the client, not for
   the assistant: another client or connector in the same conversation can still bring such text in. So let the
