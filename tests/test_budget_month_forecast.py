@@ -15,7 +15,7 @@ from hestia.budget import analytics_views as views
 from hestia.budget import forecast as commitments
 from hestia.budget import money, month_budget, recurring
 from hestia.budget.loan_references import loan_reference_candidates
-from hestia.budget.month_forecast import MonthForecast
+from hestia.budget.month_forecast import MonthForecast, without_closed_series
 from hestia.budget.mortgage_reminders import MortgageSchedule
 from tests.test_budget_analytics_views import ProjectionCase
 from tests.test_budget_money import account as money_account, balance
@@ -974,6 +974,51 @@ class StoreTests(ProjectionCase):
         self.store.set_account_closed("owner", self.accounts["a"], True, actor="owner")
         self.assertEqual(self.projected(), ([], [], []))
         self.assertEqual(self.store.forecast("owner")["summary"]["lapsed_recurring_count"], 0)
+        self.now = noon("2026-12-20")
+        self.assertEqual(self.store.forecast("owner")["summary"]["lapsed_recurring_count"], 0)
+
+    def pay_from(self, account, amount, day, name, *, title=None):
+        reference = f"{account}-{name}-{day}-{amount}"
+        self.add_transaction(account, reference, amount=amount, booking_date=day, transaction_date=day, currency="PLN",
+                             credit_debit_indicator="DBIT", remittance_information=[title or reference])
+        self.metadata(account, reference, {"creditor_name": name})
+        self.annotation(account=account, reference=reference, category_id=self.categories["food"], kind="expense")
+
+    def close_the_old_account(self):
+        """The series of the tests ran on account a. Account b is open."""
+        self.now = noon("2026-11-25")
+        with self.sessions.begin() as session:
+            session.get(db.BudgetAccount, self.accounts["b"]).enabled = True
+        self.store.set_account_closed("owner", self.accounts["a"], True, actor="owner")
+
+    def test_a_loan_named_after_its_title_goes_on_from_an_open_account(self):
+        for day in ("2026-08-14", "2026-09-14", "2026-10-14"):
+            self.pay_from("a", "900", day, "Synthetic bank", title="Loan repayment")
+        self.close_the_old_account()
+        self.assertEqual(self.projected()[:2], ([], []))
+        self.pay_from("b", "900", "2026-11-14", "Bank with another name", title="Loan repayment")
+        views.clear_projection_cache()
+        forecast, cashflow, _ = self.projected()
+        self.assertEqual(("2026-12-14" in forecast, cashflow[-2:]), (True, ["2026-12-14", "2027-01-14"]))
+        self.now = noon("2026-12-02")
+        self.assertEqual(self.projected()[2], ["2026-12-14"])
+
+    def test_a_series_of_its_own_doesnt_keep_the_closed_one(self):
+        self.close_the_old_account()
+        for day in ("2026-08-22", "2026-09-22", "2026-10-22", "2026-11-22"):
+            self.pay_from("b", "300", day, "Synthetic gym")
+        views.clear_projection_cache()
+        self.assertEqual(self.projected()[:2], (["2026-12-22"], ["2026-12-22", "2027-01-22"]))
+
+    def test_one_payment_keeps_one_closed_series(self):
+        _, hint = series("Gym", "300", "2026-08-20", "2026-09-20", "2026-10-20")
+        _, twin = series("Gym", "300", "2026-08-21", "2026-09-21", "2026-10-21", account="acc-c")
+        paid = tx("new", "300", "2026-11-20", account="acc-b", name="Gym")
+        closed = frozenset({"acc-a", "acc-c"})
+        kept = without_closed_series((hint, twin), [paid], closed)
+        self.assertEqual([item.matching_only for item in kept], [False, True])
+        named = replace(hint, receipt_label=True)
+        self.assertEqual(without_closed_series((named,), [], closed), (named,))
 
     def test_a_series_goes_on_if_an_open_account_has_paid_it_since(self):
         self.now = noon("2026-11-25")
