@@ -387,6 +387,9 @@ const en = {
   "auto.edit": "Edit",
   "auto.delete": "Delete",
   "auto.deleteConfirm": "Delete rule {id}?",
+  "auto.changed": "Not done, because this automation was changed in the meantime.",
+  "auto.loadNew": "Load the new version",
+  "auto.gone": "This automation was deleted in the meantime. If you save it, it will be added again.",
   "auto.unavailable": "(automations unavailable)",
   // One-line trigger summaries in the rules table. Terse + technical: only the connective WORDS are
   // localised — field names, ops (eq/lt/…), cron exprs, MACs, node ids + sun events stay verbatim.

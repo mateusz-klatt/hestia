@@ -205,10 +205,10 @@ describe("fetchAutomations", () => {
   });
 
   it("returns the rule list on 2xx", async () => {
-    vi.stubGlobal("fetch", () =>
-      Promise.resolve({ ok: true, json: () => Promise.resolve({ automations: [{ id: "r1" }] }) }),
-    );
+    const fetched = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({ automations: [{ id: "r1" }] }) });
+    vi.stubGlobal("fetch", fetched);
     expect(await fetchAutomations()).toEqual([{ id: "r1" }]);
+    expect(fetched).toHaveBeenCalledWith(expect.anything(), { headers: { "X-Hestia-Contract-Version": "0.123.0" } });
   });
 
   it("returns [] when the list key is absent", async () => {
@@ -443,15 +443,18 @@ describe("postRule / deleteRule", () => {
     expect(await postRule({})).toEqual({ ok: false, status: 503, body: null });
   });
 
-  it("deleteRule POSTs the id", async () => {
-    const seen: { body: unknown }[] = [];
-    vi.stubGlobal("fetch", (_url: unknown, init: { body?: unknown } = {}) => {
-      seen.push({ body: init.body });
+  it("deleteRule POSTs the id, and the version if it is known", async () => {
+    const seen: { body: unknown; headers: unknown }[] = [];
+    vi.stubGlobal("fetch", (_url: unknown, init: { body?: unknown; headers?: unknown } = {}) => {
+      seen.push({ body: init.body, headers: init.headers });
       return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ ok: true }) });
     });
     const res = await deleteRule("r1");
     expect(res.ok).toBe(true);
     expect(seen[0]?.body).toBe(JSON.stringify({ id: "r1" }));
+    await deleteRule("r1", "v1");
+    expect(seen[1]?.body).toBe(JSON.stringify({ id: "r1", expected_version: "v1" }));
+    expect(seen[1]?.headers).toEqual({ "Content-Type": "application/json", "X-Hestia-Contract-Version": "0.123.0" });
   });
 });
 

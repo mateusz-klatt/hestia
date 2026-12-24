@@ -47,11 +47,12 @@ import {
   unenrollAlarmDevice,
   whoami,
 } from "./api/client";
-import type { DeviceInfo } from "./api/types";
+import type { DeviceInfo, Rule } from "./api/types";
 import { canControlAlarmUi, canShowAlarmUi, mountAlarm, type AlarmHandle } from "./alarm";
 import { mountPresenceHistory } from "./presence-history";
 import { renderAuditFeed } from "./audit";
 import { renderAutomations } from "./automations";
+import { ruleEditor } from "./rule-editor";
 import { renderActions } from "./controls";
 import { renderDbStats } from "./dbstats";
 import { keepEventStream } from "./event-stream";
@@ -330,73 +331,39 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
 
   // ---- Automations editor -------------------------------------------------
   const autoRows = el("auto-rows");
-  const ruleStatus = el("rule-status");
+  const editor = ruleEditor({
+    json: ruleJson,
+    status: el("rule-status"),
+    form: () => ruleFormHandle,
+    postRule,
+    reload: loadAutomations,
+  });
 
-  const RULE_TEMPLATE = {
-    id: "my-rule",
-    enabled: true,
-    modes: ["proxy", "standalone"],
-    debounce: 0,
-    trigger: { type: "scene", node: 0, scene_id: 1 },
-    conditions: [],
-    actions: [{ op: "switch", node: 0, on: true }],
-  };
-
-  function setRuleStatus(text: string, isErr: boolean): void {
-    ruleStatus.textContent = text;
-    ruleStatus.className = isErr ? "status err" : "status";
-  }
-
-  async function loadAutomations(): Promise<void> {
-    if (!isAdmin) return; // the automations editor lives only in the admin-only Advanced view
+  async function loadAutomations(): Promise<Rule[] | null> {
+    if (!isAdmin) return null; // the automations editor lives only in the admin-only Advanced view
     const rules = await fetchAutomations();
     if (rules === null) {
       autoRows.replaceChildren();
-      setRuleStatus(t("auto.unavailable"), true);
-      return;
+      editor.setStatus(t("auto.unavailable"), true);
+      return null;
     }
     renderAutomations(autoRows, rules, {
       reload: () => {
         void loadAutomations();
       },
-      onEdit: (rule) => {
-        // Always seed the JSON textarea first (the authoritative copy), THEN ask the wizard to
-        // reconstruct itself from the rule — it falls back to raw-only if it can't represent it.
-        ruleJson.value = JSON.stringify(rule, null, 2);
-        ruleFormHandle?.loadRule(rule);
-        setRuleStatus(t("rule.editing", { id: rule.id }), false);
-      },
+      onEdit: editor.edit,
       postRule,
       deleteRule,
       confirm: (message) => window.confirm(message),
     });
+    return rules;
   }
 
-  el("rule-template").addEventListener("click", () => {
-    ruleJson.value = JSON.stringify(RULE_TEMPLATE, null, 2);
-    ruleFormHandle?.reset(); // a fresh template → clear the wizard + re-enable Build JSON
-    setRuleStatus(t("rule.templateLoaded"), false);
-  });
+  el("rule-template").addEventListener("click", editor.template);
 
   el("save-rule").addEventListener("click", () => {
-    void (async () => {
-      if (!isAdmin) return; // admin-only surface (the button lives in the hidden Advanced view; backend also rejects)
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(ruleJson.value);
-      } catch (e) {
-        setRuleStatus(t("rule.invalidJson", { msg: e instanceof Error ? e.message : t("rule.errGeneric") }), true);
-        return;
-      }
-      const res = await postRule(parsed);
-      if (res.ok) {
-        setRuleStatus(t("rule.saved"), false);
-        ruleJson.value = "";
-        void loadAutomations();
-      } else {
-        setRuleStatus(res.body?.error ?? t("rule.error", { status: res.status }), true);
-      }
-    })();
+    // admin-only surface (the button lives in the hidden Advanced view; backend also rejects)
+    if (isAdmin) void editor.save();
   });
 
   // Server-Sent Events: live state / globals patches + discovery deltas. The stream comes back by itself

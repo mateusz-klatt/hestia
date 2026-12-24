@@ -38,12 +38,31 @@ export interface AutomationsDeps {
   reload: () => void;
   onEdit: (rule: Rule) => void;
   postRule: (payload: unknown) => Promise<RuleResult>;
-  deleteRule: (id: string) => Promise<RuleResult>;
+  deleteRule: (id: string, version?: string) => Promise<RuleResult>;
   confirm: (message: string) => boolean;
 }
 
 function ruleError(result: RuleResult): string {
   return result.body?.error ?? msg("auto.error", { status: result.status });
+}
+
+/** The rule as the server takes it: the version of a rule isn't part of it. */
+export function savable(rule: Rule): Omit<Rule, "version"> {
+  const copy: Omit<Rule, "version"> & { version?: string } = { ...rule };
+  delete copy.version;
+  return copy;
+}
+
+/** Say that somebody else has changed the rule, and offer the new version. */
+export function showConflict(status: HTMLElement, load: () => void): void {
+  const button = rowButton(msg("auto.loadNew"), "auto-load-new");
+  button.style.marginLeft = "0.3rem";
+  button.addEventListener("click", load);
+  const text = document.createElement("span");
+  text.setAttribute("role", "alert");
+  status.className = "status err";
+  status.replaceChildren(text, button);
+  text.textContent = msg("auto.changed");
 }
 
 /** `label` → `data-label`, the cell's heading in the mobile card layout (thead hidden — see style.css). */
@@ -95,6 +114,10 @@ function automationRow(rule: Rule, deps: AutomationsDeps): HTMLTableRowElement {
     status.textContent = msg;
     status.className = "status err";
   };
+  const showRefused = (res: RuleResult): void => {
+    if (res.status === 409) showConflict(status, deps.reload);
+    else showError(ruleError(res));
+  };
 
   edit.addEventListener("click", () => {
     deps.onEdit(rule);
@@ -107,9 +130,9 @@ function automationRow(rule: Rule, deps: AutomationsDeps): HTMLTableRowElement {
     del.disabled = true;
     void (async () => {
       try {
-        const res = await deps.deleteRule(rule.id);
+        const res = await deps.deleteRule(rule.id, rule.version);
         if (res.ok) deps.reload(); // success rebuilds the list
-        else showError(ruleError(res));
+        else showRefused(res);
       } catch {
         showError(msg("ctl.error"));
       } finally {
@@ -130,11 +153,12 @@ function automationRow(rule: Rule, deps: AutomationsDeps): HTMLTableRowElement {
     const want = en.checked;
     void (async () => {
       try {
-        const res = await deps.postRule({ ...rule, enabled: want });
+        const based = rule.version === undefined ? {} : { expected_version: rule.version };
+        const res = await deps.postRule({ ...savable(rule), enabled: want, ...based });
         if (res.ok) deps.reload();
         else {
           en.checked = rule.enabled; // revert the box, surface the error
-          showError(ruleError(res));
+          showRefused(res);
         }
       } catch {
         en.checked = rule.enabled;

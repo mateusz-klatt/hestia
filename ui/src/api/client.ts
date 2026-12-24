@@ -56,6 +56,8 @@ export const ALARM_CONTRACT_VERSION = "0.90.0";
 /** Alarm settings with silent_device_threshold_s, plus the presence-device list and unenroll. */
 export const ALARM_DEVICES_CONTRACT_VERSION = "0.94.0";
 const ALARM_ACK_ALL_CONTRACT_VERSION = "0.103.0";
+/** The version of each automation, for `expected_version`. */
+const AUTOMATION_VERSION_CONTRACT_VERSION = "0.123.0";
 /** Why Auto mode is idle and whom it doesn't count (alarm status), and leaving a member out. */
 export const ALARM_MEMBERS_CONTRACT_VERSION = "0.104.0";
 const PRESENCE_HISTORY_CONTRACT_VERSION = "0.106.0";
@@ -167,7 +169,9 @@ export async function postName(payload: NamePayload): Promise<NameResult> {
 /** GET `/api/automations`; the rule list, or `null` on any load failure. */
 export async function fetchAutomations(): Promise<Rule[] | null> {
   try {
-    const response = await fetch(apiUrl("automations"));
+    const response = await fetch(apiUrl("automations"), {
+      headers: { [CONTRACT_HEADER]: AUTOMATION_VERSION_CONTRACT_VERSION },
+    });
     if (!response.ok) return null;
     const data = (await response.json()) as { automations?: Rule[] };
     return data.automations ?? [];
@@ -352,7 +356,7 @@ async function postRuleJson(path: string, payload: unknown): Promise<RuleResult>
   try {
     const response = await fetch(apiUrl(path), {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", [CONTRACT_HEADER]: AUTOMATION_VERSION_CONTRACT_VERSION },
       body: JSON.stringify(payload),
     });
     let body: RuleResult["body"] = null;
@@ -372,9 +376,9 @@ export function postRule(payload: unknown): Promise<RuleResult> {
   return postRuleJson("automations", payload);
 }
 
-/** POST `/api/automations/delete` to remove a rule by id. */
-export function deleteRule(id: string): Promise<RuleResult> {
-  return postRuleJson("automations/delete", { id });
+/** POST `/api/automations/delete` to remove a rule by id, but only if it still has the given version. */
+export function deleteRule(id: string, version?: string): Promise<RuleResult> {
+  return postRuleJson("automations/delete", version === undefined ? { id } : { id, expected_version: version });
 }
 
 export interface WhoAmI {
