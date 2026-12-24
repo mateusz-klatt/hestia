@@ -5,6 +5,7 @@ import type { BudgetApi } from "../api";
 import { formatAmount, formatCents, formatEstimate, roundToCents } from "../model";
 import type { BudgetAccount, BudgetConnection } from "../model";
 import { formatDay } from "../payslips_model";
+import { StatusLine } from "../status_line";
 import { ForecastScheduleLink } from "./forecast_schedule_link";
 import { FORECAST_CONFIDENCE_KEYS, accountName, compareCurrencies, isScheduledForecastItem, isZero, labelOf, monthLabel, mortgageCurrencies,
   parseScaledInt, validCurrency } from "./model";
@@ -355,7 +356,7 @@ export function ForecastView({ api, accounts, connections = [], locale, revision
       {shown.state === "loading" ? <p className="budget-muted" role="status">{t("budget.forecast.loading")}</p> : null}
       {shown.state === "error" ? <p className="budget-notice" role="alert">{t("budget.forecast.error")}</p> : null}
       {shown.state === "limit" ? <p className="budget-notice" role="alert">{t("budget.forecast.limit")}</p> : null}
-      {linkSaved ? <p className="budget-notice" role="status">{t("budget.forecast.scheduleLinked")}</p> : null}
+      <StatusLine text={linkSaved ? t("budget.forecast.scheduleLinked") : null} />
       {manualEnabled ? (
         <form className="budget-rule-editor" onSubmit={(event) => {
           event.preventDefault();

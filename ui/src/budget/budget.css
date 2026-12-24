@@ -118,6 +118,8 @@
 }
 
 .budget-status { color: var(--fg-soft); }
+/* Without text it takes no room, not even the gap of a grid. Hiding it would hide it from screen readers, too. */
+.budget-status-region:empty { position: absolute; }
 .budget-notice {
   border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
   border-inline-start: 4px solid var(--accent);
