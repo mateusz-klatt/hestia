@@ -202,7 +202,7 @@ The result is `final` once `waiting_for` is empty:
 
 ### Money flow of the accounts
 
-`GET /api/budget/analytics/money-flow?period=YYYY-MM` (contract `0.119.0`, #563) shows for each selected account what came in, what went out and where it went. Without `period` it is the current month, and a month in the future gives `400`. It reads the stored ledger and makes no bank request. The web page "Money flow" under "More" shows the owner of the budget the lines of each person's current accounts (`holders`), how much their accounts changed since the first of the month and of the year, and every account with its balances and the check. No app shows any of it. `hestia/budget/money_flow.py`
+`GET /api/budget/analytics/money-flow?period=YYYY-MM` (contract `0.119.0`, #563) shows for each selected account what came in, what went out and where it went. Without `period` it is the current month, and a month in the future gives `400`. It reads the stored ledger and makes no bank request. The web page "Money flow" under "More" shows the owner of the budget, and everybody with the permission `budget.view` for it, the lines of each person's current accounts (`holders`), how much their accounts changed since the first of the month and of the year, and every account with its balances and the check. No app shows any of it. `hestia/budget/money_flow.py`
 
 **Each payment is listed once, on its own account**
 

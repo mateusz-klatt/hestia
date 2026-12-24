@@ -213,6 +213,8 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         for operation, params in reads.items():
             response = await self.get(analytics_api.PREFIX + "/" + operation, member, params)
             self.assertEqual(response.status, 200, f"{operation}: {await response.text()}")
+        flow = await (await self.get(analytics_api.PREFIX + "/money-flow", member, {"period": PERIOD})).json()
+        self.assertEqual([item["account_id"] for item in flow["accounts"]], [self.owner_account])
         by_keys = await self.post(analytics_api.PREFIX + "/transactions-by-keys", {
             "row_keys": [self.owner_account + "/owner-entry"],
         }, {**member, "Origin": ORIGIN})
@@ -226,6 +228,7 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("connections", {action for _o, _a, action, _after in rows})
         self.assertIn("analytics/transactions", {action for _o, _a, action, _after in rows})
         self.assertIn("analytics/money", {action for _o, _a, action, _after in rows})
+        self.assertIn("analytics/money-flow", {action for _o, _a, action, _after in rows})
         count = len(rows)
         await self.get(api.PREFIX + "/connections", member)
         self.assertEqual(len(self.audit_rows()), count)  # throttled inside the 60-second window
