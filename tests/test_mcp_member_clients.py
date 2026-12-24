@@ -226,6 +226,16 @@ class MemberClientTests(_Members, McpServiceBase):
                 with self.assertRaises(RuntimeError):
                     self.allow("member", connect=False)
                 self.assert_works(access_token)
+        # With two clients, the record of the first is already written when the second one fails.
+        second_id, secret = self.credentials("member")
+        second = self.connect(second_id, secret, "member")[0]["access_token"]
+        failure = [mock.DEFAULT, RuntimeError("synthetic failure")]
+        with (mock.patch.object(store_sql, "append_audit_in_session", wraps=store_sql.append_audit_in_session,
+                                side_effect=failure) as append, self.assertRaises(RuntimeError)):
+            self.allow("member", connect=False)
+        self.assertEqual(append.call_count, 2)
+        for token in (access_token, second):
+            self.assert_works(token)
         self.allow("member", "ioc.view")
         self.assert_works(access_token)
         self.assertEqual(self.audit_rows(), [])
@@ -342,7 +352,10 @@ class MemberHttpTests(_Members, _Base):
         store_sql.append_audit(self.engine, actor="admin", action="mcp_client_revoke", target=by_hand, ts=time.time())
         self.allow("other", "system.audit.view")
         self.allow("member", connect=False)
-        for user, targets in (("admin", [lost, by_hand]), ("other", [by_hand])):
+        # Another action with the same detail says nothing about anybody's permissions.
+        store_sql.append_audit(self.engine, actor="admin", action="name", target="7", ts=time.time(),
+                               detail=mcp_oauth.REASON_PERMISSION)
+        for user, targets in (("admin", ["7", lost, by_hand]), ("other", ["7", by_hand])):
             with self.subTest(user=user):
                 events = (await self.answer(await self.get("/api/audit", user)))["events"]
                 self.assertEqual([event["target"] for event in events], targets)
