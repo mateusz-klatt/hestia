@@ -179,14 +179,16 @@ describe("receipt devices", () => {
     client.revokeReceiptDevice.mockImplementationOnce(() => ok({ ok: true, presence_kept: true }));
     client.revokeReceiptDevice.mockImplementationOnce(() => ok({ ok: true, presence_kept: false }));
     await render(client);
+    const region = host.querySelector('[role="status"]');  // Screen readers need it there before the text.
     const notice = () => host.querySelector('[role="status"]')?.textContent;
-    expect(notice()).toBeUndefined();
+    expect(notice()).toBe("");
     await act(async () => { button("Revoke").click(); await Promise.resolve(); });
     expect(notice()).toBe("Vesta no longer has any budget access. It still counts in the alarm’s presence detection; "
       + "only an alarm manager can remove it there.");
     expect([...host.querySelectorAll("li")].map((row) => row.textContent)).toEqual(["PixelRevoke"]);
     await act(async () => { button("Revoke").click(); await Promise.resolve(); });
-    expect(notice()).toBeUndefined();
+    expect(notice()).toBe("");
+    expect(host.querySelector('[role="status"]')).toBe(region);
     expect(host.querySelector("li")).toBeNull();
   });
 

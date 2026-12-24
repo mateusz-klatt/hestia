@@ -370,6 +370,7 @@ describe("certain receipt matches", () => {
       ok({ receipt: receiptDetail(empty), candidates: [] }));
 
     await renderReceipts(clients, allowed);
+    expect(host.querySelectorAll(".budget-status-region:empty")).toHaveLength(2);
     await click(inputByName("select_all_loaded"));
     await click(button("Confirm selected (2)"));
     const modal = dialog();

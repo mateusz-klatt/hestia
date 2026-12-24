@@ -114,6 +114,7 @@ import type {
   ReceiptStatusFilter,
   ReceiptSummary,
 } from "./receipts_model";
+import { StatusLine } from "./status_line";
 
 type AccessBarrier = (result: { ok: boolean; status?: number; error?: string }) => boolean;
 type ReceiptAccessBarrier = (result: Parameters<AccessBarrier>[0], options?: { explicitDisabledOnly?: boolean }) => boolean;
@@ -2205,14 +2206,10 @@ export function ReceiptsView({
           </div>
         ) : null}
       </header>
-      {gmailEligible && gmailSyncActive ? (
-        <p className="budget-notice" role="status">{t("budget.receipts.gmailRetryRunning")}</p>
-      ) : gmailNotice !== null ? (
-        <p className={gmailNotice.kind === "error" ? "budget-error" : "budget-notice"}
-          role={gmailNotice.kind === "error" ? "alert" : "status"}>
-          {t(gmailNotice.key)}
-        </p>
-      ) : null}
+      <StatusLine text={gmailEligible && gmailSyncActive ? t("budget.receipts.gmailRetryRunning")
+        : gmailNotice?.kind === "info" ? t(gmailNotice.key) : null} />
+      {gmailNotice?.kind === "error" && !(gmailEligible && gmailSyncActive)
+        ? <p className="budget-error" role="alert">{t(gmailNotice.key)}</p> : null}
 
       <form className="budget-range" onSubmit={(event) => { event.preventDefault(); commitFilter(draftRef.current); }}>
         <label>
@@ -2324,7 +2321,7 @@ export function ReceiptsView({
         </p>
       ) : null}
       {validReceiptDateRange(draft) ? null : <p className="budget-notice" role="alert">{t("budget.main.badRange")}</p>}
-      {notice === null ? null : <p className="budget-notice" role="status">{notice}</p>}
+      <StatusLine text={notice} />
 
       {listState.kind === "loading" ? <p className="budget-muted" role="status">{t("budget.receipts.loading")}</p> : null}
 

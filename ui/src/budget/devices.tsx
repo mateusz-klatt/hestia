@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { t } from "../i18n";
 import type { BudgetApi, BudgetResult, ReceiptDevice, ReceiptPair } from "./api";
 import { qrMatrix } from "./qr";
+import { StatusLine } from "./status_line";
 
 type DeviceApi = Pick<BudgetApi, "receiptDevices" | "pairReceiptDevice" | "cancelReceiptPairCode" | "revokeReceiptDevice">;
 type AccessBarrier = (result: { ok: boolean; status?: number; error?: string }, listing?: boolean) => boolean;
@@ -179,7 +180,7 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
           onClick={() => { void run(api.pairReceiptDevice, setPairing, t("budget.devices.pairError")); }}>{t("budget.devices.add")}</button>
       </header>
       {error === "" ? null : <p className="budget-notice" role="alert">{error}</p>}
-      {notice === "" ? null : <p className="budget-notice" role="status">{notice}</p>}
+      <StatusLine text={notice === "" ? null : notice} />
       {pairing === null ? null : (
         <div className="budget-pair">
           <p className="budget-muted">{t("budget.devices.code")}</p>
