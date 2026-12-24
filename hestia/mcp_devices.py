@@ -1,0 +1,85 @@
+"""The remote MCP tool that reads the home's devices. It changes nothing.
+
+It has a scope of its own, because what lamps, doors and plugs do can show whether somebody is at home: whoever
+connected an assistant before the scope existed did not agree to that. It also needs what ``/api/discovery`` needs,
+``ioc.view`` or, in the legacy phase, the admin role, checked in the same snapshot as the token, its grant, the client
+and the user (:func:`hestia.mcp_automations._authorize`).
+
+Only the fields named here leave Hestia (:data:`_STATE` and :func:`_device`). Left out on purpose:
+
+* whether a sensor detects motion, and when a sensor for motion or doors last reported (:data:`_TIMED`): that says
+  directly when somebody was there,
+* devices that an administrator marked inactive, as in the apps,
+* infrared files and buttons, addresses, and how sure Hestia is about the type.
+"""
+from __future__ import annotations
+
+from . import mcp_oauth
+from .mcp_automations import _reader, _require_current_accounts, _shown
+
+VIEW = "ioc.view"
+# The live fields of api_contract.DeviceInfo that are shown, under the names that automations use for them too.
+_STATE = ("level", "switch", "door", "setpoint", "thermostat_on", "temperature", "power_w", "energy_kwh")
+_MOTION = "motion"
+# The types whose last report is shown. Not those that report when somebody walks past or opens a door, and not
+# "unknown", which may be one of them.
+_TIMED = frozenset({"light", "blind", "thermostat", "plug", "smoke", "water"})
+_SENSORS = {"crib": ("crib_temp", "crib_humidity", "crib_temp_ts"),
+            "outdoor": ("outdoor_temp", "outdoor_humidity", "outdoor_temp_ts")}
+
+
+def _known(**fields) -> dict:
+    """The fields that have a value. False and 0 are values."""
+    return {name: _shown(value) for name, value in fields.items() if value is not None}
+
+
+def _device(node, entry) -> dict:
+    state = {name: entry[name] for name in _STATE}
+    channels = {str(channel): on for channel, on in (entry["endpoints"] or {}).items()}
+    timed = entry["type"] in _TIMED and entry[_MOTION] is None  # a user may have given a motion sensor another type
+    return {"node": int(node), **_known(
+        name=entry.get("name"), room=entry.get("room"), type=entry["type"], battery=entry["battery"],
+        channel_names=entry.get("endpoint_names") or None, last_seen=entry["last_seen"] if timed else None,
+        state=_known(**state, channels=channels or None))}
+
+
+def _air_conditioning(rt) -> "dict | None":
+    """What the last infrared command asked for, or None without an air conditioning."""
+    from . import proxy
+
+    if not proxy.KLIMA or proxy.is_inactive(rt.registry, proxy.KLIMA_KEY):
+        return None
+    sent = rt.state.klima
+    return {"confirmed": False, "last_command": _known(**sent) if sent else None}
+
+
+def _status(rt) -> dict:
+    from .proxy import _merged_discovery, globals_snapshot
+
+    _require_current_accounts()
+    readings = globals_snapshot(rt.state)
+    sensors = {name: _known(temperature=readings[temperature], humidity=readings[humidity], measured_at=readings[at])
+               for name, (temperature, humidity, at) in _SENSORS.items()}
+    return {"devices": [_device(node, entry) for node, entry in _merged_discovery(rt).items()],
+            "sensors": {name: reading for name, reading in sensors.items() if reading},
+            "air_conditioning": _air_conditioning(rt)}
+
+
+def tools(tool) -> tuple:
+    """The catalog entries, built with ``tool`` (:class:`hestia.mcp_tools.Tool`)."""
+    return (
+        tool(name="device_status", title="Home devices", scope=mcp_oauth.SCOPE_DEVICES_READ, permission=VIEW,
+             properties={}, run=_reader(_status),
+             description="The devices of the home with their name, room, type, battery (percent) and state. state is "
+                         "what Hestia last heard from the device, which can be a while ago. A field it does not know "
+                         "is missing: never guess it. level: 0 is closed or off, 99 is fully open or full brightness. "
+                         "switch and thermostat_on: true is on. door: open or closed. channels: whether each channel "
+                         "of a double switch is on, channel_names has their names. setpoint and temperature are in "
+                         "degrees Celsius, power_w in watts, energy_kwh is the total so far. last_seen (UTC) is when "
+                         "the gateway last mentioned the device, so it does not prove that the device works. Sensors "
+                         "for doors and motion do not have it, and motion is not shown at all. sensors: temperature "
+                         "and humidity (percent) of the crib and outdoor sensors, with the time in measured_at. "
+                         "air_conditioning: it reports nothing, so last_command is what Hestia last sent and "
+                         "confirmed is always false: somebody may have used the remote control since. null means "
+                         "that there is none. This tool cannot control anything."),
+    )

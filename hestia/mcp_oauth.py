@@ -56,6 +56,7 @@ SCOPE_BUDGET = "hestia.budget.read"
 SCOPE_HOME = "hestia.home.read"
 SCOPE_RECEIPTS_READ = "hestia.receipts.read"
 SCOPE_RECEIPTS = "hestia.receipts.write"
+SCOPE_DEVICES_READ = "hestia.devices.read"
 SCOPE_AUTOMATIONS_READ = "hestia.automations.read"
 SCOPE_AUTOMATIONS_WRITE = "hestia.automations.write"
 SCOPE_OFFLINE = "offline_access"
@@ -64,6 +65,7 @@ SCOPE_PERMISSIONS = {
     SCOPE_HOME: frozenset({"alarm.view"}),
     SCOPE_RECEIPTS_READ: frozenset({"budget.receipts.view"}),
     SCOPE_RECEIPTS: frozenset({"budget.receipts.add"}),
+    SCOPE_DEVICES_READ: frozenset({"ioc.view"}),
     SCOPE_AUTOMATIONS_READ: frozenset({"ioc.configure"}),
     SCOPE_AUTOMATIONS_WRITE: frozenset({"ioc.configure"}),
     SCOPE_OFFLINE: frozenset(),
@@ -76,6 +78,8 @@ SCOPE_DESCRIPTIONS = {
     SCOPE_RECEIPTS: "Write to Hestia: add receipts and invoices to your budget as drafts. You confirm each one "
                     "in Hestia. The photo or PDF goes to the assistant's provider, never to Hestia, so cover "
                     "card numbers first.",
+    SCOPE_DEVICES_READ: "Read the state of your home's devices, such as lights, blinds, doors, heating and plugs, with their "
+                        "names and rooms and when each one last reported. This can show whether somebody is at home.",
     SCOPE_AUTOMATIONS_READ: "Read your home automations: what starts them, their conditions and what they do. "
                             "Includes the names of your devices and rooms.",
     SCOPE_AUTOMATIONS_WRITE: "Write to Hestia: change your home automations, which control blinds, heating, lights and "
@@ -86,7 +90,7 @@ SCOPE_DESCRIPTIONS = {
 SCOPES_SUPPORTED = tuple(SCOPE_PERMISSIONS)
 # Read scopes that didn't exist when the first clients were registered. Any client may ask for them: the user sees each
 # one on the consent page, and an existing connection keeps the scopes its user approved.
-ADDED_READ_SCOPES = frozenset({SCOPE_RECEIPTS_READ, SCOPE_AUTOMATIONS_READ})
+ADDED_READ_SCOPES = frozenset({SCOPE_RECEIPTS_READ, SCOPE_DEVICES_READ, SCOPE_AUTOMATIONS_READ})
 AUTH_METHODS = ("client_secret_basic", "client_secret_post")
 PRESETS = {
     "claude": ("https://claude.ai/api/mcp/auth_callback",),

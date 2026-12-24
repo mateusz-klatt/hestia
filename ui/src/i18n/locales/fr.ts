@@ -119,6 +119,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Rester connecté sans redemander votre accord. Vous pouvez révoquer l’accès à tout moment.",
   "mcp.scope.receiptsRead": "Lire vos tickets et factures, y compris le magasin, la date et le montant, et les rechercher par article. Les documents importés depuis Gmail ne sont pas inclus.",
   "mcp.scope.receipts": "Écrire dans Hestia : ajouter des tickets et des factures à votre budget sous forme de brouillons. Vous confirmez chacun dans Hestia. La photo ou le PDF est envoyé au fournisseur de l’assistant, jamais à Hestia : masquez d’abord les numéros de carte.",
+  "mcp.scope.devicesRead": "Lire l’état des appareils de votre maison, comme les lampes, les stores, les portes, le chauffage et les prises, avec leurs noms, leurs pièces et le moment de leur dernier signal. Cela peut révéler si quelqu’un est à la maison.",
   "mcp.scope.automationsRead": "Lire les automatisations de votre maison : ce qui les déclenche, leurs conditions et ce qu’elles font. Comprend les noms de vos appareils et de vos pièces.",
   "mcp.scope.automationsWrite": "Écrire dans Hestia : modifier les automatisations de votre maison, qui commandent les stores, le chauffage, les lumières et les interrupteurs, ou activer et désactiver une automatisation. Les changements s’appliquent immédiatement. Il n’est pas possible d’ajouter ni de supprimer des automatisations.",
   "mcp.secret": "Secret du client",

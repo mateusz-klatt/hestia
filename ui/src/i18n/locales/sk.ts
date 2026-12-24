@@ -119,6 +119,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Zostať pripojený bez ďalšej žiadosti o súhlas. Prístup môžete kedykoľvek odobrať.",
   "mcp.scope.receiptsRead": "Čítať vaše účtenky a faktúry vrátane obchodu, dátumu a sumy a vyhľadávať v nich podľa položiek. Doklady importované z Gmailu nie sú zahrnuté.",
   "mcp.scope.receipts": "Zapisovať do Hestie: pridávať účtenky a faktúry do vášho rozpočtu ako koncepty. Každý z nich potvrdíte v Hestii. Fotografiu alebo PDF dostane poskytovateľ asistenta, nikdy Hestia, preto najprv zakryte čísla kariet.",
+  "mcp.scope.devicesRead": "Čítať stav zariadení vo vašej domácnosti, napríklad svetiel, žalúzií, dverí, kúrenia a zásuviek, vrátane ich názvov, miestností a času posledného hlásenia. Z toho možno zistiť, či je niekto doma.",
   "mcp.scope.automationsRead": "Čítať vaše domáce automatizácie: čo ich spúšťa, ich podmienky a čo robia. Vrátane názvov vašich zariadení a miestností.",
   "mcp.scope.automationsWrite": "Zapisovať do Hestie: meniť vaše domáce automatizácie, ktoré ovládajú žalúzie, kúrenie, svetlá a vypínače, alebo niektorú automatizáciu zapnúť či vypnúť. Zmeny platia okamžite. Automatizácie nemožno pridávať ani odstraňovať.",
   "mcp.secret": "Tajný kľúč klienta",

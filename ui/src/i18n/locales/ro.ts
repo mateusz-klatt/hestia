@@ -119,6 +119,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Rămâne conectată fără să ceară din nou permisiunea. Poți revoca accesul oricând.",
   "mcp.scope.receiptsRead": "Citește bonurile și facturile tale, inclusiv magazinul, data și suma, și caută în ele după articol. Documentele importate din Gmail nu sunt incluse.",
   "mcp.scope.receipts": "Scrie în Hestia: adaugă bonuri și facturi în bugetul tău ca ciorne. Le confirmi pe fiecare în Hestia. Fotografia sau PDF-ul ajunge la furnizorul asistentului, niciodată la Hestia, așa că acoperă mai întâi numerele cardurilor.",
+  "mcp.scope.devicesRead": "Citește starea dispozitivelor din casa ta, cum ar fi luminile, jaluzelele, ușile, încălzirea și prizele, cu numele și camerele lor și momentul ultimului semnal al fiecăruia. Acest lucru poate arăta dacă este cineva acasă.",
   "mcp.scope.automationsRead": "Citește automatizările casei tale: ce le pornește, ce condiții au și ce fac. Include numele dispozitivelor și camerelor tale.",
   "mcp.scope.automationsWrite": "Scrie în Hestia: modifică automatizările casei tale, care controlează jaluzelele, încălzirea, luminile și întrerupătoarele, sau activează și dezactivează o automatizare. Modificările se aplică imediat. Automatizările nu pot fi adăugate sau șterse.",
   "mcp.secret": "Secretul clientului",

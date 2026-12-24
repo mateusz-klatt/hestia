@@ -121,6 +121,7 @@ const pl: Partial<Messages> = {
   "mcp.scope.offline": "Utrzymanie połączenia bez ponownego pytania o zgodę. Dostęp możesz cofnąć w każdej chwili.",
   "mcp.scope.receiptsRead": "Odczyt paragonów i faktur, w tym sklepu, daty i kwoty, oraz wyszukiwanie ich po pozycjach. Nie obejmuje dokumentów zaimportowanych z Gmaila.",
   "mcp.scope.receipts": "Zapis w Hestii: dodawanie paragonów i faktur do budżetu jako szkiców. Każdy z nich zatwierdzasz w Hestii. Zdjęcie lub PDF trafia do dostawcy asystenta, nigdy do Hestii, więc najpierw zasłoń numery kart.",
+  "mcp.scope.devicesRead": "Odczyt stanu urządzeń w domu, takich jak światła, rolety, drzwi, ogrzewanie i gniazdka, z ich nazwami i pokojami oraz czasem ostatniego sygnału. Z tych danych można poznać, czy ktoś jest w domu.",
   "mcp.scope.automationsRead": "Odczyt automatyzacji w domu: co je uruchamia, jakie mają warunki i co robią. Obejmuje nazwy urządzeń i pokoi.",
   "mcp.scope.automationsWrite": "Zapis w Hestii: zmienianie automatyzacji w domu, które sterują roletami, ogrzewaniem, światłem i przełącznikami, oraz włączanie i wyłączanie samych automatyzacji. Zmiany działają od razu. Automatyzacji nie można dodawać ani usuwać.",
   "mcp.secret": "Sekret klienta",

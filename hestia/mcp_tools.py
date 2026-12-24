@@ -7,7 +7,8 @@ path (:func:`hestia.budget.analytics_api._read`) with an MCP-bound ingress crede
 permissions intersected with the scope ceiling) hold for every response.
 
 ``receipt_add`` only saves a draft (:meth:`BudgetReceiptStore.add_draft`), with the same checks inside
-its write transaction. The home automation tools run in :mod:`hestia.mcp_automations`, with checks of their own.
+its write transaction. The tools for devices and home automations run in :mod:`hestia.mcp_devices` and
+:mod:`hestia.mcp_automations`, with checks of their own.
 
 Results are sanitised (control characters stripped, long strings clipped) and size-capped. Errors
 use a closed vocabulary (:data:`ERROR_CODES`).
@@ -23,7 +24,7 @@ import re
 
 from pydantic import ValidationError
 
-from . import api_contract, authz, mcp_automations, mcp_oauth, store_sql
+from . import api_contract, authz, mcp_automations, mcp_devices, mcp_oauth, store_sql
 from .alarm import PERMISSION_VIEW as ALARM_VIEW
 from .budget import (analytics_api, api as budget_api, cashflow as cashflow_mod, ingress_credential, receipt_api,
                      receipt_mcp, sync_status)
@@ -289,12 +290,13 @@ TOOLS = {tool.name: tool for tool in (
                       "do not. If the result reports a difference or a warning, show it to the user."),
          scope=mcp_oauth.SCOPE_RECEIPTS, permission=RECEIPTS_ADD, properties=_RECEIPT,
          required=("receipt_date", "total_amount", "currency"), writes=True),
+    *mcp_devices.tools(Tool),
     *mcp_automations.tools(Tool),
 )}
 
 
 _TOOL_PERMISSIONS = frozenset(
-    {BUDGET_VIEW, ALARM_VIEW, RECEIPTS_VIEW, RECEIPTS_ADD, mcp_automations.CONFIGURE})
+    {BUDGET_VIEW, ALARM_VIEW, RECEIPTS_VIEW, RECEIPTS_ADD, mcp_devices.VIEW, mcp_automations.CONFIGURE})
 
 
 def permissions_in(session, username) -> frozenset:

@@ -119,6 +119,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Održavanje veze bez ponovnog traženja dopuštenja. Pristup možeš opozvati u bilo kojem trenutku.",
   "mcp.scope.receiptsRead": "Čitanje tvojih računa i faktura, uključujući trgovinu, datum i iznos, i pretraživanje po artiklu. Dokumenti uvezeni iz Gmaila nisu uključeni.",
   "mcp.scope.receipts": "Upisivanje u Hestiju: dodavanje računa i faktura u tvoj proračun kao skica. Svaku potvrđuješ u Hestiji. Fotografija ili PDF ide pružatelju usluge asistenta, nikada Hestiji, zato prvo prekrij brojeve kartica.",
+  "mcp.scope.devicesRead": "Čitanje stanja uređaja u tvom domu, kao što su svjetla, rolete, vrata, grijanje i utičnice, s njihovim nazivima, sobama i vremenom zadnjeg javljanja. Iz toga se može vidjeti je li netko kod kuće.",
   "mcp.scope.automationsRead": "Čitanje tvojih kućnih automatizacija: što ih pokreće, njihovi uvjeti i što rade. Uključuje nazive tvojih uređaja i soba.",
   "mcp.scope.automationsWrite": "Upisivanje u Hestiju: mijenjanje tvojih kućnih automatizacija, koje upravljaju roletama, grijanjem, svjetlima i prekidačima, te uključivanje ili isključivanje samih automatizacija. Promjene vrijede odmah. Automatizacije se ne mogu dodavati ni brisati.",
   "mcp.secret": "Tajna klijenta",

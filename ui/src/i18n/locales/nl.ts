@@ -119,6 +119,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Verbonden blijven zonder opnieuw toestemming te vragen. Je kunt toegang op elk moment intrekken.",
   "mcp.scope.receiptsRead": "Je bonnen en facturen lezen, inclusief winkel, datum en bedrag, en ze doorzoeken op artikel. Documenten die uit Gmail zijn geïmporteerd, vallen hier niet onder.",
   "mcp.scope.receipts": "Schrijven naar Hestia: bonnen en facturen als concept aan je budget toevoegen. Je bevestigt elk concept in Hestia. De foto of pdf gaat naar de aanbieder van de assistent, nooit naar Hestia, dus dek kaartnummers eerst af.",
+  "mcp.scope.devicesRead": "De status van de apparaten in je huis lezen, zoals lampen, jaloezieën, deuren, verwarming en stekkers, met hun namen en kamers en wanneer elk apparaat zich voor het laatst meldde. Hieruit kan blijken of er iemand thuis is.",
   "mcp.scope.automationsRead": "De automatiseringen in je huis lezen: waardoor ze starten, hun voorwaarden en wat ze doen. Inclusief de namen van je apparaten en kamers.",
   "mcp.scope.automationsWrite": "Schrijven naar Hestia: de automatiseringen in je huis wijzigen, die jaloezieën, verwarming, lampen en schakelaars bedienen, of een automatisering in- of uitschakelen. Wijzigingen gelden meteen. Automatiseringen kunnen niet worden toegevoegd of verwijderd.",
   "mcp.secret": "Clientgeheim",

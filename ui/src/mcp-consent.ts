@@ -19,6 +19,7 @@ const scopeDescriptions = new Map<string, MessageKey>([
   ["hestia.home.read", "mcp.scope.home"],
   ["hestia.receipts.read", "mcp.scope.receiptsRead"],
   ["hestia.receipts.write", "mcp.scope.receipts"],
+  ["hestia.devices.read", "mcp.scope.devicesRead"],
   ["hestia.automations.read", "mcp.scope.automationsRead"],
   ["hestia.automations.write", "mcp.scope.automationsWrite"],
   ["offline_access", "mcp.scope.offline"],

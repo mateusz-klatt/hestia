@@ -119,6 +119,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Yeniden izin istemeden bağlı kalma. Erişimi dilediğiniz zaman iptal edebilirsiniz.",
   "mcp.scope.receiptsRead": "Mağaza, tarih ve tutar dâhil fiş ve faturalarınızı okuma ve bunları ürüne göre arama. Gmail'den içe aktarılan belgeler dâhil değildir.",
   "mcp.scope.receipts": "Hestia'ya yazma: fiş ve faturaları bütçenize taslak olarak ekleme. Her birini Hestia'da siz onaylarsınız. Fotoğraf veya PDF, Hestia'ya değil asistanın sağlayıcısına gider; bu yüzden önce kart numaralarını kapatın.",
+  "mcp.scope.devicesRead": "Evinizdeki ışık, panjur, kapı, ısıtma ve priz gibi cihazların durumunu, adları, odaları ve her birinin en son ne zaman bildirim gönderdiğiyle birlikte okuma. Bu bilgi evde birinin olup olmadığını gösterebilir.",
   "mcp.scope.automationsRead": "Evinizdeki otomasyonları okuma: onları neyin başlattığı, koşulları ve ne yaptıkları. Cihazlarınızın ve odalarınızın adlarını da içerir.",
   "mcp.scope.automationsWrite": "Hestia'ya yazma: panjurları, ısıtmayı, ışıkları ve anahtarları kontrol eden ev otomasyonlarınızı değiştirme ya da bir otomasyonu açıp kapatma. Değişiklikler hemen geçerli olur. Otomasyon eklenemez veya silinemez.",
   "mcp.secret": "İstemci gizli anahtarı",
