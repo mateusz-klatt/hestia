@@ -107,8 +107,8 @@ class OwnTransfers:
         """The possible pairs of these payments. Amounts that only the budget has don't matter."""
         amounts = {side.entry.amount for side in sides if not side.in_budget}
         entries = [side.entry for side in sides if side.entry.amount in amounts]
-        own_accounts = {entry.account_id: tuple(self._identities[entry.account_id]) for entry in entries}
-        return match_transfers(self._owner, entries, own_accounts, reserved_entries=frozenset(self._partners), **options)
+        accounts = {entry.account_id: tuple(self._identities[entry.account_id]) for entry in entries}
+        return match_transfers(self._owner, entries, accounts, reserved_entries=frozenset(self._partners), **options)
 
     @staticmethod
     def _join(keys: Iterable[tuple[_Key, _Key]], sides: Iterable[Side]) -> tuple[list[tuple[Side, Side]], list[Side]]:
