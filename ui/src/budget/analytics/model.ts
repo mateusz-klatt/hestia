@@ -79,6 +79,9 @@ export type AnalyticsInboxMarkSaved = Schemas["BudgetAnalyticsInboxMarkSaved"];
 
 export type AnalyticsMoney = Schemas["BudgetAnalyticsMoney"];
 export type AnalyticsMoneyAccount = Schemas["BudgetAnalyticsMoneyAccount"];
+export type AnalyticsMoneyFlow = Schemas["BudgetAnalyticsMoneyFlow"];
+export type AnalyticsMoneyFlowLine = Schemas["BudgetAnalyticsMoneyFlowLine"];
+export type AnalyticsMoneyFlowTotal = Schemas["BudgetAnalyticsMoneyFlowTotal"];
 export type AnalyticsMoneyHolder = Schemas["BudgetAnalyticsMoneyHolder"];
 export type AnalyticsMoneyTotal = Schemas["BudgetAnalyticsMoneyTotal"];
 export type AnalyticsMonthlyBudget = Schemas["BudgetAnalyticsMonthlyBudget"];
@@ -423,6 +426,7 @@ export const MAIN_VIEW_KEYS: Readonly<Record<string, MessageKey>> = {
   recurring: "budget.main.views.recurring",
   mortgages: "budget.main.views.mortgages",
   forecast: "budget.main.views.forecast",
+  money_flow: "budget.flow.title",
   quarantine: "budget.main.views.quarantine",
   rules: "budget.main.views.rules",
   receipts: "budget.main.views.receipts",

@@ -262,7 +262,7 @@ describe("delegate with budget.edit", () => {
     const seen = new Set<string>();
     await visitEveryView(seen);
     for (const control of BOOKKEEPING_CONTROLS) expect(seen, control).toContain(control);
-    for (const control of [...OWNER_CONTROLS, "Inbox"]) expect(seen, control).not.toContain(control);
+    for (const control of [...OWNER_CONTROLS, "Inbox", "Money flow"]) expect(seen, control).not.toContain(control);
     await openView("Mortgages");
     await click(button("Unmark"));
     expect(harness.calls.filter((call) => call.method === "POST").map((call) => call.path))
@@ -317,6 +317,7 @@ describe("delegate Budget view", () => {
     expect(writes).toEqual([]);
     for (const control of EDIT_CONTROLS) expect(seen, control).not.toContain(control);
     expect(seen).not.toContain("Inbox");
+    expect(seen).not.toContain("Money flow");
     expect(host.querySelector('select[name="account_kind"], input[name="selected"], input[name="background_enabled"]'))
       .toBeNull();
   });

@@ -114,6 +114,8 @@ function fakeApi(accounts: BudgetAccount[] = [account({ display })]) {
     mortgageReferenceCandidates: vi.fn<BudgetApi["mortgageReferenceCandidates"]>(() => ok({ candidates: [] })),
     forecast: vi.fn<BudgetApi["forecast"]>(() => ok(forecastOf())),
     monthlyBudget: vi.fn<BudgetApi["monthlyBudget"]>(() => ok(monthlyBudgetOf())),
+    moneyFlow: vi.fn<BudgetApi["moneyFlow"]>(() => ok({ evaluated_at: 1, period: "2026-11", start: "2026-11-01", end: "2026-11-30",
+      cutoff: "2026-11-21", transfer_scan_limited: false, accounts: [], holders: [] })),
     money: vi.fn(() => ok({ evaluated_at: 1, evaluation_date: "2026-11-21", period: "2026-11", income_window: null,
       accounts: [], totals: [] })),
     monthlyBudgetCharts: vi.fn<BudgetApi["monthlyBudgetCharts"]>(() => ok(monthlyBudgetChartsOf())),
@@ -1363,7 +1365,7 @@ describe("analytics views", () => {
     expect(host.textContent).not.toContain("Show sign-in QR code");
   });
 
-  it("gates the quarantine tab on analytics, defaults to Monthly budget, and keeps Quarantine after Forecast", async () => {
+  it("gates the quarantine tab on analytics, defaults to Monthly budget, and keeps Quarantine after Money flow", async () => {
     const api = fakeApi();
     await render(api);
     expect([...host.querySelectorAll("button")].some((item) => item.textContent === "Quarantine")).toBe(false);
@@ -1380,7 +1382,13 @@ describe("analytics views", () => {
     expect(primaryTabs).not.toContain("Quarantine");
     await click(moreToggle());
     const secondaryTabs = [...host.querySelectorAll(".budget-nav-more button")].map((item) => item.textContent);
-    expect(secondaryTabs.indexOf("Quarantine")).toBe(secondaryTabs.indexOf("Forecast") + 1);
+    expect(secondaryTabs.indexOf("Quarantine")).toBe(secondaryTabs.indexOf("Money flow") + 1);
+    expect(secondaryTabs.indexOf("Money flow")).toBe(secondaryTabs.indexOf("Forecast") + 1);
+    expect(api.moneyFlow).not.toHaveBeenCalled();
+    await click(button("Money flow"));
+    expect(api.moneyFlow).toHaveBeenCalledWith(undefined);
+    expect(button("Money flow").getAttribute("aria-pressed")).toBe("true");
+    await click(moreToggle());
     await click(button("Quarantine"));
     expect(api.quarantine).toHaveBeenCalledWith(undefined);
     expect(host.textContent).toContain("All entries are included in totals.");
@@ -3291,7 +3299,7 @@ describe("simple everyday navigation", () => {
     ]);
     for (const secondary of [
       "Accounts", "Year", "Spending limits", "Recurring",
-      "Mortgages", "Forecast", "Quarantine", "Categories and rules",
+      "Mortgages", "Forecast", "Money flow", "Quarantine", "Categories and rules",
     ]) {
       expect([...host.querySelectorAll("button")].some((item) => item.textContent === secondary)).toBe(false);
     }
@@ -3329,12 +3337,12 @@ describe("simple everyday navigation", () => {
       "Cykliczne",
       "Hipoteka",
       "Prognoza",
-      "Kwarantanna",
+      "Przepływ pieniędzy", "Kwarantanna",
       "Kategorie i reguły",
     ]);
   });
 
-  it("places the eight secondary views under More, keeps the active secondary screen apparent and reachable without duplicates, and preserves drill-downs", async () => {
+  it("places the nine secondary views under More, keeps the active secondary screen apparent and reachable without duplicates, and preserves drill-downs", async () => {
     const api = fakeApi();
     api.connections.mockImplementation(() => ok({ connections: [connection], capabilities: { ...analysis, consent: true } }));
     const data = forecastOf();
@@ -3361,7 +3369,7 @@ describe("simple everyday navigation", () => {
       "Recurring",
       "Mortgages",
       "Forecast",
-      "Quarantine",
+      "Money flow", "Quarantine",
       "Categories and rules",
     ]);
 
@@ -3439,7 +3447,7 @@ describe("simple everyday navigation", () => {
     await keyDown(toggle, "ArrowDown");
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
     const panelButtons = [...host.querySelectorAll<HTMLButtonElement>(".budget-nav-more button")];
-    expect(panelButtons).toHaveLength(8);
+    expect(panelButtons).toHaveLength(9);
     expect(document.activeElement).toBe(panelButtons[0]);
 
     // ArrowRight / ArrowDown / ArrowLeft / Home / End navigate within the secondary disclosure.
@@ -3450,12 +3458,12 @@ describe("simple everyday navigation", () => {
     await keyDown(panelButtons[2] as HTMLButtonElement, "ArrowLeft");
     expect(document.activeElement).toBe(panelButtons[1]);
     await keyDown(panelButtons[1] as HTMLButtonElement, "End");
-    expect(document.activeElement).toBe(panelButtons[7]);
-    await keyDown(panelButtons[7] as HTMLButtonElement, "ArrowRight");
+    expect(document.activeElement).toBe(panelButtons[8]);
+    await keyDown(panelButtons[8] as HTMLButtonElement, "ArrowRight");
     expect(document.activeElement).toBe(panelButtons[0]);
     await keyDown(panelButtons[0] as HTMLButtonElement, "ArrowUp");
-    expect(document.activeElement).toBe(panelButtons[7]);
-    await keyDown(panelButtons[7] as HTMLButtonElement, "Home");
+    expect(document.activeElement).toBe(panelButtons[8]);
+    await keyDown(panelButtons[8] as HTMLButtonElement, "Home");
     expect(document.activeElement).toBe(panelButtons[0]);
 
     // Escape inside the panel closes it and restores focus to More.

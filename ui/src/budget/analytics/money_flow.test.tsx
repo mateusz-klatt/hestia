@@ -1,0 +1,143 @@
+// Synthetic data only: no real person, account, bank or amount.
+import { act } from "react";
+import { createRoot } from "react-dom/client";
+import type { Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { currentLocale, loadLocale } from "../../i18n";
+import type { BudgetApi, BudgetResult } from "../api";
+import { MoneyFlowView } from "./money_flow";
+import type { MoneyFlowViewProps } from "./money_flow";
+import type { AnalyticsMoneyFlow, AnalyticsMoneyFlowLine, AnalyticsMoneyFlowTotal } from "./model";
+
+const line = (changes: Partial<AnalyticsMoneyFlowLine>): AnalyticsMoneyFlowLine => ({
+  direction: "out", kind: "spending", category_id: null, name: null, account_id: null, account_kind: null, amount: "10",
+  count: 1, ...changes,
+});
+const change = { since: "2026-11-01", current: "0", savings: null, other: null, card_debt: null, complete: true };
+const total = (changes: Partial<AnalyticsMoneyFlowTotal> = {}): AnalyticsMoneyFlowTotal => ({
+  currency: "PLN", money_in: "5000", money_out: "10", unexplained: "0", lines: [line({ name: "Food" })],
+  month: change, year: change, ...changes,
+});
+const account: AnalyticsMoneyFlow["accounts"][number] = {
+  account_id: "savings", kind: "savings", bank_name: "Example Bank", product: "Synthetic Savings", masked_suffix: "0002",
+  holder: null, currency: "PLN", opening: null, closing: null, check: "not_possible", unexplained: null, known_from: null,
+  money_in: "0", money_out: "0", lines: [],
+};
+const flow = (changes: Partial<AnalyticsMoneyFlow> = {}): AnalyticsMoneyFlow => ({
+  evaluated_at: 1, period: "2026-11", start: "2026-11-01", end: "2026-11-30", cutoff: "2026-11-21",
+  transfer_scan_limited: false, accounts: [account],
+  holders: [{ holder: { kind: "person", name: "Anna Example" }, totals: [total()] }], ...changes,
+});
+const ok = (data: AnalyticsMoneyFlow): BudgetResult<AnalyticsMoneyFlow> => ({ ok: true, data });
+const failed: BudgetResult<AnalyticsMoneyFlow> = { ok: false, status: 503, error: "budget_unavailable" };
+
+let host: HTMLElement;
+let root: Root;
+beforeEach(async () => {
+  await loadLocale("en");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  host = document.createElement("div");
+  document.body.append(host);
+  root = createRoot(host);
+});
+afterEach(async () => {
+  await act(async () => { root.unmount(); await Promise.resolve(); });
+  host.remove();
+  vi.unstubAllGlobals();
+});
+
+const reader = (...answers: BudgetResult<AnalyticsMoneyFlow>[]) => {
+  const read = vi.fn<BudgetApi["moneyFlow"]>(() => Promise.resolve(answers[answers.length - 1] ?? failed));
+  for (const answer of answers) read.mockResolvedValueOnce(answer);
+  return read;
+};
+async function show(moneyFlow: BudgetApi["moneyFlow"], onAccessLoss: MoneyFlowViewProps["onAccessLoss"] = () => false) {
+  const api = { moneyFlow };
+  await act(async () => {
+    root.render(<MoneyFlowView api={api} locale={currentLocale()} revision={0} onAccessLoss={onAccessLoss} />);
+    await Promise.resolve();
+  });
+}
+const press = async (label: string) => {
+  await act(async () => { host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)?.click(); await Promise.resolve(); });
+};
+const cards = () => [...host.querySelectorAll("article")].map((card) => card.getAttribute("aria-label"));
+const rows = (label: string) => [...host.querySelectorAll(`article[aria-label="${label}"] dt`)]
+  .map((name) => [name.textContent, name.nextElementSibling?.textContent]);
+const alert = () => host.querySelector('[role="alert"]')?.textContent;
+
+describe("MoneyFlowView", () => {
+  it("names every line of a person's money in and out", async () => {
+    await show(reader(ok(flow({ holders: [{ holder: { kind: "person", name: "Anna Example" }, totals: [total({
+      money_in: "5150", money_out: "1890", unexplained: "-30", lines: [
+        line({ direction: "in", kind: "income", name: "Salary", amount: "5000" }),
+        line({ direction: "in", kind: "refund", name: "Food", display_name: "Groceries", amount: "50" }),
+        line({ direction: "in", kind: "unclassified", amount: "40" }),
+        line({ direction: "in", kind: "own_transfer", account_id: "savings", account_kind: "savings", amount: "60" }),
+        line({ kind: "own_transfer", account_id: "savings", account_kind: "savings", amount: "1000" }),
+        line({ kind: "own_transfer", account_kind: "credit_card", amount: "500" }),
+        line({ kind: "own_transfer", account_kind: "other", amount: "100" }),
+        line({ kind: "own_transfer", amount: "90" }),
+        line({ kind: "set_aside", amount: "80" }),
+        line({ name: "Loan", amount: "70" }),
+        line({ amount: "50" }),
+      ],
+    })] }] }))));
+    expect(rows("Anna Example (PLN)")).toEqual([
+      ["Money in", "5,150.00 PLN"], ["Salary", "5,000.00 PLN"], ["Refund: Groceries", "50.00 PLN"], ["To classify", "40.00 PLN"],
+      ["From: Example Bank Synthetic Savings ••0002", "60.00 PLN"],
+      ["Money out", "1,890.00 PLN"], ["To: Example Bank Synthetic Savings ••0002", "1,000.00 PLN"], ["To: Credit card", "500.00 PLN"],
+      ["To: another own account", "100.00 PLN"], ["To: another own account", "90.00 PLN"], ["Left out of the budget", "80.00 PLN"],
+      ["Loan", "70.00 PLN"], ["Uncategorised", "50.00 PLN"],
+      ["Not explained by the payments", "−30.00 PLN"],
+    ]);
+  });
+
+  it("has a card for each person and currency with something to show", async () => {
+    const nothing = total({ currency: "USD", money_in: "0", money_out: "0", lines: [] });
+    await show(reader(ok(flow({ transfer_scan_limited: true, holders: [
+      { holder: { kind: "joint", name: null }, totals: [total({ currency: "EUR" }), nothing, total()] },
+      { holder: null, totals: [{ ...nothing, unexplained: "5" }] },
+    ] }))));
+    expect(cards()).toEqual(["Joint (PLN)", "Joint (EUR)", "Not set (USD)"]);
+    expect(rows("Joint (PLN)").map(([name]) => name)).toEqual(["Money in", "Money out", "Food"]);
+    expect(host.textContent).toContain("some possible pairs may be missing");
+  });
+
+  it("goes back from the month of the server, and not past it", async () => {
+    const read = reader(ok(flow()), ok(flow({ period: "2026-10", holders: [] })));
+    await show(read);
+    const next = () => host.querySelector<HTMLButtonElement>('button[aria-label="Next month"]')?.disabled;
+    expect([host.querySelector("h3")?.textContent, next()]).toEqual(["November 2026", true]);
+    await press("Previous month");
+    expect(read).toHaveBeenLastCalledWith("2026-10");
+    expect([host.querySelector("h3")?.textContent, next()]).toEqual(["October 2026", false]);
+    expect(host.textContent).toContain("No payments on current accounts in this month.");
+    expect(host.textContent).not.toContain("some possible pairs");
+    await press("Next month");
+    expect(read).toHaveBeenLastCalledWith("2026-11");
+    expect(next()).toBe(true);
+  });
+
+  it("ignores the late answer of a month that was left", async () => {
+    let late: (answer: BudgetResult<AnalyticsMoneyFlow>) => void = () => undefined;
+    const read = reader(ok(flow()));
+    await show(read);
+    read.mockReturnValueOnce(new Promise((resolve) => { late = resolve; }));
+    await press("Previous month");
+    expect(host.querySelector('[role="status"]')?.textContent).toBe("Loading the money flow…");
+    expect(cards()).toEqual([]);
+    await press("Next month");
+    await act(async () => { late(failed); await Promise.resolve(); });
+    expect([cards(), alert()]).toEqual([["Anna Example (PLN)"], undefined]);
+  });
+
+  it("says that it couldn't be loaded, and leaves lost access to the budget", async () => {
+    await show(reader(failed));
+    expect(alert()).toBe("The money flow could not be loaded.");
+    const onAccessLoss = vi.fn(() => true);
+    await show(reader({ ok: false, status: 401, error: "unauthorized" }), onAccessLoss);
+    expect(onAccessLoss).toHaveBeenCalledTimes(1);
+    expect(alert()).toBeUndefined();
+  });
+});
