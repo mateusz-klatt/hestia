@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import calendar
 from collections import defaultdict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from fractions import Fraction
@@ -75,6 +75,12 @@ class _Booked:
         label = recurring._label((self.row["metadata"] or {}).get("creditor_name"),
                                  "\n".join(self.row["payload"]["remittance_information"]))
         return None if label is None else label[2]
+
+    @property
+    def names(self) -> set[str | None]:
+        """What a series with this payment can be called. The series of a loan has the name of its title."""
+        title = recurring._label(None, "\n".join(self.row["payload"]["remittance_information"]))
+        return {self.label} if title is None else {self.label, title[2]}
 
     @property
     def is_one_off(self) -> bool:
@@ -319,22 +325,19 @@ class MonthForecast:
     # Recurring payments
 
     def _recurring_due(self, series, covered, rows) -> Iterator[_Due]:
-        by_label = defaultdict(list)
-        for item in sorted(self._booked, key=lambda item: item.day):
-            if item.kind == "expense" and item.key not in rows:
-                by_label[item.label].append(item)
+        by_name = _by_name(item for item in self._booked if item.kind == "expense")
         for active in series:
             hint = active.hint
             if hint.matching_only or active.key in covered:
                 continue
             payments = self._payments(hint)
-            moved = self._moved(hint, payments[-1].day, by_label[hint.normalized_label])
+            moved = self._moved(hint, payments[-1].day, by_name[hint.normalized_label], rows)
             for item in moved:
                 rows.add(item.key)
-                by_label[hint.normalized_label].remove(item)
                 payments.append(item.payment)
             last = payments[-1]
-            if self._ended(last) or (not moved and self._closed_accounts.issuperset(hint.account_ids)):
+            payers = {*hint.account_ids, *(item.key[0] for item in moved)}
+            if self._ended(last) or self._closed_accounts.issuperset(payers):
                 continue
             days = [date.fromisoformat(item.day) for item in payments[-_RECENT_PAYMENTS:]]
             for expected in self._expected_days(days):
@@ -357,13 +360,15 @@ class MonthForecast:
             expected += timedelta(days=cycle)
 
     @staticmethod
-    def _moved(hint, last_day, candidates) -> list[_Booked]:
+    def _moved(hint, last_day, candidates, taken) -> list[_Booked]:
         """Payments of a series that now come from another account. Until three of them are there, the old account's
-        series still looks due, and the payment would count twice."""
+        series still looks due, and the payment would count twice. ``taken`` belongs to a series already."""
         amount, previous, found = Fraction(hint.amount), date.fromisoformat(last_day), []
+        by_title = hint.label_source == "description"  # Anybody can write the name of a creditor into a title.
         for item in candidates:
             days = (date.fromisoformat(item.day) - previous).days
-            if (item.key[0] in hint.account_ids or days <= 0
+            if (item.key in taken or item.key[0] in hint.account_ids or days <= 0
+                    or not by_title and item.label != hint.normalized_label
                     or not recurring._within_bridge_drift(Fraction(item.amount), amount)):
                 continue
             if days > commitments.LAPSED_AFTER_DAYS:
@@ -680,3 +685,44 @@ class MonthForecast:
             upto = _cents(Fraction(everyday) * running / total)
             yield key, month._sub_money(upto, given)
             given = upto
+
+
+def _by_name(items: Iterable[_Booked]) -> Mapping[str | None, list[_Booked]]:
+    """The payments under each of their names, the oldest first."""
+    result = defaultdict(list)
+    for item in sorted(items, key=lambda item: item.day):
+        for name in item.names:
+            result[name].append(item)
+    return result
+
+
+def without_closed_series(hints: Sequence[recurring.RecurringHint], transactions: Sequence[Mapping],
+                          closed_accounts: frozenset[str]) -> tuple[recurring.RecurringHint, ...]:
+    """The series for a projection, where those that only closed accounts paid can just explain a mortgage payment.
+
+    A series goes on if an open account has paid it since and that payment isn't part of another series. A series named
+    after a receipt stays until it lapses, because the bank doesn't give that name to a new payment.
+    """
+    gone = [hint for hint in hints if closed_accounts.issuperset(hint.account_ids) and not hint.receipt_label]
+    if not gone:
+        return tuple(hints)
+    since = min(hint.last_date for hint in gone)
+    candidates = defaultdict(list)
+    for row in transactions:
+        payload, effective, day = row["payload"], row["effective"], core.effective_date(row["payload"])
+        if (row["account_id"] not in closed_accounts and effective["kind"] == "expense"
+                and day is not None and day > since):
+            item = _Booked((row["account_id"], row["entry_reference"]), day, core.canonical_money(payload["amount"]),
+                           effective["category_id"], effective["kind"], row)
+            candidates[payload["currency"]].append(item)
+    by_name = {currency: _by_name(items) for currency, items in candidates.items()}
+    taken = {(item.account_id, item.entry_reference)
+             for hint in hints for item in (*hint.evidence, *hint.match_evidence)}
+    ended = set()
+    for hint in gone:
+        same_name = by_name.get(hint.currency, {}).get(hint.normalized_label, ())
+        moved = MonthForecast._moved(hint, hint.last_date, same_name, taken)
+        taken.update(item.key for item in moved)
+        if not moved:
+            ended.add(id(hint))
+    return tuple(replace(hint, matching_only=True) if id(hint) in ended else hint for hint in hints)
