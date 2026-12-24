@@ -471,6 +471,18 @@ describe("delegate pagination conflicts", () => {
 });
 
 describe("owner Budget view", () => {
+  it("leaves the money flow when the person may only see a shared budget from now on", async () => {
+    const harness = install(ownerCapabilities());
+    await render(OWNER);
+    await openView("Money flow");
+    const title = () => host.querySelector('section[aria-label="Money flow"]');
+    expect(title()).not.toBeNull();
+    harness.capabilities = { ...editorCapabilities(), user: OWNER };
+    await click(button("Reload"));
+    expect(host.querySelector(".budget-shared-indicator")).not.toBeNull();
+    expect(title()).toBeNull();
+  });
+
   it("still offers every control and owner panel", async () => {
     const harness = install(ownerCapabilities());
     await render(OWNER);

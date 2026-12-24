@@ -80,6 +80,7 @@ export type AnalyticsInboxMarkSaved = Schemas["BudgetAnalyticsInboxMarkSaved"];
 export type AnalyticsMoney = Schemas["BudgetAnalyticsMoney"];
 export type AnalyticsMoneyAccount = Schemas["BudgetAnalyticsMoneyAccount"];
 export type AnalyticsMoneyFlow = Schemas["BudgetAnalyticsMoneyFlow"];
+export type AnalyticsMoneyFlowAccount = Schemas["BudgetAnalyticsMoneyFlowAccount"];
 export type AnalyticsMoneyFlowLine = Schemas["BudgetAnalyticsMoneyFlowLine"];
 export type AnalyticsMoneyFlowTotal = Schemas["BudgetAnalyticsMoneyFlowTotal"];
 export type AnalyticsMoneyHolder = Schemas["BudgetAnalyticsMoneyHolder"];

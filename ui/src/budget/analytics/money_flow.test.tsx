@@ -105,6 +105,34 @@ describe("MoneyFlowView", () => {
     expect(host.textContent).toContain("some possible pairs may be missing");
   });
 
+  it("shows each account from its opening to its closing balance, and whether that adds up", async () => {
+    const texts = (label: string) => [...host.querySelectorAll(`article[aria-label="${label}"] :is(.budget-chip, p)`)]
+      .map((item) => item.textContent);
+    const spent = { lines: [line({ name: "Food" })], money_out: "10" };
+    await show(reader(ok(flow({ holders: [], accounts: [
+      { ...account, account_id: "a", product: "Checked", kind: "current", holder: { kind: "joint", name: null }, opening: "100",
+        closing: "90", check: "matches", unexplained: "0", ...spent },
+      { ...account, account_id: "a", product: "Checked", currency: "EUR", kind: "current", opening: "100", closing: "85",
+        check: "differs", unexplained: "-5", ...spent },
+      { ...account, account_id: "b", product: null, masked_suffix: null, closing: "90", known_from: "2026-11-05" },
+      { ...account, account_id: "c", product: "Card", kind: "credit_card", known_from: "2026-11-06", ...spent },
+      { ...account, account_id: "d", product: "Empty" },
+      { ...account, account_id: "e", product: "No currency", currency: null, ...spent },
+      { ...account, account_id: "f", product: "Opening only", opening: "7" },
+    ] }))));
+    const [pln, eur, card] = ["Checked ••0002 (PLN)", "Checked ••0002 (EUR)", "Card ••0002 (PLN)"].map((name) => `Example Bank ${name}`);
+    expect(cards()).toEqual([pln, eur, "Example Bank (PLN)", card, "Example Bank Opening only ••0002 (PLN)"]);
+    const flows = [["Money in", "0.00 PLN"], ["Money out", "10.00 PLN"], ["Food", "10.00 PLN"]];
+    expect(rows(pln ?? "")).toEqual([["Balance at the start", "100.00 PLN"], ...flows, ["Balance at the end", "90.00 PLN"]]);
+    expect(texts(pln ?? "")).toEqual(["Adds up", "Joint"]);
+    expect(rows(eur ?? "").slice(-2)).toEqual([["Not explained by the payments", "−5.00 EUR"], ["Balance at the end", "85.00 EUR"]]);
+    expect(texts(eur ?? "")).toEqual(["Doesn't add up", "A payment is missing here, or the bank booked it later."]);
+    expect(rows("Example Bank (PLN)")[0]).toEqual(["Balance at the start", "Unknown"]);
+    expect(texts("Example Bank (PLN)")).toEqual(["Not checked", "Payments before Nov 5 can be missing."]);
+    expect(rows(card ?? "")).toEqual(flows);
+    expect(texts(card ?? "")).toEqual(["Payments before Nov 6 can be missing."]);
+  });
+
   it("goes back from the month of the server, and not past it", async () => {
     const read = reader(ok(flow()), ok(flow({ period: "2026-10", holders: [] })));
     await show(read);
