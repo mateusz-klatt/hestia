@@ -20,6 +20,7 @@ import { ForecastView } from "./analytics/forecast";
 import { InboxView } from "./analytics/inbox";
 import { MonthView } from "./analytics/month";
 import { MoneyPanel } from "./analytics/money";
+import { MoneyFlowView } from "./analytics/money_flow";
 import { MonthBudgetView } from "./analytics/month_budget";
 import { MortgagesView } from "./analytics/mortgages";
 import { QuarantineView } from "./analytics/quarantine";
@@ -49,11 +50,11 @@ const PRESET_KEYS = {
   all: "budget.main.presets.all",
 } as const;
 
-type View = "monthly_budget" | "accounts" | "inbox" | "month" | "year" | "limits" | "recurring" | "mortgages" | "forecast" | "quarantine" | "rules" | "receipts" | "payslips";
+type View = "monthly_budget" | "accounts" | "inbox" | "month" | "year" | "limits" | "recurring" | "mortgages" | "forecast" | "money_flow" | "quarantine" | "rules" | "receipts" | "payslips";
 
 const PRIMARY_VIEWS = ["monthly_budget", "month", "inbox"] as const;
 const SECONDARY_VIEWS = [
-  "accounts", "year", "limits", "recurring", "mortgages", "forecast", "quarantine", "rules",
+  "accounts", "year", "limits", "recurring", "mortgages", "forecast", "money_flow", "quarantine", "rules",
 ] as const;
 // Payslips join the secondary views only after the per-session probe shows the routes are enabled.
 const SECONDARY_VIEW_SET: ReadonlySet<View> = new Set<View>([...SECONDARY_VIEWS, "payslips"]);
@@ -851,12 +852,12 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
     return <section className="budget-app"><p className="budget-notice" role="alert">{t("budget.main.serverChanged")}</p></section>;
   }
   // Analytics views are available only while the server offers analytics; receipts are gated independently.
-  // The owner inbox is owner-only; a delegate lands on the monthly budget instead.
+  // The inbox and the money flow are only for the owner; a delegate lands on the monthly budget instead.
   const gatedView = (candidate: View): View => {
     if (candidate === "receipts") return receiptsAllowed ? "receipts" : "accounts";
     if (candidate === "payslips") return payslipsAllowed ? "payslips" : "accounts";
     if (!analysis) return "accounts";
-    return candidate === "inbox" && !ownerPanels ? "monthly_budget" : candidate;
+    return (candidate === "inbox" || candidate === "money_flow") && !ownerPanels ? "monthly_budget" : candidate;
   };
   const shownView: View = gatedView(view);
   const pendingNavView: View | null = pendingView === null ? null : gatedView(pendingView);
@@ -1020,6 +1021,8 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
         <ForecastView api={api} accounts={accounts} connections={connections} locale={locale} revision={revision}
           canLinkSchedules={canEdit}
           onAccessLoss={barrier} onOpenMortgages={() => { openAuthorizedView("mortgages"); }} />
+      ) : shownView === "money_flow" ? (
+        <MoneyFlowView api={api} locale={locale} revision={revision} onAccessLoss={barrier} />
       ) : shownView === "quarantine" ? (
         <QuarantineView api={api} accounts={accounts} connections={connections} revision={revision}
           canDismiss={canEdit}
@@ -1152,7 +1155,8 @@ function BudgetNavigation({
   const pendingSecondary = pendingView !== null && SECONDARY_VIEW_SET.has(pendingView) ? pendingView : null;
   const everyday: readonly View[] = inboxAllowed ? PRIMARY_VIEWS : PRIMARY_VIEWS.filter((item) => item !== "inbox");
   const primaryViews: readonly View[] = receiptsAllowed ? [...everyday, "receipts"] : everyday;
-  const secondaryViews: readonly View[] = payslipsAllowed ? [...SECONDARY_VIEWS, "payslips"] : SECONDARY_VIEWS;
+  const tools: readonly View[] = inboxAllowed ? SECONDARY_VIEWS : SECONDARY_VIEWS.filter((item) => item !== "money_flow");
+  const secondaryViews: readonly View[] = payslipsAllowed ? [...tools, "payslips"] : tools;
 
   const closeMore = useCallback((restoreFocus: boolean) => {
     focusFirstMoreRef.current = false;

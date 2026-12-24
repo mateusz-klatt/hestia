@@ -9,7 +9,7 @@ import type { BudgetAccount, BudgetCapabilities, BudgetConnection, BudgetConsent
   BudgetLimit, BudgetOperation, BudgetTransactions, ConsentIntent } from "./model";
 import { idempotencyKey } from "./model";
 import type { AnalyticsCategory, AnalyticsForecast, AnalyticsInbox, AnalyticsInboxMarkRequest, AnalyticsInboxMarkSaved,
-  AnalyticsMoney, AnalyticsMonthSettlement, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetCharts, AnalyticsMortgages, AnalyticsOverview, AnalyticsQuarantine,
+  AnalyticsMoney, AnalyticsMoneyFlow, AnalyticsMonthSettlement, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetCharts, AnalyticsMortgages, AnalyticsOverview, AnalyticsQuarantine,
   AnalyticsRecurring, AnalyticsRule, AnalyticsSpendingLimits, AnalyticsTransactions, AnalyticsTransactionsByKeysRequest,
   AnnotationRequest, AnnotationSaved, CategoryCreateRequest, CategorySaved, CategoryUpdateRequest, MonthSettledRequest, MortgagePaymentSaved,
   MortgagePaymentSetRequest, MortgageReferenceCandidates, MortgageSaveRequest, MortgageScheduleSaved, RuleCandidate, RulePreview, RuleSaved,
@@ -82,6 +82,7 @@ export const DELEGATED_READ_CONTRACT_VERSION = "0.87.0";
 const DELEGATED_BUDGET_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: DELEGATED_BUDGET_CONTRACT_VERSION } as const;
 const DELEGATED_READ_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: DELEGATED_READ_CONTRACT_VERSION } as const;
 export const ACCOUNT_HOLDER_CONTRACT_VERSION = "0.110.0";
+const MONEY_FLOW_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.119.0" } as const;
 const ACCOUNT_HOLDER_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: ACCOUNT_HOLDER_CONTRACT_VERSION } as const;
 /** Adds the month-end forecast to the current month (#561). */
 const MONTH_FORECAST_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.111.0" } as const;
@@ -489,6 +490,9 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Balances, card debt and incomes on the selected accounts, from the last stored bank fetches. */
   money: () => readVersionedAnalytics<AnalyticsMoney>(
     url("analytics/money"), ACCOUNT_HOLDER_CONTRACT_HEADERS, undefined, "0.109.0"),
+  /** What came into each account and each person's accounts in a month, and where it went. */
+  moneyFlow: (period?: string) => call<AnalyticsMoneyFlow>(url("analytics/money-flow", { period }),
+    { headers: MONEY_FLOW_CONTRACT_HEADERS }),
   /** Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot. */
   monthlyBudget: (period?: string, currency?: string) =>
     readVersionedAnalytics<AnalyticsMonthlyBudget>(
