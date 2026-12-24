@@ -63,7 +63,8 @@ export function MoneyFlowView({ api, locale, revision, onAccessLoss }: MoneyFlow
 
 function Holders({ data, locale }: { data: AnalyticsMoneyFlow; locale: string }) {
   const cards = data.holders.flatMap(({ holder, totals }) => totals
-    .filter((total) => hasFlow(total) || [total.month, total.year].some((change) => changeRows(change).some(([, amount]) => !isZero(amount))))
+    .filter((total) => hasFlow(total)
+      || [total.month, total.year].some((change) => changeRows(change).some(([, amount]) => !isZero(amount))))
     .sort((a, b) => compareCurrencies(a.currency, b.currency))
     // A person can have the same name as the joint accounts.
     .map((total) => ({ key: JSON.stringify([holder, total.currency]), name: holderName(holder), total })));
@@ -122,8 +123,10 @@ function Change({ change, until, currency, locale }: {
   const signed = (amount: string) => `${isZero(amount) || amount.startsWith("-") ? "" : "+"}${formatAmount(amount, currency, locale)}`;
   return (
     <>
-      <p><strong>{t("budget.flow.change", { from: formatShortDate(change.since, locale), to: formatShortDate(until, locale) })}</strong></p>
-      {change.complete ? null : <p className="budget-warn">{t("budget.flow.incomplete")}</p>}
+      <p className="budget-flow-change">
+        <strong>{t("budget.flow.change", { from: formatShortDate(change.since, locale), to: formatShortDate(until, locale) })}</strong>
+      </p>
+      {change.complete ? null : <p className="budget-flow-change budget-warn">{t("budget.flow.incomplete")}</p>}
       <dl>
         {rows.map(([label, amount]) => (
           <div key={label} className="budget-flow-line"><dt>{label}</dt><dd>{signed(amount)}</dd></div>
