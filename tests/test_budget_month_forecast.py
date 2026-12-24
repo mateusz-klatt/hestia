@@ -366,6 +366,15 @@ class RecurringTests(ForecastCase):
         result = self.forecast(*BASE, *EVERYDAY, *gym, *club, hints=[hint, club_hint], unread=["acc-a"])
         self.assertEqual(self.due(result), [("Club", "40", "2026-11-05")])
 
+    def test_a_title_with_the_name_of_a_creditor_is_another_payment(self):
+        gym, hint = series("Gym", "300", "2026-08-20", "2026-09-20", "2026-10-20")
+        self.assertEqual(hint.label_source, "counterparty_name")
+        other = tx("other", "300", "2026-11-08", account="acc-b", name="Ben Example")
+        other["payload"]["remittance_information"] = ["Gym"]
+        self.assertEqual(self.due(self.forecast(*BASE, *gym, other, hints=[hint])), [("Gym", "300", "2026-11-20")])
+        kept, = without_closed_series((hint,), [other], frozenset({"acc-a"}))
+        self.assertTrue(kept.matching_only)
+
     def test_varying_days_are_marked_as_approximate(self):
         gym, hint = series("Gym", "300", "2026-08-10", "2026-09-17", "2026-10-14")
         self.assertGreater(hint.max_gap_days - hint.min_gap_days, 7)

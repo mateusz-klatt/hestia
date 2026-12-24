@@ -364,9 +364,11 @@ class MonthForecast:
         """Payments of a series that now come from another account. Until three of them are there, the old account's
         series still looks due, and the payment would count twice. ``taken`` belongs to a series already."""
         amount, previous, found = Fraction(hint.amount), date.fromisoformat(last_day), []
+        by_title = hint.label_source == "description"  # Anybody can write the name of a creditor into a title.
         for item in candidates:
             days = (date.fromisoformat(item.day) - previous).days
             if (item.key in taken or item.key[0] in hint.account_ids or days <= 0
+                    or not by_title and item.label != hint.normalized_label
                     or not recurring._within_bridge_drift(Fraction(item.amount), amount)):
                 continue
             if days > commitments.LAPSED_AFTER_DAYS:
