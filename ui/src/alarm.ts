@@ -351,6 +351,8 @@ export function mountAlarm(
   let statusGen = 0;
   // Live fires, confirmed mode writes and new recovery scans invalidate prior status reads.
   let appliedStatusGen = 0;
+  /** A choice about a member without a clear answer. The first status asked for after it says whether it was saved. */
+  let unclearChoice: { username: string; leftOut: boolean; statusGen: number } | null = null;
   let settingsGen = 0;
   let eventsGen = 0;
   let resetEventsGen = 0;
@@ -633,6 +635,12 @@ export function mountAlarm(
     paintMode(status.mode);
   }
 
+  /** Whether a manager can still leave this member out, or take that back. */
+  function canChoose(member: AlarmUncountedMember, leftOut: boolean): boolean {
+    if (!leftOut) return member.status === "left_out";
+    return !nobodyCounted && (member.status === "missing" || member.status === "held");
+  }
+
   function uncountedRow(member: AlarmUncountedMember): HTMLLIElement {
     const row = el("li", "alarm-device");
     row.dataset.username = member.username;
@@ -643,8 +651,7 @@ export function mountAlarm(
     meaning.textContent = nobodyCounted ? t("alarm.uncounted.other") : uncountedText(member.status);
     row.append(name, meaning);
     const leftOut = member.status === "left_out";
-    const droppedOut = member.status === "missing" || member.status === "held";
-    if (leaveMemberOut !== undefined && (leftOut || (droppedOut && !nobodyCounted))) {
+    if (leaveMemberOut !== undefined && canChoose(member, !leftOut)) {
       const toggle = el("button", "alarm-device-remove");
       toggle.type = "button";
       toggle.textContent = t(leftOut ? "alarm.uncounted.restore" : "alarm.uncounted.leaveOut");
@@ -680,6 +687,16 @@ export function mountAlarm(
     for (const button of uncountedList.querySelectorAll("button")) button.disabled = active;
   }
 
+  /** Says that a choice wasn't saved, unless the list shows it or there is nothing left to choose. */
+  function judgeChoice(shown: AlarmUncountedMember[]): void {
+    if (unclearChoice === null || appliedStatusGen < unclearChoice.statusGen) return;
+    const { username, leftOut } = unclearChoice;
+    unclearChoice = null;
+    if (!shown.some((member) => member.username === username && canChoose(member, leftOut))) return;
+    uncountedStatus.textContent = t("alarm.uncounted.error");
+    uncountedStatus.className = "status err";
+  }
+
   async function setLeftOut(username: string, leftOut: boolean): Promise<void> {
     if (leaveMemberOut === undefined || leavingOut) return;
     const question = leftOut ? "alarm.uncounted.leaveOutConfirm" : "alarm.uncounted.restoreConfirm";
@@ -687,14 +704,12 @@ export function mountAlarm(
     const hadFocus = uncountedButton(username) === document.activeElement;
     uncountedStatus.textContent = "";
     uncountedStatus.className = "status";
+    unclearChoice = null;
     setLeavingOut(true);
     const result = await callApi("write", () => leaveMemberOut(username, leftOut));
     if (isStopped()) return;
     setLeavingOut(false);
-    if (result === null) {
-      uncountedStatus.textContent = t("alarm.uncounted.error");
-      uncountedStatus.className = "status err";
-    }
+    if (result === null) unclearChoice = { username, leftOut, statusGen: statusGen + 1 };
     // Disabling the button drops keyboard focus; hand it back unless it moved elsewhere.
     if (hadFocus && document.activeElement === document.body) uncountedButton(username)?.focus();
     // Also after a refusal: the member may be counted again by now.
@@ -901,7 +916,9 @@ export function mountAlarm(
     if (wasDisarmed !== (status.mode === "disarmed")) armPoll();
     paintChip(status);
     members.textContent = status.members.map(memberLine).join(" · ");
-    paintUncounted(status.mode === "auto" ? status.uncounted_members ?? [] : [], status.members.length === 0);
+    const notCounted = status.mode === "auto" ? status.uncounted_members ?? [] : [];
+    paintUncounted(notCounted, status.members.length === 0);
+    judgeChoice(notCounted);
     const event = status.last_event;
     if (event !== null && event.acked_at !== null) {
       const previous = eventsById.get(event.id);
