@@ -111,6 +111,8 @@ function install(capabilities: AuthorizationCapabilities): Harness {
       "/api/budget/analytics/money": () => ({ evaluated_at: 1, evaluation_date: `${period}-01`, period, income_window: null,
         accounts: [], totals: [] }),
       "/api/budget/analytics/inbox": () => inboxOf(),
+      "/api/budget/analytics/money-flow": () => ({ evaluated_at: 1, period, start: `${period}-01`, end: `${period}-28`,
+        cutoff: `${period}-28`, transfer_scan_limited: false, accounts: [], holders: [] }),
       "/api/budget/receipts/list": () => ({ receipts: [], next_cursor: null }),
       "/api/budget/receipts/device-token/list": () => [],
     };
@@ -471,16 +473,17 @@ describe("delegate pagination conflicts", () => {
 });
 
 describe("owner Budget view", () => {
-  it("closes the money flow with the whole budget when the person isn't its owner any more", async () => {
+  it("leaves the money flow when the person may only see a shared budget from now on", async () => {
     const harness = install(ownerCapabilities());
     await render(OWNER);
     await openView("Money flow");
-    const title = () => host.querySelector('section[aria-label="Money flow"]');
-    expect(title()).not.toBeNull();
-    harness.capabilities = { ...editorCapabilities(), user: OWNER };
+    expect(host.textContent).toContain("No payments on current accounts in this month.");
+    harness.capabilities = { ...editorCapabilities(), user: OWNER, actor_tag: ownerCapabilities().actor_tag };
+    harness.calls.length = 0;
     await click(button("Reload"));
-    expect(host.textContent).toContain("Only the budget's owner can view it.");
-    expect(title()).toBeNull();
+    expect(host.querySelector(".budget-shared-indicator")).not.toBeNull();
+    expect(host.querySelector('section[aria-label="Money flow"]')).toBeNull();
+    expect(harness.calls.map((call) => call.path)).not.toContain("/api/budget/analytics/money-flow");
   });
 
   it("still offers every control and owner panel", async () => {

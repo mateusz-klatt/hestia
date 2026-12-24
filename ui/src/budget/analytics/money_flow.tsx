@@ -64,13 +64,14 @@ function Holders({ data, locale }: { data: AnalyticsMoneyFlow; locale: string })
   const cards = data.holders.flatMap(({ holder, totals }) => totals
     .filter((total) => total.lines.length > 0 || !isZero(total.unexplained))
     .sort((a, b) => compareCurrencies(a.currency, b.currency))
-    .map((total) => ({ name: holderName(holder), total })));
+    // A person can have the same name as the joint accounts.
+    .map((total) => ({ key: JSON.stringify([holder, total.currency]), name: holderName(holder), total })));
   return (
     <>
       {cards.length === 0 ? <p className="budget-muted">{t("budget.flow.empty")}</p> : (
         <div className="budget-totals">
-          {cards.map(({ name, total }) => (
-            <HolderCard key={`${name}|${total.currency}`} name={name} total={total} accounts={data.accounts} locale={locale} />
+          {cards.map(({ key, name, total }) => (
+            <HolderCard key={key} name={name} total={total} accounts={data.accounts} locale={locale} />
           ))}
         </div>
       )}
@@ -127,7 +128,7 @@ function Accounts({ data, locale }: { data: AnalyticsMoneyFlow; locale: string }
   if (shown.length === 0) return null;
   const title = t("budget.flow.accounts");
   return (
-    <section aria-label={title}>
+    <section className="budget-month" aria-label={title}>
       <h4>{title}</h4>
       <div className="budget-totals">
         {shown.map(({ account, currency }) => (

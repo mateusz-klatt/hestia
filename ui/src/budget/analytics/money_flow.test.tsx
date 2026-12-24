@@ -135,6 +135,15 @@ describe("MoneyFlowView", () => {
     expect(texts(card ?? "")).toEqual(["Payments before Nov 6 can be missing."]);
   });
 
+  it("keeps a person apart who has the same name as the joint accounts", async () => {
+    const problems = vi.spyOn(console, "error");
+    await show(reader(ok(flow({ holders: [
+      { holder: { kind: "joint", name: null }, totals: [total()] }, { holder: { kind: "person", name: "Joint" }, totals: [total()] },
+    ] }))));
+    expect(problems).not.toHaveBeenCalled();
+    expect(cards()).toEqual(["Joint (PLN)", "Joint (PLN)"]);
+  });
+
   it("goes back from the month of the server, and not past it", async () => {
     const read = reader(ok(flow()), ok(flow({ period: "2026-10", holders: [] })));
     await show(read);
