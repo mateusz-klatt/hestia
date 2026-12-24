@@ -1866,7 +1866,10 @@ async def _control_automation_set(rt, op):
         return {"ok": False, "error": AUTOMATION_VERSION_CONFLICT}
     except OSError as exc:
         return {"ok": False, "error": f"automations save failed: {exc!r}"}
-    return {"ok": True, "id": rule.id}
+    saved = {"ok": True, "id": rule.id}
+    if op.get("with_version"):                   # what the next save of the same client is based on
+        saved["version"] = spec_version(rule.to_dict())
+    return saved
 
 
 async def _control_automation_delete(rt, op):

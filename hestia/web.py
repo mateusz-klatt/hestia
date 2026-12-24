@@ -2544,10 +2544,15 @@ async def _automations_set(request):
     """Create/replace a rule. The body IS the rule spec; ``Rule.from_dict`` (inside
     the op) is the authoritative validator — its ValueError maps to 400.
     ``expected_version`` next to the rule's own fields is the version it is based on."""
+    try:
+        contract = _contract_version(request)
+    except ValueError as exc:
+        return _json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
     body, err = await _read_json_body(request, MAX_RULE_BODY)
     if err:
         return body
-    op = {"op": "automation_set", "rule": body, **_expected_version(body)}
+    op = {"op": "automation_set", "rule": body, **_expected_version(body),
+          "with_version": contract >= api_contract.AUTOMATION_VERSION_VERSION}
     return await _dispatch_op(_rt(request), op, actor=_actor(request))
 
 

@@ -338,12 +338,15 @@ MONEY_FLOW_VERSION_LABEL = "0.119.0"
 #          X-Hestia-Contract-Version. No migration.
 RECEIPT_LINK_CHECK_VERSION_LABEL = "0.121.0"
 RECEIPT_LINK_CHECK_VERSION = tuple(int(part) for part in RECEIPT_LINK_CHECK_VERSION_LABEL.split("."))
-# 0.123.0: ``version`` on the automations of GET /api/automations, negotiated via X-Hestia-Contract-Version, and an
+# 0.123.0: ``version`` on the automations of GET /api/automations and on a saved one, negotiated via X-Hestia-Contract-Version, and an
 #          optional ``expected_version`` when a rule is saved or deleted: 409 if it has changed since (#637).
 #          No migration.
 AUTOMATION_VERSION_VERSION_LABEL = "0.123.0"
 AUTOMATION_VERSION_VERSION = tuple(int(part) for part in AUTOMATION_VERSION_VERSION_LABEL.split("."))
 CONTRACT_VERSION = AUTOMATION_VERSION_VERSION_LABEL
+_AUTOMATION_VERSION_DESC = (
+    "An opaque digest of the rule, for expected_version. Omitted before "
+    f"{AUTOMATION_VERSION_VERSION_LABEL} in X-Hestia-Contract-Version.")
 _EXPECTED_VERSION_DESC = (
     f"From {AUTOMATION_VERSION_VERSION_LABEL}: the version that the change is based on. If the rule has changed since, or "
     "a rule to be saved has been deleted, the answer is 409 and nothing is saved. Omitted means that the last save wins.")
@@ -759,9 +762,8 @@ class Rule(BaseModel):
     trigger: Trigger
     conditions: list[RuleCondition]
     actions: list[RuleAction]
-    version: Annotated[str, Field(default=None, json_schema_extra=_OMIT, description=(
-        "An opaque digest of the rule, for expected_version. Omitted before "
-        f"{AUTOMATION_VERSION_VERSION_LABEL} in X-Hestia-Contract-Version."))] = None
+    version: Annotated[str, Field(
+        default=None, json_schema_extra=_OMIT, description=_AUTOMATION_VERSION_DESC)] = None
 
 
 class RuleInput(BaseModel):
@@ -795,6 +797,8 @@ class AutomationSaved(BaseModel):
     model_config = ConfigDict(extra="forbid")
     ok: bool
     id: str
+    version: Annotated[str, Field(
+        default=None, json_schema_extra=_OMIT, description=_AUTOMATION_VERSION_DESC)] = None
 
 
 class AutomationDeleted(BaseModel):
@@ -6200,6 +6204,11 @@ def build_openapi() -> dict:
         "schema": contract_version_schema,
     }
     invalid_contract_err = {"description": "invalid contract version", **err}
+    automation_contract_header = {
+        "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
+        "description": f"{AUTOMATION_VERSION_VERSION_LABEL} or later adds version to the answer.",
+        "schema": contract_version_schema,
+    }
     automation_conflict_err = {
         "description": "automation_version_conflict: the rule isn't the expected_version any more, nothing was saved",
         **err}
@@ -6983,11 +6992,7 @@ def build_openapi() -> dict:
                     "operationId": "listAutomations",
                     "summary": "List every saved automation rule",
                     "description": "Requires the admin role (rules can carry presence-trigger MACs).",
-                    "parameters": [{
-                        "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
-                        "description": f"{AUTOMATION_VERSION_VERSION_LABEL} or later adds version to each rule.",
-                        "schema": contract_version_schema,
-                    }],
+                    "parameters": [automation_contract_header],
                     "responses": {
                         "200": {"description": "the rules",
                                 "content": {_APP_JSON: {"schema": _ref("AutomationsList")}}},
@@ -6998,12 +7003,13 @@ def build_openapi() -> dict:
                     "operationId": "saveAutomation",
                     "summary": "Create or replace a rule (the body IS the rule; id is client-supplied)",
                     "description": "Requires the admin role. Authoritative validation is Rule.from_dict.",
+                    "parameters": [automation_contract_header],
                     "requestBody": {"required": True,
                                     "content": {_APP_JSON: {"schema": _ref("RuleInput")}}},
                     "responses": {
                         "200": {"description": "saved",
                                 "content": {_APP_JSON: {"schema": _ref("AutomationSaved")}}},
-                        "400": {"description": "invalid rule", **err},
+                        "400": {"description": "invalid rule or contract version", **err},
                         "409": automation_conflict_err,
                         "500": {"description": "save failed", **err},
                     },

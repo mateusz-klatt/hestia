@@ -1531,6 +1531,11 @@
           "ok": {
             "title": "Ok",
             "type": "boolean"
+          },
+          "version": {
+            "description": "An opaque digest of the rule, for expected_version. Omitted before 0.123.0 in X-Hestia-Contract-Version.",
+            "title": "Version",
+            "type": "string"
           }
         },
         "required": [
@@ -26341,7 +26346,7 @@
         "operationId": "listAutomations",
         "parameters": [
           {
-            "description": "0.123.0 or later adds version to each rule.",
+            "description": "0.123.0 or later adds version to the answer.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,
@@ -26380,6 +26385,18 @@
       "post": {
         "description": "Requires the admin role. Authoritative validation is Rule.from_dict.",
         "operationId": "saveAutomation",
+        "parameters": [
+          {
+            "description": "0.123.0 or later adds version to the answer.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -26409,7 +26426,7 @@
                 }
               }
             },
-            "description": "invalid rule"
+            "description": "invalid rule or contract version"
           },
           "409": {
             "content": {

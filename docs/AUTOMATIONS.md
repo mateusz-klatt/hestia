@@ -296,8 +296,8 @@ toggle · trigger summary · condition/action counts · Edit/Delete) plus a JSON
 | `/api/automations` | `POST` | the rule object, optionally with `expected_version` | `automation_set` |
 | `/api/automations/delete` | `POST` | `{"id":"<id>"}`, optionally with `expected_version` | `automation_delete` |
 
-From contract 0.123.0 (`X-Hestia-Contract-Version`) each rule in the list has a `version`. A client that sends it back
-as `expected_version` doesn't undo a change that somebody else made in the meantime: the answer is `409`
+From contract 0.123.0 (`X-Hestia-Contract-Version`) each rule in the list has a `version`, and so has the
+answer to a save. A client that sends it back as `expected_version` doesn't undo a change that somebody else made in the meantime: the answer is `409`
 (`automation_version_conflict`) and nothing is saved. It is also `409` if the rule to be saved was deleted. Without
 `expected_version` the last save wins.
 

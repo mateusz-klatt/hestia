@@ -1745,8 +1745,19 @@ class AuditFeedTests(_AutomationsWebTestBase):
         for headers in ({}, {"X-Hestia-Contract-Version": "0.122.0"}):
             for rule in self.rules(headers):
                 self.assertNotIn("version", rule)
-        status, _, _ = _get(self.web.address, "/api/automations", headers={"X-Hestia-Contract-Version": "new"})
-        self.assertEqual(status, 400)
+        invalid = {"X-Hestia-Contract-Version": "new"}
+        self.assertEqual(_get(self.web.address, "/api/automations", headers=invalid)[0], 400)
+        self.assertEqual(_post(self.web.address, "/api/automations", dict(VALID_RULE, id="x"), headers=invalid)[0], 400)
+        self.assertEqual(len(self.rules()), 2)
+
+    def test_a_save_answers_with_the_version_for_the_next_one(self):
+        rule = VALID_RULE
+        for seconds in (1, 2, 3):
+            status, _, body = _post(self.web.address, "/api/automations", dict(rule, debounce=seconds), headers=self.CURRENT)
+            saved = json.loads(body)
+            api_contract.AutomationSaved.model_validate(saved)
+            self.assertEqual((status, saved["version"]), (200, self.rules()[0]["version"]))
+            rule = dict(VALID_RULE, expected_version=saved["version"])
 
     def test_the_version_stays_the_same_after_a_restart(self):
         presence = {"type": "presence", "mac": "aa:bb:cc:dd:ee:ff", "event": "arrive"}

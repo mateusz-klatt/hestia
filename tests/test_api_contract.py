@@ -68,9 +68,12 @@ class OpenApiArtifactTests(unittest.TestCase):
         self.assertIn(label, schemas["Rule"]["properties"].pop("version")["description"])
         self.assertNotIn("expected_version", schemas["RuleInput"]["required"])
         self.assertIn(label, schemas["RuleInput"]["properties"].pop("expected_version")["description"])
-        listing = paths["/api/automations"]["get"]
-        self.assertIn(label, listing.pop("parameters")[0]["description"])
-        listing["responses"].pop("400")
+        self.assertNotIn("version", schemas["AutomationSaved"]["required"])
+        self.assertIn(label, schemas["AutomationSaved"]["properties"].pop("version")["description"])
+        for operation in paths["/api/automations"].values():
+            self.assertIn(label, operation.pop("parameters")[0]["description"])
+        paths["/api/automations"]["get"]["responses"].pop("400")
+        paths["/api/automations"]["post"]["responses"]["400"]["description"] = "invalid rule"
         deletion = paths["/api/automations/delete"]["post"]
         body = deletion["requestBody"]["content"]["application/json"]["schema"]
         self.assertEqual(body["required"], ["id"])

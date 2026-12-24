@@ -4004,6 +4004,11 @@ export interface components {
             id: string;
             /** Ok */
             ok: boolean;
+            /**
+             * Version
+             * @description An opaque digest of the rule, for expected_version. Omitted before 0.123.0 in X-Hestia-Contract-Version.
+             */
+            version?: string;
         };
         /**
          * AutomationsList
@@ -13392,7 +13397,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description 0.123.0 or later adds version to each rule. */
+                /** @description 0.123.0 or later adds version to the answer. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -13423,7 +13428,10 @@ export interface operations {
     saveAutomation: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description 0.123.0 or later adds version to the answer. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -13442,7 +13450,7 @@ export interface operations {
                     "application/json": components["schemas"]["AutomationSaved"];
                 };
             };
-            /** @description invalid rule */
+            /** @description invalid rule or contract version */
             400: {
                 headers: {
                     [name: string]: unknown;
