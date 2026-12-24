@@ -228,7 +228,7 @@ So nothing counts twice: a purchase with a credit card is listed on the card, an
 
 **Each holder.** `holders` takes the current accounts of one holder together. A transfer between two of them isn't listed if both sides are in the month. `month` and `year` say by how much the money on the current, savings and other accounts and the debt on the cards changed, in the month and since 1 January. If `complete` is false, payments since then can be missing. A joint account is its own group and is never split.
 
-**Known limit.** Hestia has kept the balances of each day only since migration `0060` (December 2026), so there is no check for earlier months.
+**Known limit.** Hestia has kept the balances of each day only since migration `0060` (late December 2026), and a check needs one from the days before the month. So January 2027 is usually the first month with a check.
 
 ### Card exposure release gate
 
