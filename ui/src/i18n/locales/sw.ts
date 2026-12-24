@@ -119,6 +119,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Kuendelea kuunganishwa bila kuomba ruhusa tena. Unaweza kubatilisha ufikiaji wakati wowote.",
   "mcp.scope.receiptsRead": "Kusoma risiti na ankara zako, ikiwemo duka, tarehe na kiasi, na kuzitafuta kwa bidhaa. Hati zilizoingizwa kutoka Gmail hazijumuishwi.",
   "mcp.scope.receipts": "Kuandika kwenye Hestia: kuongeza risiti na ankara kwenye bajeti yako kama rasimu. Unathibitisha kila moja kwenye Hestia. Picha au PDF huenda kwa mtoa huduma wa msaidizi, kamwe si kwa Hestia, kwa hiyo funika kwanza nambari za kadi.",
+  "mcp.scope.devicesRead": "Kusoma hali ya vifaa vya nyumba yako, kama vile taa, pazia, milango, vipasha joto na plagi, pamoja na majina na vyumba vyake na wakati kila kimoja kilipotoa taarifa mara ya mwisho. Hii inaweza kuonyesha kama kuna mtu nyumbani.",
   "mcp.scope.automationsRead": "Kusoma otomatiki za nyumba yako: kinachozianzisha, masharti yake na zinachofanya. Inajumuisha majina ya vifaa na vyumba vyako.",
   "mcp.scope.automationsWrite": "Kuandika kwenye Hestia: kubadilisha otomatiki za nyumba yako, zinazodhibiti pazia, upashaji joto, taa na swichi, au kuwasha na kuzima otomatiki. Mabadiliko yanaanza kutumika mara moja. Otomatiki haziwezi kuongezwa wala kufutwa.",
   "mcp.secret": "Siri ya kiteja",

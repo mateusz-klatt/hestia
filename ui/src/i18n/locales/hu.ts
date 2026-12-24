@@ -119,6 +119,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "A kapcsolat fenntartása újabb jóváhagyás kérése nélkül. A hozzáférést bármikor visszavonhatod.",
   "mcp.scope.receiptsRead": "A nyugtáid és számláid olvasása, beleértve az üzletet, a dátumot és az összeget, valamint keresés bennük tétel szerint. A Gmailből importált dokumentumok nem tartoznak ide.",
   "mcp.scope.receipts": "Írás a Hestiába: nyugták és számlák hozzáadása a költségvetésedhez piszkozatként. Mindegyiket te erősíted meg a Hestiában. A fotó vagy PDF az asszisztens szolgáltatójához kerül, soha nem a Hestiához, ezért előbb takard le a kártyaszámokat.",
+  "mcp.scope.devicesRead": "Az otthonodban lévő eszközök, például a lámpák, redőnyök, ajtók, fűtés és konnektorok állapotának olvasása, a nevükkel, a helyiségükkel és az utolsó jelzésük idejével együtt. Ebből kiderülhet, hogy van-e otthon valaki.",
   "mcp.scope.automationsRead": "Az otthonod automatizálásainak olvasása: mi indítja el őket, milyen feltételeik vannak, és mit csinálnak. Az eszközeid és helyiségeid neveit is tartalmazza.",
   "mcp.scope.automationsWrite": "Írás a Hestiába: az otthonod automatizálásainak módosítása, amelyek a redőnyöket, a fűtést, a lámpákat és a kapcsolókat vezérlik, illetve egy automatizálás be- vagy kikapcsolása. A módosítások azonnal érvénybe lépnek. Automatizálást hozzáadni vagy törölni nem lehet.",
   "mcp.secret": "Kliens titkos kulcsa",

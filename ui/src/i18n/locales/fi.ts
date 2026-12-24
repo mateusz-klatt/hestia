@@ -119,6 +119,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Säilyttää yhteyden kysymättä lupaa uudelleen. Voit perua käyttöoikeuden milloin tahansa.",
   "mcp.scope.receiptsRead": "Lukea kuittejasi ja laskujasi, mukaan lukien kauppa, päivämäärä ja summa, ja hakea niitä tuotteen perusteella. Gmailista tuodut asiakirjat eivät sisälly tähän.",
   "mcp.scope.receipts": "Kirjoittaa Hestiaan: lisätä kuitteja ja laskuja budjettiisi luonnoksina. Vahvistat jokaisen Hestiassa. Kuva tai PDF menee avustajan palveluntarjoajalle, ei koskaan Hestialle, joten peitä korttinumerot ensin.",
+  "mcp.scope.devicesRead": "Lukea kotisi laitteiden, kuten valojen, kaihtimien, ovien, lämmityksen ja pistorasioiden, tilan sekä niiden nimet, huoneet ja viimeisimmän ilmoituksen ajan. Tästä voi näkyä, onko joku kotona.",
   "mcp.scope.automationsRead": "Lukea kotisi automaatioita: mikä ne käynnistää, niiden ehdot ja mitä ne tekevät. Sisältää laitteidesi ja huoneidesi nimet.",
   "mcp.scope.automationsWrite": "Kirjoittaa Hestiaan: muuttaa kotisi automaatioita, jotka ohjaavat kaihtimia, lämmitystä, valoja ja kytkimiä, tai ottaa automaatio käyttöön tai pois käytöstä. Muutokset tulevat voimaan heti. Automaatioita ei voi lisätä eikä poistaa.",
   "mcp.secret": "Asiakassalaisuus",

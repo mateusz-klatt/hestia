@@ -119,6 +119,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Kekal bersambung tanpa meminta kebenaran sekali lagi. Anda boleh membatalkan akses pada bila-bila masa.",
   "mcp.scope.receiptsRead": "Membaca resit dan invois anda, termasuk kedai, tarikh dan jumlah, serta mencarinya mengikut barang. Dokumen yang diimport daripada Gmail tidak disertakan.",
   "mcp.scope.receipts": "Menulis ke Hestia: menambah resit dan invois pada belanjawan anda sebagai draf. Anda mengesahkan setiap satu dalam Hestia. Foto atau PDF dihantar kepada penyedia pembantu, bukan kepada Hestia, jadi tutup nombor kad dahulu.",
+  "mcp.scope.devicesRead": "Membaca keadaan peranti di rumah anda, seperti lampu, bidai, pintu, pemanas dan palam, bersama nama, bilik dan masa setiap satunya kali terakhir melapor. Ini boleh menunjukkan sama ada sesiapa berada di rumah.",
   "mcp.scope.automationsRead": "Membaca automasi rumah anda: perkara yang memulakannya, syaratnya dan apa yang dilakukannya. Termasuk nama peranti dan bilik anda.",
   "mcp.scope.automationsWrite": "Menulis ke Hestia: mengubah automasi rumah anda, yang mengawal bidai, pemanasan, lampu dan suis, atau menghidupkan dan mematikan sesuatu automasi. Perubahan berkuat kuasa serta-merta. Automasi tidak boleh ditambah atau dipadam.",
   "mcp.secret": "Rahsia klien",

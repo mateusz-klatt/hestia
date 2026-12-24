@@ -119,6 +119,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Palaikyti ryšį iš naujo neprašant leidimo. Prieigą galite bet kada atšaukti.",
   "mcp.scope.receiptsRead": "Skaityti jūsų kvitus ir sąskaitas faktūras, įskaitant parduotuvę, datą ir sumą, ir ieškoti jų pagal prekę. Iš „Gmail“ importuoti dokumentai neįtraukiami.",
   "mcp.scope.receipts": "Rašyti į „Hestia“: pridėti kvitus ir sąskaitas faktūras į jūsų biudžetą kaip juodraščius. Kiekvieną patvirtinate „Hestia“ programoje. Nuotrauka ar PDF siunčiama asistento teikėjui, niekada ne „Hestia“, todėl pirmiausia uždenkite kortelių numerius.",
+  "mcp.scope.devicesRead": "Skaityti jūsų namų įrenginių, pavyzdžiui, šviesų, žaliuzių, durų, šildymo ir kištukų, būseną, įskaitant jų pavadinimus, kambarius ir paskutinio pranešimo laiką. Iš to gali būti matyti, ar kas nors yra namuose.",
   "mcp.scope.automationsRead": "Skaityti jūsų namų automatizacijas: kas jas paleidžia, kokios jų sąlygos ir ką jos atlieka. Įskaitant jūsų įrenginių ir kambarių pavadinimus.",
   "mcp.scope.automationsWrite": "Rašyti į „Hestia“: keisti jūsų namų automatizacijas, kurios valdo žaliuzes, šildymą, šviesas ir jungiklius, arba įjungti ar išjungti automatizaciją. Pakeitimai įsigalioja iš karto. Automatizacijų pridėti ar ištrinti negalima.",
   "mcp.secret": "Kliento slaptasis raktas",

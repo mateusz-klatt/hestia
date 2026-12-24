@@ -119,6 +119,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Halda tengingu án þess að biðja aftur um leyfi. Þú getur afturkallað aðgang hvenær sem er.",
   "mcp.scope.receiptsRead": "Lesa kvittanir þínar og reikninga, þ.m.t. verslun, dagsetningu og upphæð, og leita í þeim eftir vöru. Skjöl sem flutt voru inn úr Gmail eru ekki með.",
   "mcp.scope.receipts": "Skrifa í Hestia: bæta kvittunum og reikningum við fjárhagsáætlun þína sem drögum. Þú staðfestir hvert og eitt í Hestia. Myndin eða PDF-skjalið fer til þjónustuaðila gervigreindarinnar, aldrei til Hestia, svo hyldu kortanúmer fyrst.",
+  "mcp.scope.devicesRead": "Lesa stöðu tækja á heimilinu, svo sem ljósa, gardína, hurða, hitunar og innstungna, með nöfnum þeirra og herbergjum og hvenær hvert tæki lét síðast vita af sér. Þetta getur sýnt hvort einhver er heima.",
   "mcp.scope.automationsRead": "Lesa sjálfvirkni heimilisins: hvað ræsir hana, skilyrði hennar og hvað hún gerir. Þar með talin nöfn tækja þinna og herbergja.",
   "mcp.scope.automationsWrite": "Skrifa í Hestia: breyta sjálfvirkni heimilisins, sem stýrir gardínum, hita, ljósum og rofum, eða kveikja og slökkva á henni. Breytingar taka gildi strax. Ekki er hægt að bæta við sjálfvirkni eða eyða henni.",
   "mcp.secret": "Leyndarmál biðlara",

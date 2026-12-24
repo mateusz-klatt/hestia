@@ -119,6 +119,7 @@ const messages: Partial<Messages> = {
   "mcp.scope.offline": "Behold tilkoblingen uten å spørre på nytt. Du kan når som helst tilbakekalle tilgangen.",
   "mcp.scope.receiptsRead": "Les kvitteringene og fakturaene dine, inkludert butikk, dato og beløp, og søk i dem etter vare. Dokumenter importert fra Gmail er ikke med.",
   "mcp.scope.receipts": "Skriv til Hestia: legg til kvitteringer og fakturaer i budsjettet ditt som utkast. Du bekrefter hvert av dem i Hestia. Bildet eller PDF-en går til leverandøren av assistenten, aldri til Hestia, så dekk til kortnumre først.",
+  "mcp.scope.devicesRead": "Les tilstanden til enhetene i hjemmet ditt, for eksempel lys, persienner, dører, varme og stikkontakter, med navn, rom og når hver enhet sist meldte seg. Dette kan vise om noen er hjemme.",
   "mcp.scope.automationsRead": "Les automatiseringene i hjemmet ditt: hva som starter dem, vilkårene og hva de gjør. Omfatter navnene på enhetene og rommene dine.",
   "mcp.scope.automationsWrite": "Skriv til Hestia: endre automatiseringene i hjemmet ditt, som styrer persienner, varme, lys og brytere, eller slå en automatisering av eller på. Endringer gjelder med en gang. Automatiseringer kan ikke legges til eller slettes.",
   "mcp.secret": "Klienthemmelighet",

@@ -121,6 +121,7 @@ const en = {
   "mcp.scope.offline": "Stay connected without asking again. You can revoke access at any time.",
   "mcp.scope.receiptsRead": "Read your receipts and invoices, including shop, date and amount, and search them by item. Documents imported from Gmail are not included.",
   "mcp.scope.receipts": "Write to Hestia: add receipts and invoices to your budget as drafts. You confirm each one in Hestia. The photo or PDF goes to the assistant’s provider, never to Hestia, so cover card numbers first.",
+  "mcp.scope.devicesRead": "Read the state of your home’s devices, such as lights, blinds, doors, heating and plugs, with their names and rooms and when each one last reported. This can show whether somebody is at home.",
   "mcp.scope.automationsRead": "Read your home automations: what starts them, their conditions and what they do. Includes the names of your devices and rooms.",
   "mcp.scope.automationsWrite": "Write to Hestia: change your home automations, which control blinds, heating, lights and switches, or turn an automation on or off. Changes apply at once. Automations can’t be added or deleted.",
   "mcp.secret": "Client secret",
