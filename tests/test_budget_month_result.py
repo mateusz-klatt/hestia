@@ -186,6 +186,10 @@ class MonthResultTests(ResultCase):
                 spend("7000", "2026-12-07"))
         self.assertEqual(self.result(*rows, settings=settings)["amount"], "1000")
 
+    def test_the_running_month_shows_the_month_before_it(self):
+        for period, shown in ((None, "2026-12"), ("2027-01", "2026-12"), ("2026-12", "2026-12"), ("2026-03", "2026-03")):
+            self.assertEqual(month_result.ended_period(period, "2027-01"), shown)
+
     def test_there_is_no_result_without_a_budget_or_an_income(self):
         rows = (salary("8000", "2027-01-01"), spend("500", "2026-12-10"),
                 salary("900", "2026-12-10", category_id="cat-gift"), salary("70", "2026-12-10", currency="EUR"))
@@ -312,6 +316,51 @@ class SavingsTransferTests(ResultCase):
         purchase = spend("700", "2026-12-10", account="joint")
         self.assert_moved(self.transfers(purchase, left("700", "2026-12-10"), came("700", "2026-12-10", "savings")),
                           to="700")
+
+    def test_a_purchase_or_refund_of_the_same_amount_hides_no_transfer(self):
+        refund = row("refund", "200", "2026-12-11", "joint", credit=True, kind="refund", category_id="cat-food")
+        self.assert_moved(self.transfers(left("200", "2026-12-10"), refund), out="200")
+        # The credit names the account that the transfer and the purchase left. The purchase is closer.
+        self.assert_moved(self.transfers(left("700", "2026-12-09"), spend("700", "2026-12-10"),
+                                         came("700", "2026-12-10", "savings", names="daily")), to="700")
+
+    def test_payments_that_name_each_other_count_once(self):
+        def sides(debit_day, credit_day, **changes):
+            return (left("700", debit_day, names="savings", **changes),
+                    came("700", credit_day, "savings", names="daily"))
+
+        for name, rows, moved in (
+            ("eight days later", sides("2026-12-10", "2026-12-18"), "700"),
+            ("four weeks later", sides("2026-12-01", "2026-12-29"), "700"),
+            ("it can't arrive long before it left", sides("2026-12-18", "2026-12-10"), "1400"),
+            ("two late ones", (*sides("2026-12-01", "2026-12-10"), *sides("2026-12-02", "2026-12-12")), "1400"),
+            ("the budget counts it as spending", sides("2026-12-10", "2026-12-18", kind="expense"), "0"),
+            ("another account", (left("700", "2026-12-10", names="savings"),
+                                 came("700", "2026-12-18", "deposit", names="daily")), "1400"),
+        ):
+            with self.subTest(name):
+                self.assert_moved(self.transfers(*rows), to=moved)
+        late = sides("2026-12-28", "2027-01-08")
+        self.assert_moved(self.transfers(*late, today="2027-01-10"), to="700")
+        self.assert_moved(self.transfers(*late, today="2027-01-10", period="2027-01"))
+
+    def test_payments_that_name_different_accounts_are_two_transfers(self):
+        # The bank gives the number of the deposit in another form, so it can't be compared with that of the savings.
+        def mixed(account):
+            return {"scheme": "BBAN" if account == "deposit" else "IBAN", "identification": f"SYNTHETIC-{account.upper()}"}
+
+        with mock.patch(f"{__name__}.number", side_effect=mixed):
+            found = self.transfers(left("700", "2026-12-10", names="deposit"),
+                                   came("700", "2026-12-18", "savings", names="daily"))
+        self.assert_moved(found, to="1400")
+
+    def test_a_rejected_pair_that_names_each_other_counts_once(self):
+        for status in ("rejected", "undone"):
+            for credit_day in ("2026-12-09", "2026-12-10"):
+                with self.subTest(status=status, credit_day=credit_day):
+                    debit = left("700", "2026-12-10", names="savings")
+                    credit = came("700", credit_day, "savings", names="daily")
+                    self.assert_moved(self.transfers(debit, credit, transfers=[pair(debit, credit, status)]), to="700")
 
     def test_equal_amounts_are_told_apart(self):
         rows = [item for day in ("2026-12-10", "2026-12-11", "2026-12-17") for item in (

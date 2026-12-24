@@ -201,6 +201,10 @@ class LineTests(FlowCase):
                          [line("in", "own_transfer", "300", account="daily", account_kind="current")])
         self.assertFalse(result["transfer_scan_limited"])
 
+    def test_a_refund_of_the_same_amount_is_not_the_other_side(self):
+        refund = row("refund", "200", "2026-12-11", "joint", credit=True, kind="refund", category_id="cat-food")
+        self.assertEqual(lines(self.daily(left("200", "2026-12-10"), refund)), [line("out", "set_aside", "200")])
+
     def test_the_owners_decision_comes_first(self):
         debit, credit = left("300", "2026-12-02"), came("300", "2026-12-02", "joint")
         other = came("300", "2026-12-02", "savings")
