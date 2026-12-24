@@ -217,7 +217,7 @@ function whyResultCanChange(reason: AnalyticsMonthResult["waiting_for"][number],
 }
 
 /** What to do about a result, and whether the tile about the accounts already counts all of it. */
-interface Advice { text: string; nothingToMove?: boolean; notes: string[]; counted: boolean }
+interface Advice { text: string; nothingToMove?: boolean; notFree?: boolean; notes: string[]; counted: boolean }
 
 /** The accounts may hold less than a good month left, or enough to pay for a bad one. */
 function whatToMove(move: AnalyticsMonthResultMove, canSettle: boolean, money: (amount: string) => string): Advice {
@@ -234,7 +234,7 @@ function whatToMove(move: AnalyticsMonthResultMove, canSettle: boolean, money: (
   const text = t("budget.monthBudget.resultToSavings", { amount: money(amount) });
   if (now === null) return { text, notes: [t("budget.monthBudget.resultCheck")], counted: false };
   if (!partly) return { text, notes: [], counted: true };
-  return { text, counted: false, notes: [
+  return { text, notFree: isZero(now), counted: false, notes: [
     isZero(now) ? t("budget.monthBudget.resultNoneFree") : t("budget.monthBudget.resultFree", { amount: money(now) }),
     ...(canSettle ? [t("budget.monthBudget.resultMoved")] : []),
   ] };
@@ -250,6 +250,8 @@ function ResultDetails({ result, countedIn, settling, currency, locale }: Result
   const money = (value: string) => formatAmount(value, currency, locale);
   const day = (value: string) => formatShortDate(value, locale);
   const todo = move === null ? null : whatToMove(move, settling !== undefined, money);
+  // An older month has no suggestion, but a person can still say that it was settled, also after they took that back.
+  const canMark = move !== null || (settled === null && !isZero(amount));
   const actions = useRef<HTMLDivElement>(null);
   const busy = settling?.busy ?? false;
   const wasBusy = useRef(busy);
@@ -269,7 +271,7 @@ function ResultDetails({ result, countedIn, settling, currency, locale }: Result
       )}
       {todo === null ? null : (
         <>
-          <p>{todo.nothingToMove ? todo.text : <strong>{todo.text}</strong>}{todo.notes.map((note) => ` ${note}`)}</p>
+          <p>{todo.nothingToMove || todo.notFree ? todo.text : <strong>{todo.text}</strong>}{todo.notes.map((note) => ` ${note}`)}</p>
           <p className="budget-muted">
             {[...(todo.nothingToMove ? [] : [t("budget.monthBudget.resultOnlyShown")]),
               ...(countedIn !== null && todo.counted ? [t("budget.monthBudget.resultCounted", { title: countedIn })] : []),
@@ -281,9 +283,9 @@ function ResultDetails({ result, countedIn, settling, currency, locale }: Result
       {result.waiting_for.map((reason) => (
         <p key={reason} className="budget-muted">{whyResultCanChange(reason, day(result.final_on))}</p>
       ))}
-      {settling === undefined || (move === null && settled === null) ? null : (
+      {settling === undefined || (!canMark && settled === null) ? null : (
         <div className="budget-actions" ref={actions}>
-          {move === null ? null : (
+          {!canMark ? null : (
             <button type="button" disabled={busy} onClick={() => { settling.save(result, amount); }}>
               {t("budget.monthBudget.resultSettle")}
             </button>
