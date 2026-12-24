@@ -980,17 +980,19 @@ class StoreTests(ProjectionCase):
         with self.sessions.begin() as session:
             session.get(db.BudgetAccount, self.accounts["b"]).enabled = True
         self.store.set_account_closed("owner", self.accounts["a"], True, actor="owner")
-        for reference, amount, day, name, goes_on in (
-            ("other", "300", "2026-11-19", "Another gym", False),
-            ("dearer", "340", "2026-11-19", "Synthetic gym", False),
-            ("earlier", "300", "2026-10-19", "Synthetic gym", False),
-            ("moved", "310", "2026-11-20", "Synthetic gym", True),
+        for reference, amount, day, name, kind, goes_on in (
+            ("other", "300", "2026-11-19", "Another gym", "expense", False),
+            ("dearer", "340", "2026-11-19", "Synthetic gym", "expense", False),
+            ("earlier", "300", "2026-10-19", "Synthetic gym", "expense", False),
+            ("left out", "300", "2026-11-19", "Synthetic gym", "excluded", False),
+            ("moved", "310", "2026-11-20", "Synthetic gym", "expense", True),
         ):
             with self.subTest(reference):
                 self.add_transaction("b", reference, amount=amount, booking_date=day, transaction_date=day,
                                      currency="PLN", credit_debit_indicator="DBIT", remittance_information=[reference])
                 self.metadata("b", reference, {"creditor_name": name})
-                self.annotation(account="b", reference=reference, category_id=self.categories["food"], kind="expense")
+                category = self.categories["food"] if kind == "expense" else None
+                self.annotation(account="b", reference=reference, category_id=category, kind=kind)
                 views.clear_projection_cache()
                 forecast, cashflow, _ = self.projected()
                 self.assertEqual(("2026-12-20" in forecast, "2026-12-20" in cashflow), (goes_on, goes_on))

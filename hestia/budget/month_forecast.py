@@ -697,7 +697,7 @@ def without_closed_series(hints: Sequence[recurring.RecurringHint], transactions
     for row in transactions:
         payload, effective, day = row["payload"], row["effective"], core.effective_date(row["payload"])
         if (row["account_id"] not in closed_accounts and effective["kind"] == "expense"
-                and payload["credit_debit_indicator"] == "DBIT" and day is not None and day > since):
+                and day is not None and day > since):
             item = _Booked((row["account_id"], row["entry_reference"]), day, core.canonical_money(payload["amount"]),
                            effective["category_id"], effective["kind"], row)
             candidates[payload["currency"], item.label].append(item)
