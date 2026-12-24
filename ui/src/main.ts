@@ -54,6 +54,7 @@ import { renderAuditFeed } from "./audit";
 import { renderAutomations } from "./automations";
 import { renderActions } from "./controls";
 import { renderDbStats } from "./dbstats";
+import { keepEventStream } from "./event-stream";
 import { applyStaticI18n, initLocale, t } from "./i18n";
 import { renderInactive, type InactivePanel } from "./inactive";
 import { applyKlimaState, renderIrButtons, renderKlima } from "./klima";
@@ -396,23 +397,23 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
     })();
   });
 
-  // Server-Sent Events: live state / globals patches + discovery deltas. The
-  // browser auto-reconnects on drop; `open` re-syncs the full snapshot.
+  // Server-Sent Events: live state / globals patches + discovery deltas. The stream comes back by itself
+  // after a drop or a server restart; `onOpen` re-syncs the full snapshot.
   if (canViewIoc || canViewAlarm) {
-    const events = new EventSource(eventsUrl());
-    events.addEventListener("open", () => {
-      live.setConnected(true);
-      if (canViewIoc) void live.refresh();
-      void loadAutomations(); // re-sync the rule list on (re)connect
-      alarmHandle?.onReconnect();
-    });
-    events.addEventListener("error", () => {
-      live.setConnected(false);
-    });
-    events.addEventListener("message", (event) => {
-      const raw = String(event.data);
-      if (canViewIoc) live.handleMessage(raw);
-      alarmHandle?.handleMessage(raw);
+    keepEventStream(eventsUrl, {
+      onOpen: () => {
+        live.setConnected(true);
+        if (canViewIoc) void live.refresh();
+        void loadAutomations(); // re-sync the rule list on (re)connect
+        alarmHandle?.onReconnect();
+      },
+      onLost: () => {
+        live.setConnected(false);
+      },
+      onMessage: (raw) => {
+        if (canViewIoc) live.handleMessage(raw);
+        alarmHandle?.handleMessage(raw);
+      },
     });
   }
 
