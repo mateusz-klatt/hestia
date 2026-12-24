@@ -411,6 +411,8 @@ class RecurringTests(ForecastCase):
                          [(ANNA, "2100"), (BEN, "300")])
         # The old account's last payment is over 45 days ago by now, but the new one's isn't.
         dearer = tx("moved", "310", "2026-10-28", account="acc-b", name="Gym")
+        result = self.forecast(*rows, dearer, hints=[hint], closed=("acc-a", "acc-b"), today="2026-11-20")
+        self.assertEqual(self.due(result), [])
         for closed in ((), ("acc-a",)):
             with self.subTest(closed=closed):
                 result = self.forecast(*rows, dearer, hints=[hint], closed=closed, today="2026-11-20")
@@ -956,6 +958,44 @@ class StoreTests(ProjectionCase):
         result = self.read()["forecast"]
         self.assertEqual([item["source"] for item in result["fixed"]["items"]], ["mortgage"])
         self.assertIsNone(result["savings"])
+
+    def projected(self):
+        """The series in the forecast by month, in the cash flow projection and in the month forecast."""
+        months = self.store.forecast("owner", months="2")["months"]
+        days = self.store.cashflow_projection("owner", currency="PLN", horizon_days=60)["days"]
+        fixed = self.read()["forecast"]["fixed"]["items"]
+        return ([item["expected_date"] for month in months for item in month["items"] if item["source"] == "recurring"],
+                [day["date"] for day in days for event in day["events"] if event["source"] == "recurring"],
+                [item["expected_date"] for item in fixed if item["source"] == "recurring"])
+
+    def test_a_series_of_a_closed_account_is_in_no_projection(self):
+        due = ["2026-11-20", "2026-12-20"]
+        self.assertEqual(self.projected(), (due, due, due[:1]))
+        self.store.set_account_closed("owner", self.accounts["a"], True, actor="owner")
+        self.assertEqual(self.projected(), ([], [], []))
+        self.assertEqual(self.store.forecast("owner")["summary"]["lapsed_recurring_count"], 0)
+
+    def test_a_series_goes_on_if_an_open_account_has_paid_it_since(self):
+        self.now = noon("2026-11-25")
+        with self.sessions.begin() as session:
+            session.get(db.BudgetAccount, self.accounts["b"]).enabled = True
+        self.store.set_account_closed("owner", self.accounts["a"], True, actor="owner")
+        for reference, amount, day, name, goes_on in (
+            ("other", "300", "2026-11-19", "Another gym", False),
+            ("dearer", "340", "2026-11-19", "Synthetic gym", False),
+            ("earlier", "300", "2026-10-19", "Synthetic gym", False),
+            ("moved", "310", "2026-11-20", "Synthetic gym", True),
+        ):
+            with self.subTest(reference):
+                self.add_transaction("b", reference, amount=amount, booking_date=day, transaction_date=day,
+                                     currency="PLN", credit_debit_indicator="DBIT", remittance_information=[reference])
+                self.metadata("b", reference, {"creditor_name": name})
+                self.annotation(account="b", reference=reference, category_id=self.categories["food"], kind="expense")
+                views.clear_projection_cache()
+                forecast, cashflow, _ = self.projected()
+                self.assertEqual(("2026-12-20" in forecast, "2026-12-20" in cashflow), (goes_on, goes_on))
+        self.store.set_account_closed("owner", self.accounts["b"], True, actor="owner")
+        self.assertEqual(self.projected()[:2], ([], []))
 
     def test_limits_and_broken_data_give_the_errors_of_the_month_budget(self):
         for error, code, status in ((commitments.ForecastLimitError(), "budget_analytics_limit", 413),

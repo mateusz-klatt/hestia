@@ -334,7 +334,8 @@ class MonthForecast:
                 by_label[hint.normalized_label].remove(item)
                 payments.append(item.payment)
             last = payments[-1]
-            if self._ended(last) or (not moved and self._closed_accounts.issuperset(hint.account_ids)):
+            payers = {*hint.account_ids, *(item.key[0] for item in moved)}
+            if self._ended(last) or self._closed_accounts.issuperset(payers):
                 continue
             days = [date.fromisoformat(item.day) for item in payments[-_RECENT_PAYMENTS:]]
             for expected in self._expected_days(days):
@@ -680,3 +681,28 @@ class MonthForecast:
             upto = _cents(Fraction(everyday) * running / total)
             yield key, month._sub_money(upto, given)
             given = upto
+
+
+def without_closed_series(hints: Sequence[recurring.RecurringHint], transactions: Sequence[Mapping],
+                          closed_accounts: frozenset[str]) -> tuple[recurring.RecurringHint, ...]:
+    """The series for a projection, where those that only closed accounts paid can just explain a mortgage payment.
+
+    A series goes on if an open account has paid it since. ``MonthForecast`` has the same rule.
+    """
+    gone = [hint for hint in hints if closed_accounts.issuperset(hint.account_ids)]
+    if not gone:
+        return tuple(hints)
+    since = min(hint.last_date for hint in gone)
+    candidates = defaultdict(list)
+    for row in transactions:
+        payload, effective, day = row["payload"], row["effective"], core.effective_date(row["payload"])
+        if (row["account_id"] not in closed_accounts and effective["kind"] == "expense"
+                and payload["credit_debit_indicator"] == "DBIT" and day is not None and day > since):
+            item = _Booked((row["account_id"], row["entry_reference"]), day, core.canonical_money(payload["amount"]),
+                           effective["category_id"], effective["kind"], row)
+            candidates[payload["currency"], item.label].append(item)
+    for items in candidates.values():
+        items.sort(key=lambda item: item.day)
+    ended = {id(hint) for hint in gone
+             if not MonthForecast._moved(hint, hint.last_date, candidates[hint.currency, hint.normalized_label])}
+    return tuple(replace(hint, matching_only=True) if id(hint) in ended else hint for hint in hints)

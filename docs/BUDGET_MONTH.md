@@ -122,6 +122,7 @@ The window ends yesterday, because today isn't over. Banks book almost all purch
 - It is due when this month's payment is missing. If the usual day has passed, it is overdue, and the forecast adds it today.
 - A subscription that always comes after exactly 28 or exactly 30 days is expected that many days after its last payment, even twice in one month.
 - When a subscription moves to another account, its payments there are recognised by name and amount, so it doesn't count twice.
+- A series that only closed accounts paid has ended.
 - A series has ended when there was no payment for over 45 days before its account was last read. This also holds for an account whose bank consent has expired.
 
 **Which instalments are still due**
