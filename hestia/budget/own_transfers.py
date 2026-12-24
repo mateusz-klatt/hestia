@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
 
 from . import analytics_core as core
 from .month_budget import MonthBudgetSettings
@@ -17,7 +16,8 @@ from .transfer_match import MAX_DAYS, TransferCandidate, TransferEntry, match_tr
 
 # Holidays can keep the two sides of a transfer apart. An equal amount alone says less, so it gets MAX_DAYS.
 _NAMED_DAYS = 7
-_ANY_DAYS = date.max.toordinal()
+# Both sides name each other, so it can take longer. Callers don't look further than this around a month either.
+_LATE_DAYS = 14
 CURRENT, SAVINGS, CARD, UNCONFIRMED = "current", "savings", "credit_card", "unknown"
 _SET_ASIDE = frozenset({"transfer", "excluded"})
 _Key = tuple[str, str]
@@ -99,7 +99,7 @@ class OwnTransfers:
         found, singles = self._join(self._best_first(filter(self._is_likely, close)), singles)
         # Each of these would count as a transfer of its own, so a late one or a rejected pair would count twice.
         naming = [side for side in singles if self.other_accounts(side)]
-        late = self._candidates(naming, max_days=_ANY_DAYS)
+        late = self._candidates(naming, max_days=_LATE_DAYS)
         named, singles = self._join(self._best_first(filter(self._name_each_other, late)), singles)
         return [*pairs, *found, *named], singles
 
