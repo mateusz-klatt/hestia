@@ -857,6 +857,7 @@
 .budget-chart-data-wrap > .budget-chart-data-table { border-collapse: separate; border-spacing: 0; }
 .budget-month-dashboard-table th[scope="rowgroup"] { text-align: start; }
 .budget-money-total dl { grid-template-columns: minmax(8em, 1fr) minmax(0, auto); }
+.budget-total .budget-flow-change { margin: 0; font-size: .85rem; font-weight: 400; }
 .budget-flow-line { display: contents; }
 .budget-flow-line dt { padding-inline-start: .75rem; }
 .budget-money-total dd .budget-muted { white-space: normal; font-weight: 400; }

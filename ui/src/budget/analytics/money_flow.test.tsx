@@ -13,7 +13,7 @@ const line = (changes: Partial<AnalyticsMoneyFlowLine>): AnalyticsMoneyFlowLine 
   direction: "out", kind: "spending", category_id: null, name: null, account_id: null, account_kind: null, amount: "10",
   count: 1, ...changes,
 });
-const change = { since: "2026-11-01", current: "0", savings: null, other: null, card_debt: null, complete: true };
+const change = { since: "2026-11-01", current: null, savings: null, other: null, card_debt: null, complete: true };
 const total = (changes: Partial<AnalyticsMoneyFlowTotal> = {}): AnalyticsMoneyFlowTotal => ({
   currency: "PLN", money_in: "5000", money_out: "10", unexplained: "0", lines: [line({ name: "Food" })],
   month: change, year: change, ...changes,
@@ -103,6 +103,36 @@ describe("MoneyFlowView", () => {
     expect(cards()).toEqual(["Joint (PLN)", "Joint (EUR)", "Not set (USD)"]);
     expect(rows("Joint (PLN)").map(([name]) => name)).toEqual(["Money in", "Money out", "Food"]);
     expect(host.textContent).toContain("some possible pairs may be missing");
+  });
+
+  it("shows how much each kind of account changed since the month and the year started", async () => {
+    const month = { ...change, current: "-200", savings: "1000.5", card_debt: "300" };
+    const year = { ...month, since: "2026-01-01", current: "0", other: "-7", card_debt: "-40", complete: false };
+    const quiet = { lines: [], money_in: "0", money_out: "0" };
+    await show(reader(ok(flow({ holders: [
+      { holder: { kind: "person", name: "Anna Example" }, totals: [total({ month, year })] },
+      { holder: { kind: "person", name: "Only savings" }, totals: [total({ ...quiet, year: { ...year, current: null } })] },
+      { holder: { kind: "person", name: "Nothing new" }, totals: [total({ ...quiet, month: { ...change, current: "0" }, year: change })] },
+    ] }))));
+    expect(cards()).toEqual(["Anna Example (PLN)", "Only savings (PLN)"]);
+    const inYear = [["Savings accounts", "+1,000.50 PLN"], ["Other accounts", "−7.00 PLN"], ["Card debt", "−40.00 PLN"]];
+    expect(rows("Anna Example (PLN)").slice(3)).toEqual([
+      ["Current accounts", "−200.00 PLN"], ["Savings accounts", "+1,000.50 PLN"], ["Card debt", "+300.00 PLN"],
+      ["Current accounts", "0.00 PLN"], ...inYear,
+    ]);
+    expect(rows("Only savings (PLN)")).toEqual(inYear);
+    const notes = (label: string) => [...host.querySelectorAll(`article[aria-label="${label}"] p`)].map((note) => note.textContent);
+    const ofYear = ["Change from Jan 1 to Nov 21", "Incomplete: payments since then can be missing."];
+    expect(notes("Anna Example (PLN)")).toEqual(["Change from Nov 1 to Nov 21", ...ofYear]);
+    expect(notes("Only savings (PLN)")).toEqual(ofYear);
+  });
+
+  it("shows the change once in January, when the month and the year start together", async () => {
+    const january = { ...change, since: "2026-01-01", current: "12" };
+    await show(reader(ok(flow({ period: "2026-01", cutoff: "2026-01-31", holders: [
+      { holder: null, totals: [total({ lines: [], month: january, year: january })] },
+    ] }))));
+    expect(rows("Not set (PLN)")).toEqual([["Current accounts", "+12.00 PLN"]]);
   });
 
   it("shows each account from its opening to its closing balance, and whether that adds up", async () => {
