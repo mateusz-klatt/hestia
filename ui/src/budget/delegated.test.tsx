@@ -163,13 +163,6 @@ async function click(element: HTMLElement): Promise<void> {
   await act(async () => { element.click(); await Promise.resolve(); });
   for (let index = 0; index < 3; index += 1) await settle();
 }
-/** The names of the pages under "More". */
-async function morePages(): Promise<(string | null)[]> {
-  const toggle = host.querySelector<HTMLButtonElement>(".budget-nav-more-toggle");
-  if (toggle === null) throw new Error("more navigation toggle missing");
-  if (toggle.getAttribute("aria-expanded") !== "true") await click(toggle);
-  return [...host.querySelectorAll(".budget-nav-more button")].map((item) => item.textContent);
-}
 async function openView(text: string): Promise<void> {
   const direct = findButton(text);
   if (direct !== undefined && direct.closest(".budget-nav-more") === null && direct.closest(".budget-nav-bar") !== null) {
@@ -185,8 +178,8 @@ async function openView(text: string): Promise<void> {
   await click(item);
 }
 
-const EVERY_VIEW = ["Month", "Accounts", "Year", "Spending limits", "Recurring", "Mortgages", "Forecast", "Quarantine",
-  "Categories and rules", "Receipts and documents", "Monthly budget"];
+const EVERY_VIEW = ["Month", "Accounts", "Year", "Spending limits", "Recurring", "Mortgages", "Forecast", "Money flow",
+  "Quarantine", "Categories and rules", "Receipts and documents", "Monthly budget"];
 
 /** Text of every edit affordance the owner sees across the views (each one is a budget.edit or owner-only write). */
 const BOOKKEEPING_CONTROLS = ["New limit", "New schedule", "New rule", "Add category", "Spread colours evenly",
@@ -313,7 +306,7 @@ describe("delegate Budget view", () => {
     // The views were really read.
     const paths = new Set(harness.calls.map((call) => call.path));
     for (const read of ["/api/budget/connections", "/api/budget/accounts", "/api/budget/analytics/monthly-budget/charts",
-      "/api/budget/analytics/money",
+      "/api/budget/analytics/money", "/api/budget/analytics/money-flow",
       "/api/budget/analytics/transactions", "/api/budget/analytics/transfers", "/api/budget/analytics/spending-limits",
       "/api/budget/analytics/mortgages", "/api/budget/analytics/rules", "/api/budget/analytics/forecast",
       "/api/budget/receipts/list"]) {
@@ -326,8 +319,6 @@ describe("delegate Budget view", () => {
     expect(writes).toEqual([]);
     for (const control of EDIT_CONTROLS) expect(seen, control).not.toContain(control);
     expect(seen).not.toContain("Inbox");
-    expect(await morePages()).toContain("Forecast");
-    expect(await morePages()).not.toContain("Money flow");
     expect(host.querySelector('select[name="account_kind"], input[name="selected"], input[name="background_enabled"]'))
       .toBeNull();
   });
@@ -473,19 +464,6 @@ describe("delegate pagination conflicts", () => {
 });
 
 describe("owner Budget view", () => {
-  it("leaves the money flow when the person may only see a shared budget from now on", async () => {
-    const harness = install(ownerCapabilities());
-    await render(OWNER);
-    await openView("Money flow");
-    expect(host.textContent).toContain("No payments on current accounts in this month.");
-    harness.capabilities = { ...editorCapabilities(), user: OWNER, actor_tag: ownerCapabilities().actor_tag };
-    harness.calls.length = 0;
-    await click(button("Reload"));
-    expect(host.querySelector(".budget-shared-indicator")).not.toBeNull();
-    expect(host.querySelector('section[aria-label="Money flow"]')).toBeNull();
-    expect(harness.calls.map((call) => call.path)).not.toContain("/api/budget/analytics/money-flow");
-  });
-
   it("still offers every control and owner panel", async () => {
     const harness = install(ownerCapabilities());
     await render(OWNER);
@@ -495,7 +473,6 @@ describe("owner Budget view", () => {
     await visitEveryView(seen);
     for (const control of EDIT_CONTROLS) expect(seen, control).toContain(control);
     expect(seen).toContain("Inbox");
-    expect(await morePages()).toContain("Money flow");
     expect(harness.calls.some((call) => call.path === "/api/budget/jobs")).toBe(true);
     // The owner-only payslips probe does run for the owner (and never for a delegate, see OWNER_ONLY above).
     expect(harness.calls.some((call) => call.path.startsWith("/api/budget/payslips/"))).toBe(true);
