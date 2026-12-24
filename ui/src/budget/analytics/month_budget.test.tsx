@@ -1900,6 +1900,42 @@ describe("MonthBudgetView", () => {
       expect(host.querySelector('[role="alert"]')).toBeNull();
     });
 
+    it("doesn't explain a changed result in another month, but reads that month again", async () => {
+      const answer = deferred<{ settlement: AnalyticsMonthSettlement }>();
+      const api = fakeApi();
+      const past = { period: "2026-10", summary: { start_budget: "1000", spent: "1350", remaining: "-350" }, forecast: null };
+      api.monthlyBudgetCharts.mockResolvedValueOnce(october())
+        .mockResolvedValue(ok(monthlyBudgetChartsOf({ ...past, month_result: monthResultOf() })));
+      api.settleMonth.mockReturnValueOnce(answer.promise);
+      await show(api);
+      await click(textButton("Mark as settled"));
+      await click(labelledButton("Previous month"));
+      await act(async () => { answer.resolve(fail(409, "budget_analytics_conflict")); await Promise.resolve(); });
+      await settle();
+      expect([...host.querySelectorAll('[role="alert"]')].map((alert) => alert.textContent))
+        .toEqual(["October 2026 · Could not save. Try again."]);
+      expect(api.monthlyBudgetCharts).toHaveBeenCalledTimes(3);
+    });
+
+    it("settles the month in the currency on the screen", async () => {
+      const api = fakeApi();
+      api.monthlyBudgetCharts.mockResolvedValue(ok(monthlyBudgetChartsOf({
+        currency: "EUR", available_currencies: ["EUR", "PLN"], month_result: monthResultOf(),
+      })));
+      api.settleMonth.mockResolvedValueOnce(saved);
+      await show(api);
+      await act(async () => {
+        const select = host.querySelector<HTMLSelectElement>('select[name="currency"]');
+        if (select === null) throw new Error("no currency");
+        select.value = "EUR";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        await Promise.resolve();
+      });
+      await settle();
+      await click(textButton("Mark as settled"));
+      expect(api.settleMonth).toHaveBeenCalledWith({ period: "2026-10", currency: "EUR", amount: "-350" });
+    });
+
     it("leaves the budget when saving shows that access is gone", async () => {
       const api = fakeApi();
       api.monthlyBudgetCharts.mockResolvedValueOnce(october());

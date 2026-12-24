@@ -388,6 +388,28 @@ describe("MonthSummary", () => {
     expect(buttons(title)).toEqual([]);
   });
 
+  it("lets a person mark an older month again after they took the mark back", async () => {
+    const save = vi.fn<MonthSettling["save"]>();
+    const settling = { busy: false, notice: null, save };
+    const title = "Result: September 2026";
+    const older: Partial<AnalyticsMonthResult> = { period: "2026-09", amount: "-80", move: null, status: "final", waiting_for: [] };
+    await showResult({ ...older, settled: { on: "2026-10-03", amount: "-80" } }, settling);
+    expect(buttons(title).map(textOf)).toEqual(["Undo"]);
+    await showResult(older, settling);
+    expect(buttons(title).map(textOf)).toEqual(["Mark as settled"]);
+    act(() => { buttons(title)[0]?.click(); });
+    expect(save).toHaveBeenLastCalledWith(monthResultOf(older), "-80");
+  });
+
+  it("stresses a suggestion only when some of the money is free", async () => {
+    const stressed = async (free: string | null) => {
+      await showResult({ amount: "120", move: { direction: "to_savings", amount: "120", amount_now: free } });
+      return textOf(tile("Result: October 2026").querySelector("p strong"));
+    };
+    for (const free of ["120", "80.5", null]) expect(await stressed(free)).toBe("Suggestion: move 120.00 PLN to savings.");
+    expect(await stressed("0")).toBe("");
+  });
+
   it.each<[string, Parameters<typeof savingsTransfersOf>[0], string[][] | null, string]>([
     ["everything is known", {}, [["To savings", "2,000.00 PLN"], ["From savings", "500.00 PLN"], ["Difference", "1,500.00 PLN"]], ""],
     ["nothing came back and one account isn't known", {
