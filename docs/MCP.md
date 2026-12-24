@@ -348,17 +348,19 @@ For `automation_update` there are also `version_conflict`, `unknown_device`, `ac
 
 `device_status` answers questions such as "which blinds are open?" and changes nothing. It gives:
 
-- **Devices:** node number, name, room, type, battery, names of the channels, and the state the device last
-  reported: `level` (0 is closed or off, 99 is fully open or full brightness), `switch`, `door`, `setpoint`,
-  `thermostat_on`, `temperature`, `power_w`, `energy_kwh` and `channels` of a double switch. A field that Hestia has
-  not heard since it started is missing. `last_seen` is when the device last reported, in UTC.
+- **Devices:** node number, name, room, type, battery, names of the channels, and the state that Hestia
+  last heard: `level` (0 is closed or off, 99 is fully open or full brightness), `switch`, `door`, `setpoint`,
+  `thermostat_on`, `temperature`, `power_w`, `energy_kwh` and `channels` of a double switch. A field that Hestia
+  does not know is missing. After a restart Hestia goes on with the last state it saved.
+- **Last sign of life:** `last_seen` is when the gateway last mentioned the device, in UTC. It does not prove that the
+  device works. Lights, blinds, thermostats, plugs, smoke and water sensors have it.
 - **Sensors:** temperature and humidity of the crib and outdoor sensors, where there are any.
 - **Air conditioning:** the last command that Hestia sent (`last_command`). The unit cannot confirm it, so
   `confirmed` is always false. It is `null` if there is no air conditioning here.
 
 Lamps, doors and plugs can show whether somebody is at home. So this has a scope of its own, `hestia.devices.read`,
-and the consent page says so. Never part of the result: whether a sensor detects motion and when a motion sensor last
-reported, devices marked inactive, infrared files and buttons, and addresses.
+and the consent page says so. Never part of the result: whether a sensor detects motion, when a sensor for motion
+or doors last reported, devices marked inactive, infrared files and buttons, and addresses.
 
 ### Reading receipts
 

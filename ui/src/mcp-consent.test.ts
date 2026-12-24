@@ -92,6 +92,7 @@ describe("MCP consent", () => {
     expect(page.textContent).toContain("household presence");
     expect(page.textContent).toContain("Read your receipts and invoices");
     expect(page.textContent).toContain("Write to Hestia: add receipts");
+    expect(page.textContent).toContain("Read the state of your home’s devices");
     expect(page.textContent).toContain("Read your home automations");
     expect(page.textContent).toContain("Write to Hestia: change your home automations");
     expect(page.textContent).toContain("Stay connected");

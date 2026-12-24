@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 from hestia import alarm, api_contract, mcp_devices, mcp_oauth, mcp_rpc, mcp_tools, proxy, store_sql
+from hestia.classifier import DeviceType
 from hestia.registry import KLIMA_KEY, Registry
 from tests.mcp_fixture import ALL_SCOPES, McpHttpBase
 from tests.test_mcp_rpc import _Rpc
@@ -87,14 +88,14 @@ class DeviceTests(_Rpc, McpHttpBase):
         devices = {device["node"]: device for device in (await self.status())["devices"]}
         self.assertEqual(devices, {
             7: {"node": 7, "name": "Synthetic door", "room": "Synthetic hall", "type": "door", "battery": 0,
-                "last_seen": SEEN, "state": {"door": "closed"}},
+                "state": {"door": "closed"}},
             11: {"node": 11, "type": "blind", "last_seen": SEEN, "state": {"level": 0}},
             20: {"node": 20, "type": "light", "channel_names": {"1": "Synthetic left", "2": "Synthetic right"},
                  "state": {"channels": {"1": True, "2": False}}},
             21: {"node": 21, "name": "Synthetic plug", "type": "plug",
                  "state": {"switch": False, "power_w": 0.0, "energy_kwh": 1.5}},
             30: {"node": 30, "name": "Synthetic sensor", "type": "motion", "battery": 80, "state": {}},
-            31: {"node": 31, "type": "unknown", "last_seen": SEEN, "state": {}},
+            31: {"node": 31, "type": "unknown", "state": {}},
             40: {"node": 40, "type": "thermostat", "last_seen": SEEN,
                  "state": {"setpoint": 21.5, "thermostat_on": True, "temperature": 20.0}},
         })
@@ -103,13 +104,20 @@ class DeviceTests(_Rpc, McpHttpBase):
         self.rt.state.temperature[31] = 19.0
         results = []
         for motion in (True, False):
-            self.rt.state.motion[30] = self.rt.state.motion[31] = motion  # 31 has no type, but senses motion
-            for node in ("30", "31"):
+            for node in (30, 31, 40):  # 31 has no type, and somebody gave 40 the wrong one
+                self.rt.state.motion[node] = motion
+            for node in ("7", "30", "31", "40"):
                 self.rt.registry.nodes[node]["last_seen"] = f"2026-12-24T11:00:0{int(motion)}Z"
             results.append(await self.status())
         self.assertEqual(results[0], results[1])
         self.assertNotIn("2026-12-24T11", json.dumps(results))
         self.assertEqual(results[0]["devices"][5], {"node": 31, "type": "unknown", "state": {"temperature": 19.0}})
+
+    async def test_a_sensor_for_doors_or_motion_never_says_when_it_reported(self):
+        """Not even while no motion is known, for example when the saved state is lost."""
+        shown = {device["type"] for device in (await self.status())["devices"] if "last_seen" in device}
+        self.assertEqual(shown, {"blind", "thermostat"})
+        self.assertEqual({kind.value for kind in DeviceType} - mcp_devices._TIMED, {"door", "motion", "unknown"})
 
     async def test_the_sensors_that_have_a_reading(self):
         self.assertEqual((await self.status())["sensors"], {})
