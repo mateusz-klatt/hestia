@@ -14,8 +14,9 @@ import type { CategoryColorResolver } from "./category_colors";
 import { groupCategoryTotals, hasCategoryParents, visibleCategoryRows } from "./category_tree";
 import { IncomeSuggestions } from "./income_month";
 import type { IncomeAnswer } from "./income_month";
-import { MONTH_BUDGET_CARD_STATUS_KEYS, MONTH_BUDGET_LIMIT_STATUS_KEYS, RELOAD_ERRORS, clampPercentString, incomeMonthRequest,
-  isPositiveDecimal, isZero, labelOf, monthLabel, monthlyBudgetCurrencies, oneOffRowKey, shiftMonth, validCurrency } from "./model";
+import { MONTH_BUDGET_CARD_STATUS_KEYS, MONTH_BUDGET_LIMIT_STATUS_KEYS, RELOAD_ERRORS, clampPercentString, formatShortDate,
+  incomeMonthRequest, isPositiveDecimal, isZero, labelOf, monthLabel, monthlyBudgetCurrencies, oneOffRowKey, shiftMonth,
+  validCurrency } from "./model";
 import type { AnalyticsCategory, AnalyticsIncomeSuggestion, AnalyticsMonthResult, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetCardDebt,
   AnalyticsMonthlyBudgetCharts, AnalyticsMonthlyBudgetExpectedIncome, AnalyticsMonthlyBudgetPassThrough,
   AnalyticsMonthlyBudgetSeries } from "./model";
@@ -243,6 +244,8 @@ export function MonthBudgetView({ api, accounts, connections = [], locale, revis
   const [shown, setShown] = useState<Shown>({ state: "loading" });
   const [categories, setCategories] = useState<LoadedCategories>("pending");
   const [saving, setSaving] = useState(NOT_SAVING);
+  // What a failed save was about, if the person had opened something else before the answer came.
+  const [missed, setMissed] = useState<string | null>(null);
   const [changes, setChanges] = useState(0);
   const mounted = useRef(true);
   const generation = useRef(0);
@@ -309,26 +312,31 @@ export function MonthBudgetView({ api, accounts, connections = [], locale, revis
   }, [api, period, currency, history, revision, changes, onAccessLoss]);
 
   // The month is read again after a change, and also when the server knows something newer. Nothing else can be saved
-  // until then. What to say about a save belongs to the month where it was made.
-  const save = (request: Promise<BudgetResult<unknown>>, report: (error: string | null) => Partial<Saving>, onSaved?: () => void) => {
+  // until then. What to say about a save belongs to the month where it was made. Only a failure is told in another month,
+  // too, with the name of what it is about.
+  const save = (request: Promise<BudgetResult<unknown>>, about: string, report: (error: string | null) => Partial<Saving>,
+    onSaved?: () => void) => {
     const token = generation.current;
     setSaving({ ...NOT_SAVING, busy: true });
+    setMissed(null);
     void request.then((result) => {
       if (onAccessLoss(result) || !mounted.current) return;
       const readAgain = result.ok || RELOAD_ERRORS.has(result.error);
       if (token === generation.current) setSaving({ ...NOT_SAVING, busy: readAgain, ...report(result.ok ? null : result.error) });
+      else if (!result.ok) setMissed(about);
       if (readAgain) setChanges((count) => count + 1);
       if (result.ok) onSaved?.();
     });
   };
   const saveSettled = (result: AnalyticsMonthResult, amount: string | null) => {
-    save(api.settleMonth({ period: result.period, currency, amount }), (error) => ({
+    save(api.settleMonth({ period: result.period, currency, amount }), monthLabel(result.period, locale), (error) => ({
       notice: error === null ? null
         : t(RELOAD_ERRORS.has(error) ? "budget.monthBudget.resultConflict" : "budget.main.saveError"),
     }));
   };
   const saveIncomeMonth = (income: AnalyticsIncomeSuggestion, month: string) => {
-    save(api.annotate(incomeMonthRequest(income, month)), (error) => ({ answer: { income, month, error } }), onChanged);
+    const about = `${formatShortDate(income.posted_on, locale)} · ${formatAmount(income.amount, currency, locale)}`;
+    save(api.annotate(incomeMonthRequest(income, month)), about, (error) => ({ answer: { income, month, error } }), onChanged);
   };
 
   const readyPayload = shown.state === "ready" ? shown.data : null;
@@ -377,6 +385,7 @@ export function MonthBudgetView({ api, accounts, connections = [], locale, revis
         </div>
       </div>
 
+      {missed === null ? null : <p className="budget-notice" role="alert">{missed} · {t("budget.main.saveError")}</p>}
       {shown.state === "loading" ? <p className="budget-muted" role="status">{t("budget.monthBudget.loading")}</p> : null}
       {shown.state === "badRequest" ? <p className="budget-notice" role="alert">{t("budget.monthBudget.badRequest")}</p> : null}
       {shown.state === "limit" ? (

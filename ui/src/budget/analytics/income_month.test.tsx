@@ -254,6 +254,21 @@ describe("asking about the month of an income", () => {
     expect(onChanged).toHaveBeenCalledTimes(1);
   });
 
+  it("names the payment in another month when the answer about it couldn't be saved", async () => {
+    const answer = deferred<Annotated>();
+    const api = fakeApi();
+    api.annotate.mockReturnValueOnce(answer.promise);
+    const { onChanged } = await show(api);
+    api.monthlyBudgetCharts.mockResolvedValue({ ok: true, data: monthlyBudgetChartsOf({ period: "2026-10", income_suggestions: [] }) });
+    await press(button(CHANGE));
+    await click(button("◀"));
+    await act(async () => { answer.resolve(fail(0, "budget_network")); await Promise.resolve(); });
+    await settle();
+    const alert = host.querySelector('[role="alert"]')?.textContent ?? "";
+    expect(alert).toBe("Nov 18 · 4,000.00 PLN · Could not save. Try again.");
+    expect(onChanged).not.toHaveBeenCalled();
+  });
+
   it("leaves everything to the access barrier when an answer shows that access is gone", async () => {
     const api = fakeApi();
     api.annotate.mockResolvedValueOnce(fail(403, "forbidden"));
