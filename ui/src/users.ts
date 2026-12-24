@@ -159,6 +159,7 @@ export function renderUsersPanel(container: HTMLElement, api: UsersApi): UsersPa
   const title = document.createElement("h3");
   title.textContent = t("users.title");
   const refreshBtn = button("", t("common.refresh"));
+  refreshBtn.setAttribute("aria-label", `${title.textContent} — ${refreshBtn.textContent}`);
   head.append(title, refreshBtn);
 
   const addForm = document.createElement("form");

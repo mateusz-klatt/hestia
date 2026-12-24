@@ -118,7 +118,8 @@ function deviceCard(
   head.className = "room-device-head";
   const name = document.createElement("span");
   name.className = "room-device-name";
-  name.textContent = deviceLabel(node, info);
+  const label = deviceLabel(node, info);
+  name.textContent = label;
   const stan = document.createElement("span");
   stan.className = "room-device-stan";
   stan.textContent = roomStateText(info);
@@ -129,7 +130,7 @@ function deviceCard(
   if (deps.canControl?.() ?? true) {
     const actions = document.createElement("div");
     actions.className = "room-device-actions";
-    renderActions(actions, Number(node), info, deps.postControl);
+    renderActions(actions, Number(node), info, deps.postControl, label);
     card.append(head, actions);
     return { card, stan, actions };
   }
