@@ -1531,6 +1531,11 @@
           "ok": {
             "title": "Ok",
             "type": "boolean"
+          },
+          "version": {
+            "description": "An opaque digest of the rule, for expected_version. Omitted before 0.123.0 in X-Hestia-Contract-Version.",
+            "title": "Version",
+            "type": "string"
           }
         },
         "required": [
@@ -23305,6 +23310,11 @@
               }
             ],
             "title": "Trigger"
+          },
+          "version": {
+            "description": "An opaque digest of the rule, for expected_version. Omitted before 0.123.0 in X-Hestia-Contract-Version.",
+            "title": "Version",
+            "type": "string"
           }
         },
         "required": [
@@ -23376,6 +23386,11 @@
           "enabled": {
             "title": "Enabled",
             "type": "boolean"
+          },
+          "expected_version": {
+            "description": "From 0.123.0: the version that the change is based on. If the rule has changed since, or a rule to be saved has been deleted, the answer is 409 and nothing is saved. Omitted means that the last save wins.",
+            "title": "Expected Version",
+            "type": "string"
           },
           "id": {
             "title": "Id",
@@ -24468,7 +24483,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.121.0"
+    "version": "0.123.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -26329,6 +26344,18 @@
       "get": {
         "description": "Requires the admin role (rules can carry presence-trigger MACs).",
         "operationId": "listAutomations",
+        "parameters": [
+          {
+            "description": "0.123.0 or later adds version to the answer.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -26339,6 +26366,16 @@
               }
             },
             "description": "the rules"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid contract version"
           }
         },
         "summary": "List every saved automation rule",
@@ -26348,6 +26385,18 @@
       "post": {
         "description": "Requires the admin role. Authoritative validation is Rule.from_dict.",
         "operationId": "saveAutomation",
+        "parameters": [
+          {
+            "description": "0.123.0 or later adds version to the answer.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -26377,7 +26426,17 @@
                 }
               }
             },
-            "description": "invalid rule"
+            "description": "invalid rule or contract version"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "automation_version_conflict: the rule isn't the expected_version any more, nothing was saved"
           },
           "500": {
             "content": {
@@ -26405,6 +26464,10 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "expected_version": {
+                    "description": "From 0.123.0: the version that the change is based on. If the rule has changed since, or a rule to be saved has been deleted, the answer is 409 and nothing is saved. Omitted means that the last save wins.",
+                    "type": "string"
+                  },
                   "id": {
                     "type": "string"
                   }
@@ -26438,6 +26501,16 @@
               }
             },
             "description": "invalid id"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "automation_version_conflict: the rule isn't the expected_version any more, nothing was saved"
           },
           "500": {
             "content": {

@@ -1719,6 +1719,99 @@ class AuditFeedTests(_AutomationsWebTestBase):
         self.assertEqual(len(rules), 1)                          # replaced, not appended
         self.assertIs(rules[0]["actions"][0]["on"], False)
 
+    CURRENT = {"X-Hestia-Contract-Version": api_contract.AUTOMATION_VERSION_VERSION_LABEL}
+
+    def rules(self, headers=CURRENT):
+        status, _, body = _get(self.web.address, "/api/automations", headers=headers)
+        self.assertEqual(status, 200)
+        answer = json.loads(body)
+        api_contract.AutomationsList.model_validate(answer)
+        return answer["automations"]
+
+    def refused(self, path, body):
+        """``path`` answers that the rule has changed, and saves nothing."""
+        before = self.store_path.read_bytes()
+        status, _, answer = _post(self.web.address, path, body)
+        self.assertEqual((status, json.loads(answer)), (409, {"ok": False, "error": "automation_version_conflict"}))
+        self.assertEqual(self.store_path.read_bytes(), before)
+
+    def test_the_list_gives_the_version_of_each_rule_to_a_client_that_knows_it(self):
+        _post(self.web.address, "/api/automations", VALID_RULE)
+        _post(self.web.address, "/api/automations", dict(VALID_RULE, id="other"))
+        first, other = self.rules()
+        self.assertRegex(first["version"], "^[0-9a-f]{32}$")
+        self.assertNotEqual(first["version"], other["version"])
+        self.assertEqual(self.rules()[0], first)
+        for headers in ({}, {"X-Hestia-Contract-Version": "0.122.0"}):
+            for rule in self.rules(headers):
+                self.assertNotIn("version", rule)
+        invalid = {"X-Hestia-Contract-Version": "new"}
+        self.assertEqual(_get(self.web.address, "/api/automations", headers=invalid)[0], 400)
+        self.assertEqual(_post(self.web.address, "/api/automations", dict(VALID_RULE, id="x"), headers=invalid)[0], 400)
+        self.assertEqual(len(self.rules()), 2)
+
+    def test_a_save_answers_with_the_version_for_the_next_one(self):
+        rule = VALID_RULE
+        for seconds in (1, 2, 3):
+            status, _, body = _post(self.web.address, "/api/automations", dict(rule, debounce=seconds), headers=self.CURRENT)
+            saved = json.loads(body)
+            api_contract.AutomationSaved.model_validate(saved)
+            self.assertEqual((status, saved["version"]), (200, self.rules()[0]["version"]))
+            rule = dict(VALID_RULE, expected_version=saved["version"])
+
+    def test_the_version_stays_the_same_after_a_restart(self):
+        presence = {"type": "presence", "mac": "aa:bb:cc:dd:ee:ff", "event": "arrive"}
+        daily = {"type": "time", "at": "07:30"}
+        for name, trigger in (("presence", presence), ("daily", daily)):
+            status, _, _ = _post(self.web.address, "/api/automations", dict(VALID_RULE, id=name, trigger=trigger))
+            self.assertEqual(status, 200)
+        before = self.rules()
+        self.rt.engine.store.rules = AutomationStore.load(self.store_path).rules
+        self.assertEqual(self.rules(), before)
+
+    def test_a_save_doesnt_undo_a_change_made_in_the_meantime(self):
+        _post(self.web.address, "/api/automations", VALID_RULE)
+        read = self.rules()[0]["version"]
+        changed = dict(VALID_RULE, debounce=7, expected_version=read)
+        self.assertEqual(_post(self.web.address, "/api/automations", changed)[0], 200)
+        self.assertNotIn("expected_version", self.rules()[0])
+        self.refused("/api/automations", dict(VALID_RULE, enabled=False, expected_version=read))
+        self.refused("/api/automations/delete", {"id": VALID_RULE["id"], "expected_version": read})
+        self.assertEqual((self.rules()[0]["debounce"], self.rules()[0]["enabled"]), (7, True))
+        now = self.rules()[0]["version"]
+        status, _, body = _post(self.web.address, "/api/automations/delete",
+                                {"id": VALID_RULE["id"], "expected_version": now})
+        self.assertEqual((status, json.loads(body)), (200, {"ok": True, "deleted": True}))
+        # The rule is gone: a save would bring it back, but there is nothing left to delete.
+        self.refused("/api/automations", dict(VALID_RULE, expected_version=now))
+        status, _, body = _post(self.web.address, "/api/automations/delete",
+                                {"id": VALID_RULE["id"], "expected_version": now})
+        self.assertEqual((status, json.loads(body)), (200, {"ok": True, "deleted": False}))
+
+    def test_the_version_is_checked_under_the_lock(self):
+        """Two saves that are based on the same version: the second waits for the first and is refused."""
+        _post(self.web.address, "/api/automations", VALID_RULE)
+        read = self.rules()[0]["version"]
+
+        async def both():
+            return await asyncio.gather(*(
+                proxy.process_control_op(self.rt, {"op": "automation_set", "rule": dict(VALID_RULE, debounce=seconds),
+                                                   "expected_version": read}) for seconds in (1, 2)))
+
+        first, second = self.loop_thread.submit(both())
+        self.assertTrue(first["ok"])
+        self.assertEqual(second, {"ok": False, "error": "automation_version_conflict"})
+        self.assertEqual(self.rules()[0]["debounce"], 1)
+
+    def test_an_expected_version_that_is_no_text_returns_400(self):
+        _post(self.web.address, "/api/automations", VALID_RULE)
+        for value in (None, 1, ["x"]):
+            for path, body in (("/api/automations", VALID_RULE), ("/api/automations/delete", {"id": VALID_RULE["id"]})):
+                status, _, answer = _post(self.web.address, path, {**body, "expected_version": value})
+                self.assertEqual(status, 400, (path, value))
+                self.assertIn("expected_version", json.loads(answer)["error"])
+        self.assertEqual(len(self.rules()), 1)
+
     def test_set_invalid_trigger_returns_400(self):
         status, _, body = _post(self.web.address, "/api/automations",
                                 {"id": "bad", "trigger": {"type": "nope"},
