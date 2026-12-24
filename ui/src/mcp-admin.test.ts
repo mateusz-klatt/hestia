@@ -64,11 +64,12 @@ describe("MCP administration", () => {
   it.each([
     { option: "allow_receipts", index: 0, label: "add receipts as drafts" },
     { option: "allow_automations", index: 1, label: "change home automations" },
+    { option: "allow_devices", index: 2, label: "control the devices" },
   ])("asks for $option only when its box is checked", async ({ option, index, label }) => {
     const bodies: unknown[] = [];
     vi.stubGlobal("fetch", vi.fn((url: URL, init?: RequestInit): Promise<Response> => {
       if (init?.method === "POST") {
-        expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.112.0");
+        expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.125.0");
         bodies.push(JSON.parse(init.body as string));
         return Promise.resolve(Response.json({ client: fixtureClient, client_secret: "fixture-secret" }));
       }

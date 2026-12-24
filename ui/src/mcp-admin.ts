@@ -61,7 +61,8 @@ function select(choices: readonly [string, string][]): HTMLSelectElement {
   return element;
 }
 
-/** `member` is what a member may do. Administrators (null) also choose the callback and may allow automations. */
+/** `member` is what a member may do. Administrators (null) also choose the callback and may allow automations and
+ *  devices. */
 function clientForm(
   secret: HTMLElement, refresh: () => Promise<boolean>, member: AssistantAccess | null,
 ): HTMLFormElement {
@@ -95,6 +96,13 @@ function clientForm(
 
   const receipts = option(t("mcp.allowReceipts"));
   const automations = option(t("mcp.allowAutomations"));
+  const devices = option(t("mcp.allowDevices"));
+  // The server refuses both: what controls the home doesn't read texts that strangers wrote.
+  const updateReceipts = (): void => {
+    receipts.box.disabled = devices.box.checked;
+    if (devices.box.checked) receipts.box.checked = false;
+  };
+  devices.box.addEventListener("change", updateReceipts);
 
   const submit = document.createElement("button");
   submit.type = "submit";
@@ -103,7 +111,7 @@ function clientForm(
   status.className = "status";
   status.setAttribute("role", "status");
   fields.append(field(t("mcp.clientName"), name), field(t("mcp.preset"), preset));
-  if (member === null) fields.append(custom, receipts.label, automations.label);
+  if (member === null) fields.append(custom, receipts.label, automations.label, devices.label);
   else if (member.receipts) fields.append(receipts.label);
   fields.append(submit);
   form.append(fields, status);
@@ -119,6 +127,7 @@ function clientForm(
         ...(selected === "custom" ? { redirect_uris: [redirect.value.trim()] } : {}),
         ...(receipts.box.checked ? { allow_receipts: true } : {}),
         ...(automations.box.checked ? { allow_automations: true } : {}),
+        ...(devices.box.checked ? { allow_devices: true } : {}),
       };
       fields.disabled = true;
       status.textContent = t("common.loading");
@@ -132,6 +141,7 @@ function clientForm(
       status.textContent = "";
       form.reset();
       updatePreset();
+      updateReceipts();
       showSecret(secret, result.data, () => {
         fields.disabled = false;
         name.focus();

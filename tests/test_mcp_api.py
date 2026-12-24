@@ -117,6 +117,7 @@ class DiscoveryTests(McpHttpBase):
             self.assertEqual(await response.json(), {
                 "resource": RESOURCE, "authorization_servers": [RESOURCE],
                 "scopes_supported": ["hestia.budget.read", "hestia.home.read", "hestia.devices.read",
+                                     "hestia.devices.write",
                                      "hestia.automations.read", "hestia.automations.write", "offline_access"],
                 "bearer_methods_supported": ["header"], "resource_name": "Hestia"})
         for path in (mcp_api.PATH_SERVER_METADATA, "/api/mcp/.well-known/oauth-authorization-server"):

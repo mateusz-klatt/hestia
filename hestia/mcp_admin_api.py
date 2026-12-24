@@ -125,7 +125,8 @@ def register(app, read_json_body) -> None:
         version = contract_version(request)
         if any(name in parsed.model_fields_set and version < since for name, since in (
                 ("allow_receipts", api_contract.MCP_RECEIPTS_VERSION),
-                ("allow_automations", api_contract.MCP_AUTOMATIONS_VERSION))):
+                ("allow_automations", api_contract.MCP_AUTOMATIONS_VERSION),
+                ("allow_devices", api_contract.ASSISTANT_DEVICES_VERSION))):
             # Before a field existed the strict DTO refused it; an older client keeps that answer.
             return _fail(400, "mcp_invalid_request")
         try:
@@ -135,6 +136,7 @@ def register(app, read_json_body) -> None:
                                                 auth_method=parsed.auth_method, actor=user,
                                                 allow_receipts=parsed.allow_receipts or False,
                                                 allow_automations=parsed.allow_automations or False,
+                                                allow_devices=parsed.allow_devices or False,
                                                 browser=browser(request)))
         except OAuthError as exc:
             return _fail(exc.status, exc.code)

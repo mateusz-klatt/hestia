@@ -124,7 +124,8 @@ class AdminHttpTests(_Base):
         self.assertNotIn(mcp_oauth.SCOPE_AUTOMATIONS_WRITE, result.client.scopes)
         for option, scope, since, before in (
                 ("allow_receipts", mcp_oauth.SCOPE_RECEIPTS, "0.97.0", "0.95.0"),
-                ("allow_automations", mcp_oauth.SCOPE_AUTOMATIONS_WRITE, "0.112.0", "0.110.0")):
+                ("allow_automations", mcp_oauth.SCOPE_AUTOMATIONS_WRITE, "0.112.0", "0.110.0"),
+                ("allow_devices", mcp_oauth.SCOPE_DEVICES_WRITE, "0.125.0", "0.123.0")):
             for allow in (False, True):
                 body = {"name": "Synthetic", "preset": "claude", "auth_method": "client_secret_post", option: allow}
                 response = await self.post(mcp_admin_api.PATH_CLIENTS, body,

@@ -14,7 +14,7 @@ const DEVICE_ACTIONS: ReadonlySet<string> = new Set([
   "switch", "level", "cover", "thermostat", "thermostat_power",
   "setpoint", "thermostat_on", "door", "endpoints", "scene", "motion",
   "name", // /api/name (rename) targets a node id too
-  "alarm_pending", "alarm_triggered", "alarm_cancelled", "inactive_set",
+  "alarm_pending", "alarm_triggered", "alarm_cancelled", "inactive_set", "assistant_set",
 ]);
 
 /** Map a device-action audit target (a bare-integer node id) to "name · room" using the current
@@ -25,7 +25,7 @@ export function formatAuditTarget(
   action: string,
   devices: Record<string, DeviceInfo>,
 ): string | null {
-  if (action === "inactive_set" && target === "klima") return t("inactive.klima");
+  if ((action === "inactive_set" || action === "assistant_set") && target === "klima") return t("inactive.klima");
   if (target === null || !DEVICE_ACTIONS.has(action) || !/^\d+$/.test(target)) return target;
   const info = devices[target];
   if (info === undefined) return target;
@@ -92,6 +92,7 @@ const ACTION_KEYS: Record<string, MessageKey> = {
   alarm_member_left_out: "audit.action.alarm_member_left_out",
   alarm_member_restored: "audit.action.alarm_member_restored",
   inactive_set: "inactive.title",
+  assistant_set: "assistant.title",
 };
 
 /** Localise a known audit action verb; an unknown/new action falls back to its raw code. */

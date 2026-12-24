@@ -280,6 +280,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/assistant-devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What an administrator may allow assistants to control, and what is allowed
+         * @description Requires the admin role. Active lights, blinds, thermostats and plugs, and the air conditioning. Available from 0.125.0.
+         */
+        get: operations["getAssistantDevices"];
+        put?: never;
+        /**
+         * Allow assistants to control a device or the air conditioning, or not
+         * @description Requires the admin role. Nothing is allowed at first. It never switches the device itself. Available from 0.125.0.
+         */
+        post: operations["setAssistantDevice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/audit": {
         parameters: {
             query?: never;
@@ -2859,7 +2883,7 @@ export interface paths {
         put?: never;
         /**
          * Register a connector client
-         * @description Requires system.manage_users. From 0.117.0 also with mcp.connect, then only for the caller's own clients. Such a client has the preset claude or chatgpt, no redirect_uris and no allow_automations, and allow_receipts needs budget.receipts.add. The secret is returned once. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
+         * @description Requires system.manage_users. From 0.117.0 also with mcp.connect, then only for the caller's own clients. Such a client has the preset claude or chatgpt, no redirect_uris, no allow_automations and no allow_devices, and allow_receipts needs budget.receipts.add. The secret is returned once. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
          */
         post: operations["mcpClientCreate"];
         delete?: never;
@@ -3867,6 +3891,36 @@ export interface components {
             status: "missing" | "held" | "left_out" | "never_counted";
             /** Username */
             username: string;
+        };
+        /**
+         * AssistantDeviceRequest
+         * @description POST /api/assistant-devices — allow assistants to control a device (a node id) or the air conditioning
+         *     (``klima``), or not.
+         */
+        AssistantDeviceRequest: {
+            /** Allowed */
+            allowed: boolean;
+            /** Target */
+            target: number | "klima";
+        };
+        /**
+         * AssistantDevices
+         * @description GET /api/assistant-devices — everything that an administrator may allow assistants to control. A client should
+         *     say that a relay can also open a gate or a lock, because Hestia can't tell.
+         */
+        AssistantDevices: {
+            /** Targets */
+            targets: components["schemas"]["AssistantTarget"][];
+        };
+        /**
+         * AssistantTarget
+         * @description A device (a node id) or the air conditioning (``klima``), and whether assistants may control it.
+         */
+        AssistantTarget: {
+            /** Allowed */
+            allowed: boolean;
+            /** Target */
+            target: number | "klima";
         };
         /**
          * AuditEvent
@@ -11271,6 +11325,11 @@ export interface components {
              */
             allow_automations?: boolean;
             /**
+             * Allow Devices
+             * @description From 0.125.0: whether the client may be granted hestia.devices.write. Such a client gets no scope for the budget or receipts, so allow_receipts with it is refused. Needs X-Hestia-Contract-Version. Omitted means no.
+             */
+            allow_devices?: boolean;
+            /**
              * Allow Receipts
              * @description From 0.97.0: whether the client may be granted hestia.receipts.write. Needs X-Hestia-Contract-Version. Omitted means no.
              */
@@ -13021,6 +13080,68 @@ export interface operations {
             };
             /** @description alarm database or authorization unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    getAssistantDevices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the devices, each with whether it is allowed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantDevices"];
+                };
+            };
+        };
+    };
+    setAssistantDevice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistantDeviceRequest"];
+            };
+        };
+        responses: {
+            /** @description saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkResult"];
+                };
+            };
+            /** @description malformed, assistant_target_not_allowed: not in the list of the GET, or alarm_sensor_in_use: the alarm settings name this device */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description registry save failed, or alarm_unavailable: the alarm settings could not be read. Nothing is allowed. A device no longer allowed stays so, and the save is repeated. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -25215,7 +25336,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Required for allow_receipts: 0.97.0 or later. Otherwise that field is refused with 400. Likewise for allow_automations: 0.112.0 or later. 0.117.0 or later adds owner to a client. */
+                /** @description Required for allow_receipts: 0.97.0 or later. Otherwise that field is refused with 400. Likewise for allow_automations: 0.112.0 or later. Likewise for allow_devices: 0.125.0 or later. 0.117.0 or later adds owner to a client. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

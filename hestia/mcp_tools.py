@@ -1,4 +1,5 @@
-"""Tool catalog for the remote MCP connector: read-only, except ``receipt_add`` and ``automation_update``.
+"""Tool catalog for the remote MCP connector: read-only, except ``receipt_add``, ``automation_update`` and the two
+in :mod:`hestia.mcp_control`.
 
 A tool is listed and callable only while its OAuth scope is granted AND the grant's user holds
 its permission now (same rules as the matching HTTP route). Budget tools reuse the analytics read
@@ -24,7 +25,7 @@ import re
 
 from pydantic import ValidationError
 
-from . import api_contract, authz, mcp_automations, mcp_devices, mcp_oauth, store_sql
+from . import api_contract, authz, mcp_automations, mcp_control, mcp_devices, mcp_oauth, store_sql
 from .alarm import PERMISSION_VIEW as ALARM_VIEW
 from .budget import (analytics_api, api as budget_api, cashflow as cashflow_mod, ingress_credential, receipt_api,
                      receipt_mcp, sync_status)
@@ -49,7 +50,7 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f\ud800-\udfff]")
 ERROR_CODES = ("invalid_arguments", "insufficient_scope", "forbidden", "unauthorized", "not_found",
                "too_large", "unavailable", "internal_error", "invalid_nip", "invalid_amount", "possible_duplicate",
                "idempotency_key_reused", "idempotency_key_required", "too_many_drafts", "too_many_receipts",
-               *mcp_automations.MESSAGES)
+               *mcp_automations.MESSAGES, *mcp_control.MESSAGES)
 _STATUS_CODES = {400: "invalid_arguments", 401: "unauthorized", 403: "forbidden", 404: "not_found",
                  413: "too_large", 500: "internal_error"}
 _MESSAGES = {
@@ -74,6 +75,7 @@ _MESSAGES = {
     "too_many_drafts": "Too many receipt drafts are waiting. Ask the user to confirm or delete some in Hestia first.",
     "too_many_receipts": "Too many receipts were submitted here in the last 7 days. Try again later.",
     **mcp_automations.MESSAGES,
+    **mcp_control.MESSAGES,
 }
 _ANNOTATIONS = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 # Additive. Not marked idempotent, because repeats are recognized for 7 days only.
@@ -291,12 +293,13 @@ TOOLS = {tool.name: tool for tool in (
          scope=mcp_oauth.SCOPE_RECEIPTS, permission=RECEIPTS_ADD, properties=_RECEIPT,
          required=("receipt_date", "total_amount", "currency"), writes=True),
     *mcp_devices.tools(Tool),
+    *mcp_control.tools(Tool),
     *mcp_automations.tools(Tool),
 )}
 
 
 _TOOL_PERMISSIONS = frozenset(
-    {BUDGET_VIEW, ALARM_VIEW, RECEIPTS_VIEW, RECEIPTS_ADD, mcp_devices.VIEW, mcp_automations.CONFIGURE})
+    {BUDGET_VIEW, ALARM_VIEW, RECEIPTS_VIEW, RECEIPTS_ADD, mcp_devices.VIEW, mcp_control.CONTROL, mcp_automations.CONFIGURE})
 
 
 def permissions_in(session, username) -> frozenset:

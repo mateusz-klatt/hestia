@@ -15,6 +15,7 @@ import {
   fetchAlarmEvents,
   fetchAlarmSettings,
   fetchAlarmStatus,
+  fetchAssistantDevices,
   fetchAudit,
   fetchAutomations,
   fetchDbStats,
@@ -39,6 +40,7 @@ import {
   saveSettings as saveUserSettings,
   saveUserGrants,
   setAlarmMode,
+  setAssistantDevice,
   setInactive,
   setPresenceHistoryConsent,
   setUserDisabled,
@@ -50,6 +52,7 @@ import {
 import type { DeviceInfo, Rule } from "./api/types";
 import { canControlAlarmUi, canShowAlarmUi, mountAlarm, type AlarmHandle } from "./alarm";
 import { mountPresenceHistory } from "./presence-history";
+import { renderAssistantDevices, type AssistantDevicesPanel } from "./assistant-devices";
 import { renderAuditFeed } from "./audit";
 import { renderAutomations } from "./automations";
 import { ruleEditor } from "./rule-editor";
@@ -111,6 +114,7 @@ let canViewAlarm = false;
 let canControlAlarm = false;
 let alarmHandle: AlarmHandle | null = null;
 let inactivePanel: InactivePanel | null = null;
+let assistantDevices: AssistantDevicesPanel | null = null;
 let currentUsername: string | null = null; // the signed-in user (null when auth is off); the admin Users panel marks/guards this row
 
 // Audit feed: the live discovery map feeds the display-time humanizers (Codex/Copilot: read-time,
@@ -202,6 +206,7 @@ const live = new LiveController(
     latestDevices = data.devices; // feed the audit-target resolver with current names/rooms
     alarmHandle?.setDevices(data.devices);
     inactivePanel?.setDevices(data.devices, data.klima.file !== undefined);
+    assistantDevices?.setDevices(data.devices);
     roomsView.update(data);
     wholeHomeHandle?.syncBlindAverage(); // keep the "Cały dom" slider on the live mean blind position
   },
@@ -228,7 +233,15 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
         setInactive,
         fetchRules: fetchAutomations,
         confirm: (message) => window.confirm(message),
-        onChanged: () => { void live.refresh(); },
+        onChanged: () => {
+          void live.refresh();
+          void assistantDevices?.refresh();
+        },
+      })
+    : null;
+  assistantDevices = isAdmin
+    ? renderAssistantDevices(el("assistant-devices"), {
+        fetchAllowed: fetchAssistantDevices, setAllowed: setAssistantDevice,
       })
     : null;
   // The Users panel follows live account-management capability, independently of the legacy role projection.
@@ -308,6 +321,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
           void rf433.refresh();
           void dbStats.refresh();
           void inactivePanel?.refresh();
+          void assistantDevices?.refresh();
         }
         void users?.refresh();
         void mcp?.refresh();

@@ -747,6 +747,13 @@ td.sub-label {
   padding: 0.35rem 0;
 }
 
+/* On a phone the box is as tall as a finger needs; its name stays beside it. */
+.inactive-list label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
 .inactive-list small {
   flex-basis: 100%;
 }

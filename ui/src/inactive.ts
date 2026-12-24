@@ -30,7 +30,7 @@ function deviceName(node: string, info: DeviceInfo): string {
 }
 
 /** Names for the devices, with the node number where two would look the same. */
-function labelsOf(devices: Record<string, DeviceInfo>): [string, string][] {
+export function labelsOf(devices: Record<string, DeviceInfo>): [string, string][] {
   const labels = Object.entries(devices).map(([node, info]): [string, string] => [node, deviceName(node, info)]);
   const count = (label: string): number => labels.filter(([, other]) => other === label).length;
   return labels.map(([node, label]) => [node, count(label) > 1 ? `${label} (#${node})` : label]);

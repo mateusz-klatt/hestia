@@ -2,9 +2,10 @@
 
 Hestia can act as a remote Model Context Protocol (MCP) server for Claude custom connectors and
 ChatGPT apps. The assistant gets **read-only** tools (budget reports, receipts and invoices of the signed-in
-user's ledger, the away-alarm status and the home automations) and two that **write**: `receipt_add` saves a
-receipt as a draft, which the user then confirms in Hestia, and `automation_update` changes a home automation
-at once. Each of the two needs an option that is off by default. The connector also records grant bookkeeping and audit rows (see [Logging and privacy](#logging-and-privacy)).
+user's ledger, the away-alarm status, the home's devices and the home automations) and some that **write**:
+`receipt_add` saves a receipt as a draft, which the user then confirms in Hestia, `automation_update` changes a
+home automation at once, and `device_set` and `air_conditioning_set` control the devices that an administrator chose.
+Each of the three needs an option that is off by default. The connector also records grant bookkeeping and audit rows (see [Logging and privacy](#logging-and-privacy)).
 
 The connector is off by default. This guide uses `https://hestia.example` as the public origin.
 
@@ -77,7 +78,7 @@ Budget tools additionally need `HESTIA_BUDGET_ANALYTICS_ENABLED=1`,
 do not advertise `hestia.receipts.read` and `hestia.receipts.write`. Otherwise they are hidden from
 `tools/list`.
 
-`device_status` and the automation tools need `HESTIA_PERSIST=sqlite`; without it they answer `unavailable`.
+`device_status`, the tools that control devices and the automation tools need `HESTIA_PERSIST=sqlite`; without it they answer `unavailable`.
 
 While the connector is disabled, every connector path returns an empty `404` with `no-store`, before
 any credential is read: `/api/mcp` and everything under it, the discovery documents, the consent
@@ -127,6 +128,11 @@ may be granted `hestia.automations.write`, which lets the assistant change the r
 lights and switches. This choice is also fixed when the client is registered; see
 [Giving an assistant the automations](#giving-an-assistant-the-automations).
 
+**Allow this app to control the devices chosen for AI assistants** is off by default as well. Only a client
+registered with it may be granted `hestia.devices.write`. Such a client gets no scope for the budget or receipts,
+so it cannot be combined with the receipts option. The choice is fixed when the client is registered, and it does
+nothing until an administrator chooses devices; see [Controlling devices](#controlling-devices).
+
 Assistants usually request every scope the server advertises. A client that may not have one of them
 connects normally and is granted the rest.
 
@@ -142,7 +148,7 @@ server URL, their own clients and the form. The client ID and the secret go into
   so revoke it if nobody else uses it. The administrator's list says whose client is private, and can revoke it.
 - **Claude and ChatGPT only**, with the built-in callbacks. If the assistant shows another callback, an
   administrator has to register a custom client.
-- **Receipts** only if the member may add them (`budget.receipts.add`). A member's client can't change automations.
+- **Receipts** only if the member may add them (`budget.receipts.add`). A member's client can't change automations or control devices.
 - **At most 5 active clients** (`409 mcp_client_limit`) **and 10 new ones in 24 hours** (`429 mcp_client_rate`).
   Revoked ones count for the second limit.
 - **Taking the permission away ends them.** The member's clients are revoked with every connection
@@ -284,6 +290,7 @@ configured public `Origin`.
 | `hestia.receipts.read` | `budget.receipts.view` | `list_receipts`, `get_receipt_status` |
 | `hestia.receipts.write` | `budget.receipts.add` | `receipt_add` |
 | `hestia.devices.read` | `ioc.view` | `device_status` |
+| `hestia.devices.write` | `ioc.control` | `device_set`, `air_conditioning_set` |
 | `hestia.automations.read` | `ioc.configure` | `automations_list`, `automation_get` |
 | `hestia.automations.write` | `ioc.configure` | `automation_update` |
 | `offline_access` | none | (enables refresh tokens) |
@@ -296,7 +303,7 @@ permission **now**, by the same rules as the matching HTTP route:
   `receipt_add` needs `budget.receipts.add`.
   `alarm_status` needs `alarm.view` and the `hestia.home.read` scope. In the legacy
   roles-only phase, `alarm_status` remains administrator-only. `device_status` needs `ioc.view`, as
-  `/api/discovery` does. The automation tools need
+  `/api/discovery` does, and the tools that control devices need `ioc.control`. The automation tools need
   `ioc.configure`, as `/api/automations` does.
 - **Legacy policy:** every tool needs the `admin` role.
 
@@ -304,13 +311,14 @@ Permissions are re-read on each `tools/list` and `tools/call`, so removing a per
 at once without revoking the grant. Each call re-checks token, grant, client and user liveness in
 the same database snapshot that serves the data, or inside the write transaction of `receipt_add`.
 `device_status` and the automation tools re-check the same right before they read the home or the rules,
-`automation_update` under the lock that every change of a rule takes.
+`automation_update` under the lock that every change of a rule takes. The tools that control devices re-check it
+before they send anything.
 
 ## Tools
 
-All tools except `automation_update` are annotated `destructiveHint: false`. All except `receipt_add` and
-`automation_update` are also annotated `readOnlyHint: true` and `idempotentHint: true`. `automation_update`
-is annotated `destructiveHint: true`, because it replaces what was there, and `idempotentHint: true`.
+`automation_update`, `device_set` and `air_conditioning_set` are annotated `destructiveHint: true`, because they
+replace what was there, and `idempotentHint: true`. All other tools are annotated `destructiveHint: false`, and all
+of those except `receipt_add` also `readOnlyHint: true` and `idempotentHint: true`.
 
 | Tool | Arguments | Returns |
 |---|---|---|
@@ -328,6 +336,8 @@ is annotated `destructiveHint: true`, because it replaces what was there, and `i
 | `receipt_add` | See [Adding receipts](#adding-receipts) | Whether a draft was created, the sum of its lines, the difference from the total, and warnings |
 | `alarm_status` | none | Mode, effective armed state, household and per-member presence, last event, why Auto mode cannot arm, which members it does not count |
 | `device_status` | none | The devices with their state. See [Reading devices](#reading-devices) |
+| `device_set` | `node` and one of `switch` (with `channel` for a double switch), `level`, `setpoint` | What was sent. See [Controlling devices](#controlling-devices) |
+| `air_conditioning_set` | `on`, and with `true` also `mode` and `temperature` | What was sent |
 | `automations_list` | none | Each automation's id, whether it is on, its trigger and its version, and the devices an automation can use, with their names |
 | `automation_get` | `id` | The whole automation, its version, the fields that cannot be changed here, and the time zone of its times |
 | `automation_update` | `id`, `patch`, `expected_version`. See [Changing automations](#changing-automations) | The saved automation, its new version, the changed fields and what they were before |
@@ -342,7 +352,8 @@ wire response can exceed this payload cap. Errors use a closed vocabulary: `inva
 `possible_duplicate`, `idempotency_key_reused`, `idempotency_key_required`, `too_many_drafts` and `too_many_receipts`.
 For `automation_update` there are also `version_conflict`, `unknown_device`, `action_not_allowed`, `field_not_editable`,
 `too_many_changes` and `save_failed`; next to the code, `field` names the place of the mistake if it is known, for example
-`actions[0]`.
+`actions[0]`. For the tools that control devices there are also `device_not_allowed`, `not_supported`,
+`too_many_commands` and `command_failed`.
 
 ### Reading devices
 
@@ -357,10 +368,46 @@ For `automation_update` there are also `version_conflict`, `unknown_device`, `ac
 - **Sensors:** temperature and humidity of the crib and outdoor sensors, where there are any.
 - **Air conditioning:** the last command that Hestia sent (`last_command`). The unit cannot confirm it, so
   `confirmed` is always false. It is `null` if there is no air conditioning here.
+- **What may be controlled:** `can_control` on the devices, and on the air conditioning, that an administrator chose
+  for assistants. The air conditioning then also has `options`, the temperatures for each mode.
 
 Lamps, doors and plugs can show whether somebody is at home. So this has a scope of its own, `hestia.devices.read`,
 and the consent page says so. Never part of the result: whether a sensor detects motion, when a sensor for motion
 or doors last reported, devices marked inactive, infrared files and buttons, and addresses.
+
+### Controlling devices
+
+An assistant can switch real devices only if all of this is true:
+
+1. An administrator ticked the device under **Advanced → Devices for AI assistants**. Nothing is ticked at first.
+2. The client was registered with the option for devices, and the person approved `hestia.devices.write`.
+3. That person holds `ioc.control` now.
+
+Only lights, blinds, thermostats, plugs and the air conditioning can be ticked. Hestia refuses locks, doors, sensors,
+devices of an unknown type and everything that the alarm uses, also for an administrator.
+
+> **Never tick a relay that opens a gate, a door or a lock.** Hestia knows it only as a light or a plug and cannot
+> tell the difference.
+
+- **A target state, not "switch over".** `device_set` takes one device and the state it should have, so a repeated
+  call does no harm. `level` is 0 (closed or dark) to 99, `setpoint` is 4 to 28 °C and also turns the thermostat on.
+  `switch: false` turns a thermostat off and first sets it to 4 °C, as the web page does. Only a `setpoint` turns it
+  on again.
+- **Checked on every call.** The tick, the type, the alarm and the permission are asked again right before sending. If
+  the alarm cannot be asked, nothing is sent. Taking the tick away works at once. A device that gets a type which cannot
+  be ticked loses its tick.
+- **Sent, not confirmed.** `confirmed` is always false: Hestia knows that it sent the command, not that the device did
+  it. If a part fails, the answer is `command_failed` and the rest is not sent. The device may still have got the part
+  that failed.
+- **At most 60 calls an hour** for each connection (`too_many_commands`). The count starts again with a restart.
+- **In the history.** Every command is in the activity log with the client as the actor. The row is written first, and
+  without it nothing is sent. A second row follows only if the command failed.
+- **No texts from strangers.** A client that controls devices cannot read the budget or receipts, because a bank
+  transfer or a receipt can contain text that an assistant takes for an instruction. This holds for the client, not for
+  the assistant: another client or connector in the same conversation can still bring such text in. So let the
+  assistant ask before each command, if it has that setting.
+- **Automations are separate.** The ticks do not limit `automation_update`: a client that may change automations can
+  make a rule act on other devices, within the limits in [Changing automations](#changing-automations).
 
 ### Reading receipts
 
@@ -573,6 +620,9 @@ revocation forms, 4 KiB for consent and administration requests.
   [Registering clients](#registering-clients)), and that the user holds `budget.receipts.add`.
 - **`device_status` missing.** Check that the user holds `ioc.view`. A connection approved before
   `hestia.devices.read` existed doesn't have it: reconnect the assistant.
+- **`device_set` missing, or `device_not_allowed`.** The tool needs `ioc.control` and `hestia.devices.write`, which
+  only a client registered with the option for devices can get. `device_not_allowed` means that the device is not
+  ticked under **Advanced → Devices for AI assistants**, is inactive, or is used by the alarm.
 - **Automation tools missing.** Check that the user holds `ioc.configure`. A connection approved before
   `hestia.automations.read` existed doesn't have it: reconnect the assistant. `automation_update` also needs
   `hestia.automations.write`, which only a client registered with the automation option can get, see

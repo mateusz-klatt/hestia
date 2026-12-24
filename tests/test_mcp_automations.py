@@ -88,7 +88,7 @@ class ScopeTests(McpServiceBase):
         tools = [tool.descriptor() for tool in mcp_tools.TOOLS.values()]
         writing = {scope for tool in tools if not tool["annotations"]["readOnlyHint"]
                    for scope in tool["securitySchemes"][0]["scopes"]}
-        self.assertEqual(writing, {mcp_oauth.SCOPE_RECEIPTS, WRITE})
+        self.assertEqual(writing, {mcp_oauth.SCOPE_RECEIPTS, mcp_oauth.SCOPE_DEVICES_WRITE, WRITE})
         self.assertEqual(writing, {scope for scope, text in mcp_oauth.SCOPE_DESCRIPTIONS.items()
                                    if text.startswith("Write to Hestia: ")})
         self.assertFalse(writing & mcp_oauth.ADDED_READ_SCOPES)

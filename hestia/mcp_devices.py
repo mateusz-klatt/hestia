@@ -33,36 +33,38 @@ def _known(**fields) -> dict:
     return {name: _shown(value) for name, value in fields.items() if value is not None}
 
 
-def _device(node, entry) -> dict:
+def _device(node, entry, allowed) -> dict:
     state = {name: entry[name] for name in _STATE}
     channels = {str(channel): on for channel, on in (entry["endpoints"] or {}).items()}
     timed = entry["type"] in _TIMED and entry[_MOTION] is None  # a user may have given a motion sensor another type
     return {"node": int(node), **_known(
         name=entry.get("name"), room=entry.get("room"), type=entry["type"], battery=entry["battery"],
         channel_names=entry.get("endpoint_names") or None, last_seen=entry["last_seen"] if timed else None,
-        state=_known(**state, channels=channels or None))}
+        state=_known(**state, channels=channels or None), can_control=allowed or None)}
 
 
-def _air_conditioning(rt) -> "dict | None":
+def _air_conditioning(rt, allowed) -> "dict | None":
     """What the last infrared command asked for, or None without an air conditioning."""
     from . import proxy
 
     if not proxy.KLIMA or proxy.is_inactive(rt.registry, proxy.KLIMA_KEY):
         return None
     sent = rt.state.klima
-    return {"confirmed": False, "last_command": _known(**sent) if sent else None}
+    shown = {"confirmed": False, "last_command": _known(**sent) if sent else None}
+    return {**shown, "can_control": True, "options": _shown(proxy.KLIMA["power_on"])} if allowed else shown
 
 
 def _status(rt) -> dict:
-    from .proxy import _merged_discovery, globals_snapshot
+    from .proxy import KLIMA_KEY, _merged_discovery, assistant_targets, globals_snapshot
 
     _require_current_accounts()
+    allowed = assistant_targets(rt)
     readings = globals_snapshot(rt.state)
     sensors = {name: _known(temperature=readings[temperature], humidity=readings[humidity], measured_at=readings[at])
                for name, (temperature, humidity, at) in _SENSORS.items()}
-    return {"devices": [_device(node, entry) for node, entry in _merged_discovery(rt).items()],
+    return {"devices": [_device(node, entry, allowed.get(int(node), False)) for node, entry in _merged_discovery(rt).items()],
             "sensors": {name: reading for name, reading in sensors.items() if reading},
-            "air_conditioning": _air_conditioning(rt)}
+            "air_conditioning": _air_conditioning(rt, allowed.get(KLIMA_KEY, False))}
 
 
 def tools(tool) -> tuple:
@@ -81,5 +83,7 @@ def tools(tool) -> tuple:
                          "and humidity (percent) of the crib and outdoor sensors, with the time in measured_at. "
                          "air_conditioning: it reports nothing, so last_command is what Hestia last sent and "
                          "confirmed is always false: somebody may have used the remote control since. null means "
-                         "that there is none. This tool cannot control anything."),
+                         "that there is none. can_control marks what an administrator allows assistants to control: "
+                         "only a connection with that permission has the tools for it, and options lists the modes and "
+                         "temperatures of the air conditioning. This tool changes nothing."),
     )

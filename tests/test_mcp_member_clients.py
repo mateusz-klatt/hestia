@@ -144,7 +144,8 @@ class MemberClientTests(_Members, McpServiceBase):
 
     def test_a_member_chooses_claude_or_chatgpt_and_nothing_else(self):
         for changes in ({"preset": "custom", "redirect_uris": [CALLBACK]}, {"redirect_uris": [CALLBACK]},
-                        {"allow_automations": True}, {"allow_automations": True, "allow_receipts": True}):
+                        {"allow_automations": True}, {"allow_automations": True, "allow_receipts": True},
+                        {"allow_devices": True}):
             with self.subTest(changes=changes):
                 self.refused(400, "mcp_client_invalid", self.register, "member", **changes)
         self.assertEqual(mcp_oauth.list_clients(), [])
