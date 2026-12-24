@@ -388,6 +388,67 @@ describe("mountAlarm", () => {
       expect(button(els.home, "partner")?.disabled).toBe(false);
     });
 
+    it("says nothing when the new list answers the question", async () => {
+      const listed = (user: string, state: AlarmUncountedMember["status"]): AlarmStatus =>
+        status({ uncounted_members: [{ username: user, status: state }] });
+      const cases: [string, AlarmStatus, AlarmStatus, boolean][] = [
+        ["left out, only the answer was lost", listed("partner", "missing"), listed("partner", "left_out"), false],
+        ["taken back, only the answer was lost", listed("partner", "left_out"), listed("partner", "missing"), false],
+        ["counted again or gone", listed("partner", "missing"), listed("guest", "missing"), false],
+        ["never counted", listed("partner", "held"), listed("partner", "never_counted"), false],
+        ["nobody is counted", listed("partner", "held"), { ...listed("partner", "missing"), members: [] }, false],
+        ["no longer in Auto", listed("partner", "missing"), { ...listed("partner", "missing"), mode: "armed" }, false],
+        ["held instead of missing", listed("partner", "missing"), listed("partner", "held"), true],
+        ["still left out", listed("partner", "left_out"), listed("partner", "left_out"), true],
+      ];
+      for (const [name, before, after, expected] of cases) {
+        const els = harness();
+        const fetchStatus = vi.fn<AlarmApi["fetchStatus"]>(() => Promise.resolve(before));
+        const leaveMemberOut = vi.fn<NonNullable<AlarmApi["leaveMemberOut"]>>(() => {
+          fetchStatus.mockResolvedValue(after);
+          return Promise.resolve(null);
+        });
+        const handle = mounted(els, api({ fetchStatus, leaveMemberOut, confirm: () => true }));
+        await flush();
+        button(els.home, "partner")?.click();
+        await flush();
+        expect(leaveMemberOut, name).toHaveBeenCalledOnce();
+        expect(els.home.querySelector(".status.err") !== null, name).toBe(expected);
+        fetchStatus.mockResolvedValue(before); // somebody changes it back later
+        await handle.refresh();
+        expect(els.home.querySelector(".status.err") !== null, name).toBe(expected);
+        handle.dispose();
+      }
+    });
+
+    it("judges only by a status that was asked for after the change", async () => {
+      const els = harness();
+      const missing = status({ uncounted_members: [{ username: "partner", status: "missing" }] });
+      const fetchStatus = vi.fn<AlarmApi["fetchStatus"]>(() => Promise.resolve(missing));
+      const answer = deferred<AlarmMemberLeaveOutResult | null>();
+      const handle = mounted(els, api({ fetchStatus, leaveMemberOut: () => answer.promise, confirm: () => true }));
+      await flush();
+      const notice = (): Element | null => els.home.querySelector(".status.err");
+      const [early, late] = [deferred<AlarmStatus | null>(), deferred<AlarmStatus | null>()];
+      button(els.home, "partner")?.click();
+      fetchStatus.mockReturnValueOnce(early.promise).mockReturnValueOnce(late.promise);
+      const refreshed = handle.refresh();
+      answer.resolve(null);
+      await flush();
+      early.resolve(missing);
+      await flush();
+      expect(notice()).toBeNull();
+      late.resolve(null); // the status can't be read, so nobody knows yet
+      await flush();
+      expect(notice()).toBeNull();
+      await refreshed;
+      await handle.refresh();
+      expect(notice()?.textContent).toBe("Couldn’t save the change — try again");
+
+      await handle.refresh();
+      expect(notice()).not.toBeNull(); // it stays until the next try
+    });
+
     it("stops quietly when the panel closes during the change", async () => {
       const els = harness();
       const gate = deferred<AlarmMemberLeaveOutResult | null>();
