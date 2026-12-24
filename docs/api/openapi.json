@@ -1225,6 +1225,81 @@
         "title": "AlarmUncountedMember",
         "type": "object"
       },
+      "AssistantDeviceRequest": {
+        "additionalProperties": false,
+        "description": "POST /api/assistant-devices \u2014 allow assistants to control a device (a node id) or the air conditioning\n(``klima``), or not.",
+        "properties": {
+          "allowed": {
+            "title": "Allowed",
+            "type": "boolean"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "description": "device node id",
+                "maximum": 255,
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "const": "klima",
+                "type": "string"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "required": [
+          "target",
+          "allowed"
+        ],
+        "title": "AssistantDeviceRequest",
+        "type": "object"
+      },
+      "AssistantDevices": {
+        "description": "GET /api/assistant-devices \u2014 everything that an administrator may allow assistants to control. A client should\nsay that a relay can also open a gate or a lock, because Hestia can't tell.",
+        "properties": {
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/AssistantTarget"
+            },
+            "title": "Targets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "targets"
+        ],
+        "title": "AssistantDevices",
+        "type": "object"
+      },
+      "AssistantTarget": {
+        "description": "A device (a node id) or the air conditioning (``klima``), and whether assistants may control it.",
+        "properties": {
+          "allowed": {
+            "title": "Allowed",
+            "type": "boolean"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "const": "klima",
+                "type": "string"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "required": [
+          "target",
+          "allowed"
+        ],
+        "title": "AssistantTarget",
+        "type": "object"
+      },
       "AuditEvent": {
         "description": "One audit-log row (store_sql.recent_audit). id/ts are non-null; the five string fields are\nnullable at the DB layer (model defensively as str|null), null when the action has no such field.",
         "properties": {
@@ -24483,7 +24558,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.123.0"
+    "version": "0.125.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -25893,6 +25968,76 @@
         },
         "summary": "Arming mode, occupancy, and last event",
         "x-required-permission": "alarm.view",
+        "x-required-role": "admin"
+      }
+    },
+    "/api/assistant-devices": {
+      "get": {
+        "description": "Requires the admin role. Active lights, blinds, thermostats and plugs, and the air conditioning. Available from 0.125.0.",
+        "operationId": "getAssistantDevices",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantDevices"
+                }
+              }
+            },
+            "description": "the devices, each with whether it is allowed"
+          }
+        },
+        "summary": "What an administrator may allow assistants to control, and what is allowed",
+        "x-required-permission": "ioc.configure",
+        "x-required-role": "admin"
+      },
+      "post": {
+        "description": "Requires the admin role. Nothing is allowed at first. It never switches the device itself. Available from 0.125.0.",
+        "operationId": "setAssistantDevice",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistantDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OkResult"
+                }
+              }
+            },
+            "description": "saved"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "malformed, assistant_target_not_allowed: not in the list of the GET, or alarm_sensor_in_use: the alarm settings name this device"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "registry save failed, or alarm_unavailable: the alarm settings could not be read. Nothing is allowed. A device no longer allowed stays so, and the save is repeated."
+          }
+        },
+        "summary": "Allow assistants to control a device or the air conditioning, or not",
+        "x-required-permission": "ioc.configure",
         "x-required-role": "admin"
       }
     },

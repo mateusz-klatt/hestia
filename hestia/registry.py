@@ -45,6 +45,16 @@ def is_inactive(registry, key, *, include_pending: bool = False) -> bool:
     return include_pending and key in (getattr(registry, "_pending_inactive", None) or ())
 
 
+# What an admin may allow an assistant to control. A sensor or a device of unknown type can't be marked.
+ASSISTANT_TYPES = frozenset({"light", "blind", "thermostat", "plug"})
+
+
+def assistant_allowed(registry, key) -> bool:
+    """Whether an admin allowed assistants to control the device (a node id, or :data:`KLIMA_KEY`). The mark alone:
+    whether the device may be controlled right now is for :func:`hestia.proxy.assistant_targets`."""
+    return registry.nodes.get(str(key), {}).get("assistant") is True
+
+
 def _user_edit_is_noop(*, name, room, dtype, exclude_from_all, ep) -> bool:
     """True when :meth:`Registry.set_user` has nothing to write: an ``ep`` edit
     carrying neither a ``name`` nor a flag, or a node edit with every field ``None``.
@@ -224,9 +234,23 @@ class Registry:
             entry["inactive"] = True
         elif key in self.nodes:
             self.nodes[key].pop("inactive", None)
-            if key == KLIMA_KEY:
-                del self.nodes[key]
+            self._drop_empty_klima(key)
         self.dirty = True
+
+    def set_assistant(self, key, allowed: bool) -> None:
+        """Allow assistants to control a device (a node id, or :data:`KLIMA_KEY`), or not. Its other fields stay."""
+        key = str(key)
+        if allowed:
+            entry = self.nodes.setdefault(key, {} if key == KLIMA_KEY else {"first_seen": _now()})
+            entry["assistant"] = True
+        elif key in self.nodes:
+            self.nodes[key].pop("assistant", None)
+            self._drop_empty_klima(key)
+        self.dirty = True
+
+    def _drop_empty_klima(self, key) -> None:
+        if key == KLIMA_KEY and not self.nodes[key]:
+            del self.nodes[key]
 
     def record_scene(self, node, scene_id, batch_hex) -> bool:
         """Persist the cloud's batch reaction to a function-button scene, keyed by

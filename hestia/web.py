@@ -230,6 +230,7 @@ _PATH_RECEIPT_BULK_PREVIEW = "/api/budget/receipts/bulk-preview"
 _PATH_USER_GRANTS = "/api/users/grants"
 _PATH_WHOLE_HOME = "/api/whole-home"
 _PATH_INACTIVE = "/api/inactive-devices"
+_PATH_ASSISTANT_DEVICES = "/api/assistant-devices"
 _AUTH_API_PREFIX = "/api/auth/"
 _BROWSER_SESSION_REQUIRED = "browser_session_required"
 _BROWSER_SESSION_UPGRADE_REQUIRED = "browser_session_upgrade_required"
@@ -388,6 +389,8 @@ _ROUTE_MIN_ROLE = {
     ("POST", _PATH_WHOLE_HOME): _ADMIN,
     ("GET", _PATH_INACTIVE): _ADMIN,
     ("POST", _PATH_INACTIVE): _ADMIN,
+    ("GET", _PATH_ASSISTANT_DEVICES): _ADMIN,
+    ("POST", _PATH_ASSISTANT_DEVICES): _ADMIN,
     ("GET", _PATH_AUTOMATIONS): _ADMIN,
     ("POST", _PATH_AUTOMATIONS): _ADMIN,
     ("POST", "/api/automations/delete"): _ADMIN,
@@ -582,6 +585,7 @@ _CORE_BROWSER_MUTATION_ROUTES = frozenset({
     ("POST", "/api/name"),
     ("POST", _PATH_WHOLE_HOME),
     ("POST", _PATH_INACTIVE),
+    ("POST", _PATH_ASSISTANT_DEVICES),
     ("POST", _PATH_AUTOMATIONS),
     ("POST", "/api/automations/delete"),
     ("POST", "/api/graduate"),
@@ -1677,17 +1681,18 @@ async def _inactive_devices(request):  # NOSONAR S7503: aiohttp route handlers m
     })
 
 
-def _inactive_error(body) -> "str | None":
+def _mark_error(body, mark: str) -> "str | None":
+    """What is wrong with the body of a request that sets ``mark`` on a target."""
     if not isinstance(body, dict):
         return _BODY_NOT_OBJECT
-    unknown = set(body) - {"target", "inactive"}
+    unknown = set(body) - {"target", mark}
     if unknown:
         return f"unknown field(s): {sorted(unknown)}"
     target = body.get("target")
     if target != KLIMA_KEY and (type(target) is not int or not 0 <= target <= 255):
         return f"target must be an integer 0..255 or {KLIMA_KEY!r}"
-    if not isinstance(body.get("inactive"), bool):
-        return "inactive must be a boolean"
+    if not isinstance(body.get(mark), bool):
+        return f"{mark} must be a boolean"
     return None
 
 
@@ -1696,10 +1701,28 @@ async def _inactive_set(request):
     body, err = await _read_json_body(request)
     if err:
         return body
-    error = _inactive_error(body)
+    error = _mark_error(body, "inactive")
     if error is not None:
         return _json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": error})
     return await _dispatch_op(_rt(request), {"op": "inactive_set", **body}, actor=_actor(request))
+
+
+async def _assistant_devices(request):  # NOSONAR S7503: aiohttp route handlers must be coroutines (the framework awaits them)
+    """GET /api/assistant-devices — what an admin may allow assistants to control, and what is allowed. Admin."""
+    targets = _proxy.assistant_targets(_rt(request))
+    return _json(HTTPStatus.OK, {"targets": [{"target": target, "allowed": allowed}
+                                             for target, allowed in targets.items()]})
+
+
+async def _assistant_set(request):
+    """POST /api/assistant-devices — allow assistants to control a device or the air conditioning, or not. Admin."""
+    body, err = await _read_json_body(request)
+    if err:
+        return body
+    error = _mark_error(body, "allowed")
+    if error is not None:
+        return _json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": error})
+    return await _dispatch_op(_rt(request), {"op": "assistant_set", **body}, actor=_actor(request))
 
 
 def _excluded_endpoints(entry: dict) -> "list[int]":
@@ -2733,6 +2756,8 @@ def make_app(rt):
     app.router.add_post(_PATH_WHOLE_HOME, _whole_home_set)
     app.router.add_get(_PATH_INACTIVE, _inactive_devices, allow_head=False)
     app.router.add_post(_PATH_INACTIVE, _inactive_set)
+    app.router.add_get(_PATH_ASSISTANT_DEVICES, _assistant_devices, allow_head=False)
+    app.router.add_post(_PATH_ASSISTANT_DEVICES, _assistant_set)
     app.router.add_post("/api/name", _name)
     app.router.add_post("/api/ir", _ir)
     app.router.add_post("/api/control", _control)

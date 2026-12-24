@@ -43,7 +43,7 @@ from . import commands, resolve
 from .automations import AutomationEngine, AutomationStore, Rule, read_present_macs, spec_version
 from .classifier import Classifier, DeviceType
 from .protocol import FLAG, FRAME_TYPES, Deframer, Frame
-from .registry import KLIMA_KEY, Registry, _key, is_inactive
+from .registry import ASSISTANT_TYPES, KLIMA_KEY, Registry, _key, assistant_allowed, is_inactive
 from .rf433 import Rf433Registry
 from .state import State, _bool, _int, tlv_value
 from .tuya import TuyaDevice, TuyaError
@@ -2070,6 +2070,41 @@ async def _control_inactive_set(rt, op):
     return {"ok": True}
 
 
+def assistant_targets(rt) -> dict:
+    """What an admin may allow assistants to control, each with whether it is allowed: active devices of a type in
+    :data:`ASSISTANT_TYPES`, by node id, and the air conditioning. Not everything here is harmless: Hestia can't tell
+    a gate or a lock behind a relay from a lamp."""
+    targets = {int(node): assistant_allowed(rt.registry, node) for node, entry in _merged_discovery(rt).items()
+               if entry["type"] in ASSISTANT_TYPES}
+    if KLIMA and not is_inactive(rt.registry, KLIMA_KEY):
+        targets[KLIMA_KEY] = assistant_allowed(rt.registry, KLIMA_KEY)
+    return targets
+
+
+async def _control_assistant_set(rt, op):
+    """Allow assistants to control a device or the air conditioning, or not. It never switches the device itself.
+    A sensor that the alarm uses is refused. Taking the mark away always works, also for a device that is gone."""
+    target, allowed = op.get("target"), op.get("allowed")
+    if not isinstance(allowed, bool) or (target != KLIMA_KEY and type(target) is not int):
+        raise ValueError(f"assistant_set requires a node id or {KLIMA_KEY!r} as 'target' and a boolean 'allowed'")
+    async with rt.inactive_lock:                 # the same lock: no device becomes inactive halfway
+        if allowed:
+            if target not in assistant_targets(rt):
+                raise ValueError("assistant_target_not_allowed")
+            error = await _alarm_objection(rt, target)
+            if error == ALARM_SENSOR_IN_USE:
+                raise ValueError(error)
+            if error is not None:
+                return {"ok": False, "error": error}
+        rt.registry.set_assistant(target, allowed)
+        error = await _saved(rt)
+        if error is not None:
+            if allowed:
+                rt.registry.set_assistant(target, False)     # not allowed unless it is stored
+            return {"ok": False, "error": error}
+    return {"ok": True}
+
+
 async def _saved(rt) -> "str | None":
     try:
         await _persist(rt)
@@ -2164,6 +2199,7 @@ _CONTROL_OP_HANDLERS = {
     "name": _control_name,
     "whole_home_set": _control_whole_home,
     "inactive_set": _control_inactive_set,
+    "assistant_set": _control_assistant_set,
     "ir": _control_ir,
     "graduate": _control_graduate,
 }

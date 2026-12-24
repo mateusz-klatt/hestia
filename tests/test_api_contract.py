@@ -62,6 +62,12 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.125.0 (#597): the devices that assistants may control.
+        added = paths.pop("/api/assistant-devices")
+        self.assertEqual(set(added), {"get", "post"})
+        for operation in added.values():
+            self.assertIn(api_contract.ASSISTANT_DEVICES_VERSION_LABEL, operation["description"])
+        del schemas["AssistantDeviceRequest"], schemas["AssistantDevices"], schemas["AssistantTarget"]
         # 0.123.0 (#637): the version of an automation.
         label = api_contract.AUTOMATION_VERSION_VERSION_LABEL
         self.assertNotIn("version", schemas["Rule"]["required"])
@@ -1965,6 +1971,7 @@ class TolerantResponseContractTests(unittest.TestCase):
 
     REQUEST_ONLY = {
         "InactiveRequest",
+        "AssistantDeviceRequest",
         "BudgetAnalyticsCategoryCreateRequest", "BudgetAnalyticsCategoryUpdateRequest",
         "BudgetCategoryTranslationSetRequest", "BudgetCategoryTranslationDeleteRequest",
         "BudgetLabelTranslationSetRequest", "BudgetLabelTranslationDeleteRequest",

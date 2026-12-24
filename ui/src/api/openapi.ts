@@ -280,6 +280,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/assistant-devices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What an administrator may allow assistants to control, and what is allowed
+         * @description Requires the admin role. Active lights, blinds, thermostats and plugs, and the air conditioning. Available from 0.125.0.
+         */
+        get: operations["getAssistantDevices"];
+        put?: never;
+        /**
+         * Allow assistants to control a device or the air conditioning, or not
+         * @description Requires the admin role. Nothing is allowed at first. It never switches the device itself. Available from 0.125.0.
+         */
+        post: operations["setAssistantDevice"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/audit": {
         parameters: {
             query?: never;
@@ -3867,6 +3891,36 @@ export interface components {
             status: "missing" | "held" | "left_out" | "never_counted";
             /** Username */
             username: string;
+        };
+        /**
+         * AssistantDeviceRequest
+         * @description POST /api/assistant-devices — allow assistants to control a device (a node id) or the air conditioning
+         *     (``klima``), or not.
+         */
+        AssistantDeviceRequest: {
+            /** Allowed */
+            allowed: boolean;
+            /** Target */
+            target: number | "klima";
+        };
+        /**
+         * AssistantDevices
+         * @description GET /api/assistant-devices — everything that an administrator may allow assistants to control. A client should
+         *     say that a relay can also open a gate or a lock, because Hestia can't tell.
+         */
+        AssistantDevices: {
+            /** Targets */
+            targets: components["schemas"]["AssistantTarget"][];
+        };
+        /**
+         * AssistantTarget
+         * @description A device (a node id) or the air conditioning (``klima``), and whether assistants may control it.
+         */
+        AssistantTarget: {
+            /** Allowed */
+            allowed: boolean;
+            /** Target */
+            target: number | "klima";
         };
         /**
          * AuditEvent
@@ -13021,6 +13075,68 @@ export interface operations {
             };
             /** @description alarm database or authorization unavailable */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+        };
+    };
+    getAssistantDevices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description the devices, each with whether it is allowed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssistantDevices"];
+                };
+            };
+        };
+    };
+    setAssistantDevice: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AssistantDeviceRequest"];
+            };
+        };
+        responses: {
+            /** @description saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OkResult"];
+                };
+            };
+            /** @description malformed, assistant_target_not_allowed: not in the list of the GET, or alarm_sensor_in_use: the alarm settings name this device */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description registry save failed, or alarm_unavailable: the alarm settings could not be read. Nothing is allowed. A device no longer allowed stays so, and the save is repeated. */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };

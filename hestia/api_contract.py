@@ -343,7 +343,10 @@ RECEIPT_LINK_CHECK_VERSION = tuple(int(part) for part in RECEIPT_LINK_CHECK_VERS
 #          No migration.
 AUTOMATION_VERSION_VERSION_LABEL = "0.123.0"
 AUTOMATION_VERSION_VERSION = tuple(int(part) for part in AUTOMATION_VERSION_VERSION_LABEL.split("."))
-CONTRACT_VERSION = AUTOMATION_VERSION_VERSION_LABEL
+# 0.125.0: GET/POST /api/assistant-devices (#597): the devices that an administrator allows assistants to control.
+#          No migration.
+ASSISTANT_DEVICES_VERSION_LABEL = "0.125.0"
+CONTRACT_VERSION = ASSISTANT_DEVICES_VERSION_LABEL
 _AUTOMATION_VERSION_DESC = (
     "An opaque digest of the rule, for expected_version. Omitted before "
     f"{AUTOMATION_VERSION_VERSION_LABEL} in X-Hestia-Contract-Version.")
@@ -382,6 +385,7 @@ _P_AUTOMATIONS = "/api/automations"
 _P_USERS = "/api/users"
 _P_WHOLE_HOME = "/api/whole-home"
 _P_INACTIVE = "/api/inactive-devices"
+_P_ASSISTANT_DEVICES = "/api/assistant-devices"
 _P_CALENDARS = "/api/calendars"
 _P_CALENDAR_INSTANCES = _P_CALENDARS + "/instances"
 _P_CALENDAR_EVENTS = _P_CALENDARS + "/events"
@@ -646,8 +650,18 @@ class InactiveRequest(BaseModel):
     inactive: bool
 
 
+class AssistantDeviceRequest(BaseModel):
+    """POST /api/assistant-devices — allow assistants to control a device (a node id) or the air conditioning
+    (``klima``), or not."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    target: NodeId | Literal["klima"]
+    allowed: bool
+
+
 _COMMAND_MODELS = (IrRequest, SceneRequest, SceneResult, NameRequest, Settings, SettingsUpdate,
-                   RoomIconRequest, WholeHomeConfig, WholeHomeRequest, InactiveRequest)
+                   RoomIconRequest, WholeHomeConfig, WholeHomeRequest, InactiveRequest,
+                   AssistantDeviceRequest)
 
 
 # ---- automation rules (the Rule.to_dict wire shape) ------------------------
@@ -974,8 +988,24 @@ class InactiveDevices(BaseModel):
     klima: InactiveKlima
 
 
+class AssistantTarget(BaseModel):
+    """A device (a node id) or the air conditioning (``klima``), and whether assistants may control it."""
+
+    model_config = _READ
+    target: int | Literal["klima"]
+    allowed: bool
+
+
+class AssistantDevices(BaseModel):
+    """GET /api/assistant-devices — everything that an administrator may allow assistants to control. A client should
+    say that a relay can also open a gate or a lock, because Hestia can't tell."""
+
+    model_config = _READ
+    targets: list[AssistantTarget]
+
+
 _READ_MODELS = (Globals, Summary, DeviceInfo, RuleVocab, KlimaState, IrButton, Klima, Discovery,
-                InactiveKlima, InactiveDevices)
+                InactiveKlima, InactiveDevices, AssistantTarget, AssistantDevices)
 
 
 # ---- audit feed -------------------------------------------------------------
@@ -6068,6 +6098,8 @@ _PATH_ROLES = {
     ("POST", _P_WHOLE_HOME): "admin",
     ("GET", _P_INACTIVE): "admin",
     ("POST", _P_INACTIVE): "admin",
+    ("GET", _P_ASSISTANT_DEVICES): "admin",
+    ("POST", _P_ASSISTANT_DEVICES): "admin",
     ("GET", _P_SETTINGS): "viewer",
     ("POST", _P_SETTINGS): "viewer",
     ("GET", _P_ROOM_ICONS): "viewer",
@@ -6402,6 +6434,35 @@ def build_openapi() -> dict:
                                                "settings still name this sensor", **err},
                         "500": {"description": "registry save failed, or alarm_unavailable: the alarm settings could "
                                                "not be read. Nothing is marked. A device made active is active, and the save is repeated.", **err},
+                    },
+                },
+            },
+            _P_ASSISTANT_DEVICES: {
+                "get": {
+                    "operationId": "getAssistantDevices",
+                    "summary": "What an administrator may allow assistants to control, and what is allowed",
+                    "description": f"{_ADMIN_ROLE_DESC} Active lights, blinds, thermostats and plugs, and the air "
+                                   f"conditioning. Available from {ASSISTANT_DEVICES_VERSION_LABEL}.",
+                    "responses": {
+                        "200": {"description": "the devices, each with whether it is allowed",
+                                "content": {_APP_JSON: {"schema": _ref("AssistantDevices")}}},
+                    },
+                },
+                "post": {
+                    "operationId": "setAssistantDevice",
+                    "summary": "Allow assistants to control a device or the air conditioning, or not",
+                    "description": f"{_ADMIN_ROLE_DESC} Nothing is allowed at first. It never switches the device "
+                                   f"itself. Available from {ASSISTANT_DEVICES_VERSION_LABEL}.",
+                    "requestBody": {"required": True,
+                                    "content": {_APP_JSON: {"schema": _ref("AssistantDeviceRequest")}}},
+                    "responses": {
+                        "200": {"description": "saved",
+                                "content": {_APP_JSON: {"schema": _ref("OkResult")}}},
+                        "400": {"description": "malformed, assistant_target_not_allowed: not in the list of the GET, "
+                                               "or alarm_sensor_in_use: the alarm settings name this device", **err},
+                        "500": {"description": "registry save failed, or alarm_unavailable: the alarm settings could "
+                                               "not be read. Nothing is allowed. A device no longer allowed stays so, "
+                                               "and the save is repeated.", **err},
                     },
                 },
             },

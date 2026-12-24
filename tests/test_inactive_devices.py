@@ -675,7 +675,7 @@ class InactiveEndpointTests(_WebTestBase):
                     accepted = True
                 except ValueError:
                     accepted = False
-                self.assertEqual(web._inactive_error(body) is None, accepted)
+                self.assertEqual(web._mark_error(body, "inactive") is None, accepted)
         self.assertEqual(_post(self.web.address, PATH, {"target": "tv", "inactive": True})[0], 400)
         self.assertEqual(_post(self.web.address, PATH, b"{}", headers={"Content-Type": "text/plain"})[0], 415)
 
