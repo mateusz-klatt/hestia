@@ -4,7 +4,8 @@ import { t } from "../../i18n";
 import type { BudgetApi } from "../api";
 import { formatAmount } from "../model";
 import { compareCurrencies, formatShortDate, isZero, monthLabel, shiftMonth } from "./model";
-import type { AnalyticsMoneyFlow, AnalyticsMoneyFlowAccount, AnalyticsMoneyFlowLine, AnalyticsMoneyFlowTotal } from "./model";
+import type { AnalyticsMoneyFlow, AnalyticsMoneyFlowAccount, AnalyticsMoneyFlowChange, AnalyticsMoneyFlowLine,
+  AnalyticsMoneyFlowTotal } from "./model";
 import { holderName } from "./money";
 
 type Shown = { state: "loading" | "error" } | { state: "ready"; data: AnalyticsMoneyFlow };
@@ -62,7 +63,7 @@ export function MoneyFlowView({ api, locale, revision, onAccessLoss }: MoneyFlow
 
 function Holders({ data, locale }: { data: AnalyticsMoneyFlow; locale: string }) {
   const cards = data.holders.flatMap(({ holder, totals }) => totals
-    .filter((total) => total.lines.length > 0 || !isZero(total.unexplained))
+    .filter((total) => hasFlow(total) || [total.month, total.year].some((change) => changeRows(change).some(([, amount]) => !isZero(amount))))
     .sort((a, b) => compareCurrencies(a.currency, b.currency))
     // A person can have the same name as the joint accounts.
     .map((total) => ({ key: JSON.stringify([holder, total.currency]), name: holderName(holder), total })));
@@ -71,7 +72,7 @@ function Holders({ data, locale }: { data: AnalyticsMoneyFlow; locale: string })
       {cards.length === 0 ? <p className="budget-muted">{t("budget.flow.empty")}</p> : (
         <div className="budget-totals">
           {cards.map(({ key, name, total }) => (
-            <HolderCard key={key} name={name} total={total} accounts={data.accounts} locale={locale} />
+            <HolderCard key={key} name={name} total={total} data={data} locale={locale} />
           ))}
         </div>
       )}
@@ -81,15 +82,54 @@ function Holders({ data, locale }: { data: AnalyticsMoneyFlow; locale: string })
   );
 }
 
-function HolderCard({ name, total, accounts, locale }: {
-  name: string; total: AnalyticsMoneyFlowTotal; accounts: AnalyticsMoneyFlow["accounts"]; locale: string;
+/** Whether there is anything to say about the current accounts in this month. */
+function hasFlow(total: AnalyticsMoneyFlowTotal): boolean {
+  return total.lines.length > 0 || !isZero(total.unexplained);
+}
+
+function HolderCard({ name, total, data, locale }: {
+  name: string; total: AnalyticsMoneyFlowTotal; data: AnalyticsMoneyFlow; locale: string;
 }) {
   const title = `${name} (${total.currency})`;
+  // In January, the month and the year start on the same day.
+  const changes = total.month.since === total.year.since ? [total.month] : [total.month, total.year];
   return (
     <article className="budget-total budget-money-total" aria-label={title}>
       <h4>{title}</h4>
-      <InAndOut flow={total} currency={total.currency} accounts={accounts} locale={locale} />
+      {hasFlow(total) ? <InAndOut flow={total} currency={total.currency} accounts={data.accounts} locale={locale} /> : null}
+      {changes.map((change) => (
+        <Change key={change.since} change={change} until={data.cutoff} currency={total.currency} locale={locale} />
+      ))}
     </article>
+  );
+}
+
+/** The kinds of accounts of which the change is known. */
+function changeRows(change: AnalyticsMoneyFlowChange): [string, string][] {
+  const rows: [string, string | null][] = [
+    [t("budget.flow.currentAccounts"), change.current], [t("budget.flow.savingsAccounts"), change.savings],
+    [t("budget.flow.otherAccounts"), change.other], [t("budget.monthBudget.cardExposureTitle"), change.card_debt],
+  ];
+  return rows.filter((row): row is [string, string] => row[1] !== null);
+}
+
+/** By how much the money on the accounts and the debt on the cards of a person changed. */
+function Change({ change, until, currency, locale }: {
+  change: AnalyticsMoneyFlowChange; until: string; currency: string; locale: string;
+}) {
+  const rows = changeRows(change);
+  if (rows.length === 0) return null;
+  const signed = (amount: string) => `${isZero(amount) || amount.startsWith("-") ? "" : "+"}${formatAmount(amount, currency, locale)}`;
+  return (
+    <>
+      <p><strong>{t("budget.flow.change", { from: formatShortDate(change.since, locale), to: formatShortDate(until, locale) })}</strong></p>
+      {change.complete ? null : <p className="budget-warn">{t("budget.flow.incomplete")}</p>}
+      <dl>
+        {rows.map(([label, amount]) => (
+          <div key={label} className="budget-flow-line"><dt>{label}</dt><dd>{signed(amount)}</dd></div>
+        ))}
+      </dl>
+    </>
   );
 }
 
