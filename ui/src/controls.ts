@@ -1,6 +1,7 @@
 import type { ControlOp, ControlResult, DeviceInfo } from "./api/types";
 import { t } from "./i18n";
 import { coverPercent, coverValue } from "./render/cover";
+import { deviceLabel } from "./render/devices";
 import { fmtTemp } from "./render/format";
 
 /** The Keemple TRVs' setpoint range, in whole °C (the device reports/accepts integer Celsius). */
@@ -34,13 +35,16 @@ const LEVEL_PRESETS = [10, 25, 50, 75, 99];
  * `postControl`. A shared in-flight lock disables every button for the
  * round-trip (no concurrent sends) and is released in `finally`, so a failed
  * send can't wedge them; the outcome is shown in a status span.
+ * Screen readers get `device` in the name of each control, because the same controls repeat for every device.
  */
 export function renderActions(
   cell: HTMLElement,
   node: number,
   info: DeviceInfo,
   postControl: PostControl,
+  device = deviceLabel(String(node), info),
 ): void {
+  const nameOf = (control: string): string => `${device} — ${control}`;
   cell.replaceChildren();
   syncByContainer.delete(cell); // drop any slider sync from a prior render of this reused cell
 
@@ -103,10 +107,8 @@ export function renderActions(
     btn.type = "button";
     btn.textContent = label;
     btn.style.marginRight = "0.3rem";
-    if (title !== undefined) {
-      btn.title = title; // icon-only buttons (thermostat ✓/⏻) get an accessible name, like klima
-      btn.setAttribute("aria-label", title);
-    }
+    if (title !== undefined) btn.title = title; // the thermostat's ✓/⏻ say nothing by themselves
+    btn.setAttribute("aria-label", nameOf(title ?? label));
     btn.addEventListener("click", () => {
       if (busy) return; // in-flight lock: drop the whole click (snap + send + onDone) — `onDone` must signal
       onClick?.();      // a STARTED send settled (clearing thermostat `dirty`), never a send dropped as busy
@@ -118,7 +120,7 @@ export function renderActions(
 
   const addLevelSelect = (): void => {
     const sel = document.createElement("select");
-    sel.setAttribute("aria-label", t("ctl.brightness")); // icon-only panel → name the dropdown for screen readers
+    sel.setAttribute("aria-label", nameOf(t("ctl.brightness"))); // icon-only panel → name the dropdown for screen readers
     sel.style.marginRight = "0.3rem";
     for (const value of LEVEL_PRESETS) {
       const o = document.createElement("option");
@@ -141,7 +143,7 @@ export function renderActions(
     slider.min = "0";
     slider.max = "100";
     slider.step = "1";
-    slider.setAttribute("aria-label", t("ctl.position"));
+    slider.setAttribute("aria-label", nameOf(t("ctl.position")));
     slider.style.marginRight = "0.3rem";
     const readout = document.createElement("span");
     readout.className = "slider-val";
@@ -229,7 +231,7 @@ export function renderActions(
     slider.min = String(THERMOSTAT_MIN_C);
     slider.max = String(THERMOSTAT_MAX_C);
     slider.step = "1";
-    slider.setAttribute("aria-label", t("user.temperature")); // name the setpoint slider for screen readers
+    slider.setAttribute("aria-label", nameOf(t("user.temperature"))); // name the setpoint slider for screen readers
     slider.style.marginRight = "0.3rem";
     const readout = document.createElement("span");
     readout.className = "slider-val";

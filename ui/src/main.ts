@@ -62,6 +62,7 @@ import { LiveController } from "./live";
 import { renderLogin, renderUser } from "./login";
 import { mountConnectedAiApps, mountMcpPanel } from "./mcp-admin";
 import { mountMcpConsent, takeMcpRequest } from "./mcp-consent";
+import { channelLabel } from "./render/devices";
 import { bindRow, bindSubRow } from "./registry";
 import { renderRf433 } from "./rf433";
 import { createRoomsView } from "./rooms";
@@ -164,7 +165,8 @@ const live = new LiveController(
       const endpointState = info.endpoints?.[ep];
       const cell = tr.querySelector<HTMLElement>(".actions");
       if (cell !== null && endpointState !== undefined) {
-        renderActions(cell, node, { ...info, endpoints: { [ep]: endpointState } }, postControl);
+        renderActions(cell, node, { ...info, endpoints: { [ep]: endpointState } }, postControl,
+          channelLabel(String(node), info, ep));
       }
       bindSubRow(tr, node, Number(ep), postName); // multi-gang channel label
       return;

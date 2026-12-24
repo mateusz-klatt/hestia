@@ -34,7 +34,7 @@ describe("renderActions button layout", () => {
     expect(labels(cell)).toEqual(["Off", "On", "Set"]);
     const sel = cell.querySelector("select");
     expect(sel).not.toBeNull();
-    expect(sel?.getAttribute("aria-label")).toBe("Brightness"); // the dimmer dropdown is named for screen readers
+    expect(sel?.getAttribute("aria-label")).toBe("node 7 — Brightness"); // the dimmer dropdown is named for screen readers
   });
 
   it("a plug gets Wł / Wył", () => {
@@ -49,7 +49,7 @@ describe("renderActions button layout", () => {
     expect(labels(cell)).toEqual(["Raise", "Lower"]); // the two extremes stay as buttons
     const slider = cell.querySelector<HTMLInputElement>('input[type="range"]');
     expect(slider).not.toBeNull();
-    expect(slider?.getAttribute("aria-label")).toBe("Position"); // the position slider is named for screen readers
+    expect(slider?.getAttribute("aria-label")).toBe("node 7 — Position"); // the position slider is named for screen readers
     expect(slider?.min).toBe("0");
     expect(slider?.max).toBe("100");
     expect(slider?.value).toBe("33"); // wire 50 → 33 % on the perceptual curve, shown in the readout
@@ -66,10 +66,10 @@ describe("renderActions button layout", () => {
     const [set, off] = [...cell.querySelectorAll("button")];
     expect(set?.title).toBe("Set");
     expect(off?.title).toBe("Turn off");
-    expect(set?.getAttribute("aria-label")).toBe("Set"); // icon-only → accessible name, like klima
-    expect(off?.getAttribute("aria-label")).toBe("Turn off");
+    expect(set?.getAttribute("aria-label")).toBe("node 7 — Set"); // icon-only → accessible name, like klima
+    expect(off?.getAttribute("aria-label")).toBe("node 7 — Turn off");
     const slider = cell.querySelector<HTMLInputElement>('input[type="range"]');
-    expect(slider?.getAttribute("aria-label")).toBe("Temperature"); // the setpoint slider is named for screen readers
+    expect(slider?.getAttribute("aria-label")).toBe("node 7 — Temperature"); // the setpoint slider is named for screen readers
     expect(slider?.min).toBe("4");
     expect(slider?.max).toBe("28"); // 4..28 °C range
     expect(slider?.value).toBe("22"); // pre-selects the current setpoint

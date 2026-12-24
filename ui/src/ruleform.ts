@@ -82,10 +82,31 @@ function finp(placeholder: string, size = 7): HTMLInputElement {
   return i;
 }
 
-/** Name a control that has no visible caption: the part of the rule it belongs to, then the field. */
+/** A visible caption in front of `control`; a click on it focuses the control. */
+function captionFor(control: HTMLElement, text: string): HTMLLabelElement {
+  const caption = document.createElement("label");
+  caption.textContent = `${text} `;
+  captionedControls += 1;
+  control.id = `rule-field-${String(captionedControls)}`;
+  caption.htmlFor = control.id;
+  return caption;
+}
+
+/** Name a control: the part of the rule it belongs to, then the field. Without a field it stands for the whole part. */
 function named<T extends HTMLElement>(control: T, part: string, field: string): T {
-  control.setAttribute("aria-label", `${part} — ${field}`);
+  control.dataset.field = field;
+  control.setAttribute("aria-label", field === "" ? part : `${part} — ${field}`);
   return control;
+}
+
+/** Number the rows of a part, so that two conditions or two actions don't have the same names. To be called again
+ *  whenever a row is added or removed, or gets other fields. */
+function numberRows(rows: HTMLElement, part: string): void {
+  [...rows.children].forEach((row, index) => {
+    for (const control of row.querySelectorAll<HTMLElement>("[data-field]")) {
+      named(control, `${part} ${String(index + 1)}`, control.dataset.field ?? "");
+    }
+  });
 }
 
 /** A gang selector for a multi-gang `switch`: "" = the whole device, "1"/"2" = one gang. Shared by the
@@ -154,12 +175,12 @@ function scalarToInput(v: unknown): string {
 
 /** Mon=0..Sun=6 weekday checkboxes (matches the backend `_validate_days`); none ticked → `null`.
  *  `initial` pre-ticks the given weekday indices (used when reconstructing a saved rule). */
-function daysPicker(initial?: readonly number[] | null): { el: HTMLElement; read: () => number[] | null } {
+function daysPicker(part: string, initial?: readonly number[] | null): { el: HTMLElement; read: () => number[] | null } {
   const wrap = document.createElement("span");
   wrap.style.marginRight = "0.3rem";
   const seeded = new Set(initial ?? []);
   const boxes = dayNames().map((nm, i) => {
-    const c = document.createElement("input");
+    const c = named(document.createElement("input"), part, nm);
     c.type = "checkbox";
     c.checked = seeded.has(i);
     const l = document.createElement("label");
@@ -255,7 +276,7 @@ function timeWindowEditor(seed?: TimeWindow): { el: HTMLElement; read: () => Tim
   const part = t("auto.conditions");
   const start = named(finp(t("rule.phWindowStart"), 6), part, t("rule.windowStart"));
   const end = named(finp(t("rule.phWindowEnd"), 6), part, t("rule.windowEnd"));
-  const days = daysPicker(seed?.days);
+  const days = daysPicker(part, seed?.days);
   if (seed !== undefined) {
     start.value = seed.start;
     end.value = seed.end;
@@ -263,7 +284,7 @@ function timeWindowEditor(seed?: TimeWindow): { el: HTMLElement; read: () => Tim
   const sep = document.createElement("span");
   sep.textContent = "→ ";
   sep.style.color = "#555";
-  wrap.append(t("rule.windowFrom") + " ", start, sep, end, days.el);
+  wrap.append(captionFor(start, t("rule.windowFrom")), start, sep, end, days.el);
   return {
     el: wrap,
     read: () => {
@@ -472,12 +493,8 @@ export function renderRuleForm(
   const mk = <T extends HTMLElement>(label: string, element: T): T => {
     const w = document.createElement("span");
     w.style.marginRight = "0.6rem";
-    const l = document.createElement("label");
-    l.textContent = `${label} `;
+    const l = captionFor(element, label);
     l.style.color = "#555";
-    captionedControls += 1;
-    element.id = `rule-field-${String(captionedControls)}`;
-    l.htmlFor = element.id;
     w.append(l, element);
     box.appendChild(w);
     return element;
@@ -546,7 +563,7 @@ export function renderRuleForm(
       tRead = () => pe.read();
     } else if (tt === "time") {
       const at = named(finp("HH:MM", 6), part, t("budget.receipts.time"));
-      const days = daysPicker(seed?.days as number[] | null | undefined);
+      const days = daysPicker(part, seed?.days as number[] | null | undefined);
       tFields.append(at, days.el);
       if (seed !== undefined) at.value = scalarToInput(seed.at);
       tRead = () => {
@@ -561,7 +578,7 @@ export function renderRuleForm(
       const ev = named(sel(vocab.sun_events), part, t("rule.event"));
       const off = named(finp(t("rule.phOffset"), 6), part, t("rule.phOffset"));
       off.value = "0";
-      const days = daysPicker(seed?.days as number[] | null | undefined);
+      const days = daysPicker(part, seed?.days as number[] | null | undefined);
       tFields.append(ev, off, days.el);
       if (seed !== undefined) {
         if (typeof seed.event === "string") ev.value = seed.event;
@@ -623,14 +640,16 @@ export function renderRuleForm(
     rm.type = "button";
     rm.textContent = "×";
     rm.title = t("rule.remove");
-    rm.setAttribute("aria-label", t("rule.remove"));
+    named(rm, t("auto.conditions"), t("rule.remove"));
     rm.addEventListener("click", () => {
       condBox.removeChild(row);
+      numberRows(condBox, t("auto.conditions"));
       const i = conds.indexOf(entry);
       if (i >= 0) conds.splice(i, 1);
     });
     row.append(editor.el, rm);
     condBox.appendChild(row);
+    numberRows(condBox, t("auto.conditions"));
     conds.push(entry);
   };
   const addCondBtn = document.createElement("button");
@@ -674,7 +693,7 @@ export function renderRuleForm(
         "ir",
       ]),
     );
-    op.setAttribute("aria-label", part);
+    named(op, part, "");
     const fields = document.createElement("span");
     let aRead: () => ReadObj = () => ({});
     // `s` seeds the per-op fields ONLY on the initial build; a manual op-type change rebuilds empty
@@ -762,6 +781,7 @@ export function renderRuleForm(
     };
     op.addEventListener("change", () => {
       buildAct();
+      numberRows(actBox, part);
     });
     if (seed !== undefined && typeof seed.op === "string") op.value = seed.op;
     buildAct(seed);
@@ -770,15 +790,17 @@ export function renderRuleForm(
     rm.type = "button";
     rm.textContent = "×";
     rm.title = t("rule.remove");
-    rm.setAttribute("aria-label", t("rule.remove"));
+    named(rm, part, t("rule.remove"));
     rm.addEventListener("click", () => {
       if (acts.length <= 1) return; // always keep at least one action
       actBox.removeChild(row);
+      numberRows(actBox, part);
       const i = acts.indexOf(entry);
       if (i >= 0) acts.splice(i, 1);
     });
     row.append(op, fields, rm);
     actBox.appendChild(row);
+    numberRows(actBox, part);
     acts.push(entry);
   };
   const addActBtn = document.createElement("button");

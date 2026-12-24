@@ -39,6 +39,7 @@ export function renderDbStats(container: HTMLElement, fetchDbStats: FetchDbStats
   const button = document.createElement("button");
   button.type = "button";
   button.textContent = t("audit.refresh");
+  button.setAttribute("aria-label", `${title.textContent} — ${button.textContent}`);
 
   const line = document.createElement("p");
   line.className = "dbstats-line";

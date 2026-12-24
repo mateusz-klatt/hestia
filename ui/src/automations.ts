@@ -85,6 +85,7 @@ function automationRow(rule: Rule, deps: AutomationsDeps): HTMLTableRowElement {
   const actTd = document.createElement("td");
   const edit = rowButton(msg("auto.edit"), "auto-edit");
   const del = rowButton(msg("auto.delete"), "auto-del");
+  for (const button of [edit, del]) button.setAttribute("aria-label", `${rule.id} — ${button.textContent}`);
   const status = document.createElement("span");
   status.className = "status";
   actTd.append(edit, del, status);

@@ -66,6 +66,7 @@ export function renderRf433(container: HTMLElement, fetchRf433: FetchRf433): Rf4
   const button = document.createElement("button");
   button.type = "button";
   button.textContent = t("rf433.refresh");
+  button.setAttribute("aria-label", `${title.textContent} — ${button.textContent}`);
 
   const list = document.createElement("ol");
   list.className = "rf433-list";
