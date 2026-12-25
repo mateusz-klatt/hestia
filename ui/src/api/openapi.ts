@@ -9208,7 +9208,7 @@ export interface components {
             currency: string | null;
             /**
              * Date Assumed
-             * @description True when parse-text could not read a date and filled in today's date in Warsaw. Cleared when the receipt is confirmed or another date is saved. Hint only. From 0.130.0.
+             * @description True when parse-text could not read a date and filled in today's date in Warsaw. Cleared when the receipt is confirmed or another date is saved. Hint only. From 0.131.0.
              */
             date_assumed?: boolean;
             /**

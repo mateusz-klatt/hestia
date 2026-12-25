@@ -138,10 +138,10 @@ class ReceiptDateAssumedHTTPTests(unittest.IsolatedAsyncioTestCase):
     post = receipts_tests.ReceiptHTTPTests.post
     get = receipts_tests.ReceiptHTTPTests.get
 
-    async def test_http_routes_emit_date_assumed_only_from_0_130_0(self):
+    async def test_http_routes_emit_date_assumed_only_from_0_131_0(self):
         no_date = f"{PRIVATE_SHOP}\nMLEKO 1 x 25,00 25,00 A\nSUMA PLN 25,00\nKARTA"
-        old_hdr = {**self.headers("alice", origin=True), "X-Hestia-Contract-Version": "0.129.0"}
-        new_hdr = {**self.headers("alice", origin=True), "X-Hestia-Contract-Version": "0.130.0"}
+        old_hdr = {**self.headers("alice", origin=True), "X-Hestia-Contract-Version": "0.130.0"}
+        new_hdr = {**self.headers("alice", origin=True), "X-Hestia-Contract-Version": "0.131.0"}
 
         old_parsed = await (await self.post("parse-text", {"text": no_date}, headers=old_hdr)).json()
         self.assertNotIn("date_assumed", old_parsed["draft"])

@@ -1,6 +1,6 @@
 """Remember when parse-text filled in today's date because no date could be read (#565).
 
-``budget_receipts.date_assumed`` lets contract 0.130.0 clients warn the reader to verify the filled-in date on an
+``budget_receipts.date_assumed`` lets contract 0.131.0 clients warn the reader to verify the filled-in date on an
 unconfirmed draft. Existing rows stay false, and a pre-0065 server inserting without the column defaults to false.
 
 A downgrade drops the column; existing rows remain intact.
