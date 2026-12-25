@@ -88,7 +88,7 @@ _RETENTION_SECRET = b"hestia/budget/receipts/retention/v1"
 
 
 def _store(secret, device_id=None, actor=None, *, extended_matching=False, similar_amount_matching=False,
-           candidate_texts=False, store_type=BudgetReceiptStore):
+           candidate_texts=False, include_date_assumed=False, store_type=BudgetReceiptStore):
     engine, sessions = init_db()
     with sessions() as session:
         store_sql.auth_session_phase(session)
@@ -100,7 +100,7 @@ def _store(secret, device_id=None, actor=None, *, extended_matching=False, simil
         ref_hmac_secret=gmail_config.load_ref_hmac_secret(session_secret=secret),
         card_accounts=gmail_config.load_card_accounts(),
         extended_matching=extended_matching, similar_amount_matching=similar_amount_matching,
-        candidate_texts=candidate_texts,
+        candidate_texts=candidate_texts, include_date_assumed=include_date_assumed,
     )
 
 
@@ -153,7 +153,7 @@ def _receipt_id(request, *, field="receipt_id"):
 def _run(owner, operation, values, secret, device_id, actor=None, *,
          include_linked_transaction=False, include_display_shop_name=False, extended_matching=False, include_fx=False,
          similar_amount_matching=False, include_picker_details=False, include_picker_fx=False,
-         include_account_label=False, include_candidate_texts=False):
+         include_account_label=False, include_candidate_texts=False, include_date_assumed=False):
     if operation == _TX_SEARCH:
         store = _store(secret, device_id, actor, store_type=ReceiptTransactionSearch)
         return store.search_transactions(owner, values, include_picker_details=include_picker_details,
@@ -168,10 +168,12 @@ def _run(owner, operation, values, secret, device_id, actor=None, *,
             store.note_bank_text_read("bulk_preview")
         return result
     if operation == "confirm" and values["link"] is not None and "transaction_id" in values["link"]:
-        store = _store(secret, device_id, actor, store_type=ReceiptTransactionSearch)
+        store = _store(secret, device_id, actor, include_date_assumed=include_date_assumed,
+                       store_type=ReceiptTransactionSearch)
         return store.confirm_manual(owner, values, include_picker_fx=include_picker_fx)
     store = _store(secret, device_id, actor, extended_matching=extended_matching or operation == "confirm",
-                   similar_amount_matching=similar_amount_matching, candidate_texts=include_candidate_texts)
+                   similar_amount_matching=similar_amount_matching, candidate_texts=include_candidate_texts,
+                   include_date_assumed=include_date_assumed)
     if operation == "parse-text":
         result = store.parse_text(owner, values["text"], source_kind=values["source_kind"], include_fx=include_fx,
                                   include_account_label=include_account_label)
@@ -232,8 +234,6 @@ def _response(operation, result, version):
         result.pop("payment_summary", None)
     if version < _GMAIL_REVIEW_REASON_VERSION and operation in ("detail", "confirm"):
         result["receipt"].pop("review_reason", None)
-    if version < api_contract.RECEIPT_DATE_ASSUMED_VERSION and operation in ("parse-text", "detail", "confirm"):
-        result[_RECEIPT_RESULT_KEY[operation]].pop("date_assumed", None)
     if version < _RECEIPT_MATCH_RULES_VERSION and operation == "confirm":
         result["receipt"].pop("rounding_delta", None)
     if version < _FX_VERSION and operation in _RECEIPT_RESULT_KEY:
@@ -356,6 +356,7 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                         include_account_label=version >= _ACCOUNT_LABEL_VERSION,
                         include_payment_summary=version >= api_contract.GROUP_PAYMENT_SUMMARY_VERSION,
                         include_candidate_texts=version >= _CANDIDATE_TEXT_VERSION,
+                        include_date_assumed=version >= api_contract.RECEIPT_DATE_ASSUMED_VERSION,
                     ),
                 )
                 return _response(operation, result, version)
@@ -416,12 +417,14 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                     similar_amount_matching=version >= _SIMILAR_AMOUNT_VERSION,
                     include_account_label=version >= _ACCOUNT_LABEL_VERSION,
                     include_candidate_texts=version >= _CANDIDATE_TEXT_VERSION,
+                    include_date_assumed=version >= api_contract.RECEIPT_DATE_ASSUMED_VERSION,
                 ))
             elif operation == "confirm" and version >= _FX_VERSION:
                 result = await api._settled_thread(
                     lambda: _run(owner, operation, values, secret, device_id, actor, include_fx=True,
                                  similar_amount_matching=version >= _SIMILAR_AMOUNT_VERSION,
-                                 include_picker_fx=version >= PICKER_FX_VERSION),
+                                 include_picker_fx=version >= PICKER_FX_VERSION,
+                                 include_date_assumed=version >= api_contract.RECEIPT_DATE_ASSUMED_VERSION),
                 )
             elif operation == _BULK_PREVIEW and version >= _ACCOUNT_LABEL_VERSION:
                 result = await api._settled_thread(lambda: _run(
@@ -634,9 +637,10 @@ def _require_device_match(request):
 def _run_read(owner, operation, identifier, secret, device_id=None, actor=None, *,
               include_display_shop_name=False, extended_matching=False, include_evidence_target=False, include_fx=False,
               similar_amount_matching=False, include_account_label=False, include_payment_summary=False,
-              include_candidate_texts=False):
+              include_candidate_texts=False, include_date_assumed=False):
     store = _store(secret, device_id, actor, extended_matching=extended_matching,
-                   similar_amount_matching=similar_amount_matching, candidate_texts=include_candidate_texts)
+                   similar_amount_matching=similar_amount_matching, candidate_texts=include_candidate_texts,
+                   include_date_assumed=include_date_assumed)
     if operation == "detail":
         result = store.detail(owner, identifier, include_display_shop_name=include_display_shop_name,
                               include_evidence_target=include_evidence_target, include_fx=include_fx)

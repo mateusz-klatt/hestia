@@ -1224,7 +1224,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
 
     def __init__(self, sessions, *, clock, cursor_secret, device_id=None, actor=None,
                  ref_hmac_secret=None, card_accounts=None, extended_matching=True, similar_amount_matching=False,
-                 candidate_texts=False):
+                 candidate_texts=False, include_date_assumed=False):
         super().__init__(sessions, clock=clock, cursor_secret=cursor_secret)
         self._device_id = device_id
         self._session_actor = actor
@@ -1236,6 +1236,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         self._extended_matching = extended_matching
         self._similar_amount_matching = similar_amount_matching
         self._candidate_texts = candidate_texts
+        self._include_date_assumed = include_date_assumed
         self._ref_hmac_secret = ref_hmac_secret
         self._card_accounts = (
             normalize_card_accounts(card_accounts, allow_tuples=True) if card_accounts is not None else {}
@@ -1401,8 +1402,9 @@ class BudgetReceiptStore(BudgetHTTPStore):
         group_link = _group_links_for_receipts(session, row.owner, [row.id]).get(row.id)
         detail = {**self._summary(session, row, group_link=group_link, now=now),
                   "lines": [_line_dict(line) for line in lines],
-                  "payment_evidence": payment_evidence,
-                  "date_assumed": bool(row.date_assumed)}
+                  "payment_evidence": payment_evidence}
+        if self._include_date_assumed:
+            detail["date_assumed"] = bool(row.date_assumed)
         if row.gmail_review_reason is not None and row.status == "needs_review":
             detail["review_reason"] = row.gmail_review_reason
         if self._extended_matching and self._match_allowed and row.status == "confirmed":
