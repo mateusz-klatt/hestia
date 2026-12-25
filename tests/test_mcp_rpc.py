@@ -779,6 +779,8 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
             session.add(db.User(username="household_only", password_hash="unused", role="viewer"))
             session.flush()
             session.add(db.PermissionGrant(username="helper", permission_id="budget.view", target_owner="alice"))
+            session.add(db.PermissionGrant(username="household_only", permission_id="household.view",
+                                           target_owner="alice"))
             session.add(db.BudgetHouseholdMember(member_username="household_only", owner="alice", grant_id=grant_id))
         helper_tok = self.tokens(self.client_id, self.secret, user="helper")[0]["access_token"]
         household_tok = self.tokens(self.client_id, self.secret, user="household_only")[0]["access_token"]
