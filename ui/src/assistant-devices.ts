@@ -80,6 +80,9 @@ export function renderAssistantDevices(container: HTMLElement, deps: AssistantDe
     busy = true;
     say("…");
     const outcome = await deps.setAllowed(target, allowed);
+    if (outcome === "ok") {
+      targets = targets.map((item) => (item.target === target ? { target, allowed } : item));
+    }
     busy = false;
     const loaded = await load();
     if (!loaded && outcome !== "ok") box.checked = !allowed;

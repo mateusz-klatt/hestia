@@ -382,10 +382,11 @@ def create_client(*, name, preset, redirect_uris, auth_method, actor, allow_rece
         raise OAuthError("mcp_client_invalid")
     opt_in = {SCOPE_RECEIPTS: allow_receipts, SCOPE_AUTOMATIONS_WRITE: allow_automations,
               SCOPE_DEVICES_WRITE: allow_devices}
+    excluded = NOT_WITH_DEVICES if allow_devices else frozenset()
     row = McpOAuthClient(
         client_id=_CLIENT_PREFIX + secrets.token_urlsafe(16), name=name.strip()[:_MAX_NAME],
         secret_hash=digest(secret), auth_method=auth_method, redirect_uris=json.dumps(uris),
-        scopes=" ".join(scope for scope in SCOPES_SUPPORTED if opt_in.get(scope, True)),
+        scopes=" ".join(scope for scope in SCOPES_SUPPORTED if opt_in.get(scope, True) and scope not in excluded),
         created_by=actor, created_at=_clock(), revoked_at=None,
     )
     with _write() as session:

@@ -79,6 +79,18 @@ describe("renderAssistantDevices", () => {
     expect(lamp.checked).toBe(false);
   });
 
+  it("keeps a saved tick across discovery redraws even when the reload fails", async () => {
+    const fetchAllowed = vi.fn<AssistantDevicesDeps["fetchAllowed"]>().mockResolvedValueOnce(listed()).mockResolvedValueOnce(null);
+    const { root, panel } = mount({ fetchAllowed });
+    await panel.refresh();
+    const lamp = box(root, "Synthetic lamp");
+    lamp.click();
+    await vi.waitFor(() => { expect(status(root)).toContain("Saved"); });
+    expect(lamp.checked).toBe(true);
+    panel.setDevices({ ...devices, "5": device({ type: "light", name: "Synthetic lamp", room: "Bedroom" }) });
+    expect(box(root, "Synthetic lamp").checked).toBe(true);
+  });
+
   it("follows new names and says when the list can't be loaded", async () => {
     const fetchAllowed = vi.fn<AssistantDevicesDeps["fetchAllowed"]>()
       .mockResolvedValueOnce(null).mockResolvedValue({ targets: [{ target: 5, allowed: true }] });

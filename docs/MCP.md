@@ -391,7 +391,9 @@ devices of an unknown type and everything that the alarm uses, also for an admin
 > tell the difference.
 
 - **A target state, not "switch over".** `device_set` takes one device and the state it should have, so a repeated
-  call does no harm. `level` is 0 (closed or dark) to 99, `setpoint` is 4 to 28 °C and also turns the thermostat on.
+  call does no harm. A double switch requires `channel`, and a light or plug whose channels and own state Hestia has
+  not heard yet is refused (`not_supported`) so a double switch is never switched as a whole. `level` is 0 (closed or
+  dark) to 99, `setpoint` is 4 to 28 °C and also turns the thermostat on.
   `switch: false` turns a thermostat off and first sets it to 4 °C, as the web page does. Only a `setpoint` turns it
   on again.
 - **Checked on every call.** The tick, the type, the alarm and the permission are asked again right before sending. If
@@ -408,8 +410,8 @@ devices of an unknown type and everything that the alarm uses, also for an admin
   the assistant: another client or connector in the same conversation can still bring such text in. So let the
   assistant ask before each command, if it has that setting.
 - **Automations follow the same ticks.** `automation_update` can change or switch on an automation only when every
-  device it acts on is ticked here and not used by the alarm. Switching an automation off always works; see
-  [Changing automations](#changing-automations).
+  device it acts on is ticked here and not used by the alarm. Switching an automation off does not check the ticks or
+  the alarm; see [Changing automations](#changing-automations).
 
 ### Reading receipts
 
@@ -463,7 +465,7 @@ the automation and sends back only what should be different.
   actions that stay the same, multi-channel `lights` actions and the air conditioning — to be ticked under
   **Advanced → Devices for AI assistants** and not used by the alarm (`device_not_allowed`). If the marks or the
   alarm cannot be checked, nothing is saved (`unavailable`). Switching an automation off (`{"enabled": false}`)
-  always works.
+  skips the device and alarm checks, while the usual checks (`expected_version`, change limit and audit) still hold.
 - **At once.** A saved change applies immediately, as from the web page. Saving runs nothing, but after a change of
   the trigger, the conditions or the modes, or after switching it on, a trigger that already holds may start the
   automation soon. New actions or another debounce wait until the trigger is met again.
@@ -481,16 +483,18 @@ the automation and sends back only what should be different.
   assistant read it, the answer is `version_conflict` and nothing is saved.
 - **Known devices only.** A new trigger, condition or action can only name a device that Hestia lists (seen on the
   gateway or kept in the registry, and not marked inactive), a channel known on it, or a phone that an automation
-  already uses. Otherwise the answer is `unknown_device`. Whether the device can do what the action asks is not
-  checked. Triggers and conditions that stay the same are not checked, and switching an automation off skips the
+  already uses. Otherwise the answer is `unknown_device`. A new action on a double switch must be a `switch` with
+  `endpoint`, and a new `switch` action without `endpoint` needs Hestia to know the device's own state first
+  (`invalid_arguments`); a whole-switch action that a person saved earlier can still be switched on if the device is
+  ticked. Triggers and conditions that stay the same are not checked, and switching an automation off skips the
   device checks, so an automation whose device is gone can still be switched off.
 - **Phones without their address.** An automation can wait for a phone to come or go. The assistant only gets a
   reference such as `phone-3f9c01d2a4b7` for it, never its MAC address. The reference is new after every restart of
   Hestia.
 - **Raw and infrared actions stay yours.** Hestia cannot check what they do, so an assistant cannot add them
-  (`action_not_allowed`) or change any other field of an automation that has one (`field_not_editable`). It can
-  always switch such an automation off, and can switch one on only when every action is for the air conditioning and
-  the air conditioning is ticked (`device_not_allowed`).
+  (`action_not_allowed`) or change any other field of an automation that has one (`field_not_editable`). Switching
+  such an automation off skips the device check, and switching one on works only when every action is for the air
+  conditioning and the air conditioning is ticked (`device_not_allowed`).
 - **Nothing is written back cut off.** A field that could not be shown exactly, for example because of a very long
   text, cannot be replaced (`field_not_editable`). `read_only_fields` lists all fields that cannot be changed.
 - **Devices are node numbers in an automation**, as in the **node** column of the device table.

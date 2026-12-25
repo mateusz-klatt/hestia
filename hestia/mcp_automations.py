@@ -12,7 +12,7 @@ top of that the tool refuses what an assistant could get wrong without anybody n
 
 * a rule that changed since it was read (:func:`version`),
 * changing or switching on a rule unless every device it acts on may be controlled by assistants
-  (:func:`hestia.proxy.assistant_targets`) and is not used by the alarm (switching a rule off always works),
+  (:func:`hestia.proxy.assistant_targets`) and is not used by the alarm (switching a rule off skips that check),
 * a new trigger, condition or action that names something the server does not know (:class:`_Known`), or that
   compares a field with a value it never reports,
 * adding a ``raw`` or ``ir`` action, or changing anything other than ``enabled`` on a rule that has one
@@ -189,7 +189,7 @@ def tools(tool) -> tuple:
                          "this only for a change the user asked for, and tell them what changed. Read the automation "
                          "first and send its version as expected_version. Changing or switching on an automation "
                          "works only if every device it acts on has can_control in device_status; switching one off "
-                         "always works. A field in patch replaces the whole field: "
+                         "does not check the devices or the alarm. A field in patch replaces the whole field: "
                          "for conditions and actions, send back everything that should stay. Saving does not run the "
                          "automation, but a trigger that already holds may start it soon after. previous has the "
                          "earlier values of the changed fields: send them as patch to undo the change."),
@@ -344,18 +344,28 @@ class _Known:
         self._rt, self._devices = rt, _merged_discovery(rt)
         self._phones = {rule.trigger["mac"] for rule in rules.values() if rule.trigger["type"] == "presence"}
 
-    def _device(self, node, endpoint) -> bool:
+    def _channels(self, node) -> set:
         from .proxy import _known_endpoints
 
+        return _known_endpoints(self._rt, node, self._rt.registry.nodes.get(str(node), {}))
+
+    def _device(self, node, endpoint) -> bool:
         if str(node) not in self._devices:
             return False
-        entry = self._rt.registry.nodes.get(str(node), {})
-        return endpoint is None or endpoint in _known_endpoints(self._rt, node, entry)
+        return endpoint is None or endpoint in self._channels(node)
 
     def check(self, part, path) -> None:
         nodes = [node for node, _value in part["channels"]] if "channels" in part else [part.get("node")]
         if not all(node is None or self._device(node, part.get("endpoint")) for node in nodes):
             raise _Refused("unknown_device", path)
+        op = part.get("op")
+        if op in ("cover", "level", "lights", "switch") and part.get("endpoint") is None:
+            if any(self._channels(node) for node in nodes):
+                raise _Refused("invalid_arguments", path)
+            if op == "switch":
+                entry = self._devices[str(part["node"])]
+                if entry["switch"] is None and entry["level"] is None:
+                    raise _Refused("invalid_arguments", path)
 
     def addressed(self, trigger):
         """A trigger from a patch, with the address of the phone it names."""

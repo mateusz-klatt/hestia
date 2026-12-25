@@ -2,12 +2,15 @@
 import copy
 import json
 import os
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from hestia import alarm, api_contract, mcp_devices, mcp_oauth, mcp_rpc, mcp_tools, proxy, store_sql
+from sqlalchemy import select
+
+from hestia import alarm, api_contract, db, mcp_devices, mcp_oauth, mcp_rpc, mcp_tools, proxy, store_sql
 from hestia.classifier import DeviceType
-from hestia.registry import KLIMA_KEY, Registry
+from hestia.registry import KLIMA_KEY, Registry, assistant_allowed
 from tests.mcp_fixture import ALL_SCOPES, McpHttpBase
 from tests.test_mcp_rpc import _Rpc
 
@@ -170,3 +173,32 @@ class DeviceTests(_Rpc, McpHttpBase):
             await self.assert_refused("unauthorized")
         with mock.patch.dict(os.environ, {"HESTIA_PERSIST": "json"}):
             await self.assert_refused("unavailable")
+
+    async def test_a_ticked_device_used_by_the_alarm_or_with_an_unreadable_alarm_is_not_shown_controllable(self):
+        for target in (11, 21, KLIMA_KEY):
+            self.rt.registry.set_assistant(target, True)
+        with self.sessions() as session:
+            before_settings = session.execute(select(db.AlarmSettings.__table__)).all()
+        # Before the alarm watches 11 or 21, both and the air conditioning are controllable, without mutating alarm rows.
+        shown = await self.status()
+        self.assertEqual([item["node"] for item in shown["devices"] if item.get("can_control")], [11, 21])
+        self.assertTrue(shown["air_conditioning"]["can_control"])
+        with self.sessions() as session:
+            self.assertEqual(session.execute(select(db.AlarmSettings.__table__)).all(), before_settings)
+        # Adding node 11 to the alarm hides can_control in device_status without deleting the stored tick.
+        self.rt.alarm_engine.put_settings({"enabled_sensors": [{"node": 11, "kind": "door"}]}, "admin")
+        shown = await self.status()
+        self.assertEqual([item["node"] for item in shown["devices"] if item.get("can_control")], [21])
+        self.assertTrue(assistant_allowed(self.rt.registry, 11))
+        # Also works with a stub alarm engine, and hides all ticked devices when the alarm cannot be asked.
+        with mock.patch.object(self.rt, "alarm_engine", SimpleNamespace(uses_sensor=lambda node: node == 21)):
+            shown = await self.status()
+            self.assertEqual([item["node"] for item in shown["devices"] if item.get("can_control")], [11])
+        with self.assertLogs("hestia.proxy", "ERROR"), mock.patch.object(self.rt.alarm_engine, "_recovered", False):
+            shown = await self.status()
+            self.assertEqual([item["node"] for item in shown["devices"] if item.get("can_control")], [])
+            self.assertTrue(shown["air_conditioning"]["can_control"])
+        broken = SimpleNamespace(uses_sensor=mock.Mock(side_effect=RuntimeError("synthetic")))
+        with self.assertLogs("hestia.proxy", "ERROR"), mock.patch.object(self.rt, "alarm_engine", broken):
+            shown = await self.status()
+            self.assertEqual([item["node"] for item in shown["devices"] if item.get("can_control")], [])

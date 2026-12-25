@@ -14,8 +14,10 @@ Only the fields named here leave Hestia (:data:`_STATE` and :func:`_device`). Le
 """
 from __future__ import annotations
 
+import asyncio
+
 from . import mcp_oauth
-from .mcp_automations import _reader, _require_current_accounts, _shown
+from .mcp_automations import _Refused, _answer, _authorize, _require_current_accounts, _shown
 
 VIEW = "ioc.view"
 # The live fields of api_contract.DeviceInfo that are shown, under the names that automations use for them too.
@@ -54,11 +56,43 @@ def _air_conditioning(rt, allowed) -> "dict | None":
     return {**shown, "can_control": True, "options": _shown(proxy.KLIMA["power_on"])} if allowed else shown
 
 
-def _status(rt) -> dict:
+def _watched_by_alarm(engine, nodes: list[int], default_watched: set[int]) -> set[int]:
+    from . import alarm
+
+    if not getattr(engine, "_recovered", True):
+        raise LookupError("alarm not recovered")
+    if not isinstance(engine, alarm.AlarmEngine):
+        return {node for node in nodes if engine.uses_sensor(node)}
+    with engine._factory()() as session:
+        row = session.get(alarm.AlarmSettings, 1)
+        raw = None if row is None else row.enabled_sensors
+    watched = default_watched if raw is None else {item["node"] for item in alarm.parse_sensors(raw)}
+    return watched.intersection(nodes)
+
+
+async def _blocked_targets(rt, allowed: dict) -> set[int]:
+    from . import alarm
+    from .proxy import KLIMA_KEY, log
+
+    ticked = [target for target, marked in allowed.items() if marked and target != KLIMA_KEY]
+    engine = getattr(rt, "alarm_engine", None)
+    if not ticked or engine is None:
+        return set()
+    default_watched = {item["node"] for item in alarm.sensors_from_registry(getattr(engine, "registry", None))}
+    try:
+        return await asyncio.to_thread(_watched_by_alarm, engine, ticked, default_watched)
+    except Exception:
+        log.exception("the alarm settings could not be read")
+        return set(ticked)
+
+
+def _status(rt, blocked: "set[int] | None" = None) -> dict:
     from .proxy import KLIMA_KEY, _merged_discovery, assistant_targets, globals_snapshot
 
     _require_current_accounts()
     allowed = assistant_targets(rt)
+    if blocked:
+        allowed = {target: (False if target in blocked else marked) for target, marked in allowed.items()}
     readings = globals_snapshot(rt.state)
     sensors = {name: _known(temperature=readings[temperature], humidity=readings[humidity], measured_at=readings[at])
                for name, (temperature, humidity, at) in _SENSORS.items()}
@@ -67,11 +101,26 @@ def _status(rt) -> dict:
             "air_conditioning": _air_conditioning(rt, allowed.get(KLIMA_KEY, False))}
 
 
+async def _run_status(access, tool, args, rt) -> dict:
+    from . import mcp_tools
+    from .proxy import assistant_targets
+
+    async def work():
+        if mcp_tools.arguments(tool, args) is None:
+            raise _Refused("invalid_arguments")
+        await asyncio.to_thread(_authorize, access, tool.permission)
+        _require_current_accounts()
+        blocked = await _blocked_targets(rt, assistant_targets(rt))
+        return mcp_tools.success_result(_status(rt, blocked))
+
+    return await _answer(access, tool, work)
+
+
 def tools(tool) -> tuple:
     """The catalog entries, built with ``tool`` (:class:`hestia.mcp_tools.Tool`)."""
     return (
         tool(name="device_status", title="Home devices", scope=mcp_oauth.SCOPE_DEVICES_READ, permission=VIEW,
-             properties={}, run=_reader(_status),
+             properties={}, run=_run_status,
              description="The devices of the home with their name, room, type, battery (percent) and state. state is "
                          "what Hestia last heard from the device, which can be a while ago. A field it does not know "
                          "is missing: never guess it. level: 0 is closed or off, 99 is fully open or full brightness. "
