@@ -12,6 +12,7 @@ from hestia.budget import device_token
 from tests import test_alarm_api
 
 NEW = api_contract.PHONE_RENEWAL_VERSION_LABEL
+RETRY = api_contract.PHONE_RENEWAL_RETRY_VERSION_LABEL
 OLD = "0.114.0"
 PRESENCE = alarm.PERMISSION_REPORT
 
@@ -268,3 +269,315 @@ class PhoneRenewalTests(unittest.IsolatedAsyncioTestCase):
         for unknown in (phone["token"] + "A", phone["token"][:-1] + "!", "synthetic"):
             with self.subTest(unknown=unknown[-1]):
                 await self.assert_refused(409, "device_token_prior_invalid", unknown)
+
+
+class PhoneRenewalRetryTests(unittest.IsolatedAsyncioTestCase):
+    headers = test_alarm_api.AlarmApiTests.headers
+    asyncSetUp = PhoneRenewalTests.asyncSetUp
+    change = PhoneRenewalTests.change
+    end = PhoneRenewalTests.end
+    presence_only = PhoneRenewalTests.presence_only
+    counted = PhoneRenewalTests.counted
+    journal = PhoneRenewalTests.journal
+    paired = PhoneRenewalTests.paired
+    assert_refused = PhoneRenewalTests.assert_refused
+
+    async def pair(self, prior=None, *, user="admin", version=RETRY, **request):
+        body = {"device_name": "Phone", "presence_opt_in": True, **request}
+        if prior is not None:
+            body["prior_token"] = prior
+        response = await self.client.post(device_token.EXCHANGE_PATH, json=body, headers={
+            **self.headers(user), "X-Hestia-Contract-Version": version})
+        return response.status, await response.json()
+
+    def renewed_to(self, device):
+        with self.sessions() as session:
+            return session.get(db.BudgetReceiptDeviceToken, device["token_id"]).renewed_to_id
+
+    def revoked_at(self, device):
+        with self.sessions() as session:
+            return session.get(db.BudgetReceiptDeviceToken, device["token_id"]).revoked_at
+
+    def drop_budget_grants(self, username="admin"):
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter_by(username=username, target_owner=username).delete()
+
+    async def test_features_advertise_retry_only_from_0_126_0(self):
+        async def feature(version):
+            response = await self.client.get("/api/auth/features", headers={"X-Hestia-Contract-Version": version})
+            payload = await response.json()
+            api_contract.AuthFeatures.model_validate(payload)
+            return payload.get("device_token_renewal_retry")
+
+        self.assertEqual((await feature(NEW), await feature(RETRY)), (None, True))
+        with mock.patch.dict("os.environ", {device_token.FLAG: "0"}):
+            self.assertIs(await feature(RETRY), False)
+
+    async def test_lost_renewal_answer_retry_rotates_unused_successor(self):
+        for only in (False, True):
+            with self.subTest(presence_only=only):
+                phone = await self.paired()
+                if only:
+                    self.presence_only(phone)
+                self.end(phone)
+                lost = await self.paired(phone["token"])
+                self.assertEqual(self.renewed_to(phone), lost["token_id"])
+                self.assertIn(PRESENCE, lost["issued_permissions"])
+                retried = await self.paired(phone["token"])
+                self.assertEqual(retried["token_id"], lost["token_id"])
+                self.assertNotEqual(retried["token"], lost["token"])
+                self.assertEqual(retried["issued_permissions"], lost["issued_permissions"])
+                self.assertEqual(self.counted(), [lost["token_id"]])
+                # The answer nobody got is no longer valid.
+                used_lost = await self.client.post(alarm.PATH_PRESENCE, json={"state": "home"}, headers={
+                    "Authorization": "Bearer " + lost["token"]})
+                self.assertEqual(used_lost.status, 401)
+                # Losing the retry answer too still rotates the same successor.
+                third = await self.paired(phone["token"])
+                self.assertEqual(third["token_id"], lost["token_id"])
+                self.assertNotEqual(third["token"], retried["token"])
+                self.assertEqual(self.counted(), [lost["token_id"]])
+                self.rt.alarm_engine.remove_device(third["token_id"], "admin")
+                self.change(third, revoked_at=web._now())
+
+    async def test_retry_succeeds_when_all_device_slots_are_full(self):
+        phone = await self.paired()
+        self.end(phone)
+        lost = await self.paired(phone["token"])
+        siblings = [await self.paired() for _ in range(device_token.MAX_ACTIVE_TOKENS - 1)]
+        retried = await self.paired(phone["token"])
+        self.assertEqual(retried["token_id"], lost["token_id"])
+        self.assertIn(PRESENCE, retried["issued_permissions"])
+        self.assertCountEqual(self.counted(), [lost["token_id"], *(s["token_id"] for s in siblings)])
+
+    async def test_lost_renewal_answer_then_manager_removes_phone_stays_out(self):
+        for only in (False, True):
+            with self.subTest(presence_only=only):
+                phone = await self.paired()
+                if only:
+                    self.presence_only(phone)
+                self.end(phone)
+                lost = await self.paired(phone["token"])
+                self.rt.alarm_engine.remove_device(lost["token_id"], "admin")
+                again = await self.paired(phone["token"])
+                self.assertNotIn(PRESENCE, again["issued_permissions"])
+                self.assertNotEqual(again["token_id"], lost["token_id"])
+                self.assertEqual(self.counted(), [])
+                for device in (lost, again):
+                    self.change(device, revoked_at=web._now())
+
+    async def test_retry_after_successor_cannot_be_reused_gets_no_presence(self):
+        def mark_used(lost):
+            return self.client.post(alarm.PATH_PRESENCE, json={"state": "home"},
+                                    headers={"Authorization": "Bearer " + lost["token"]})
+
+        def withdraw(lost):
+            return self.client.delete(alarm.PATH_PRESENCE, headers={
+                "Authorization": "Bearer " + lost["token"], "X-Hestia-Contract-Version": RETRY})
+
+        def revoke(lost):
+            self.change(lost, revoked_at=web._now())
+
+        def expire(lost):
+            self.end(lost)
+
+        def replace(lost):
+            self.change(lost, presence_replaced_at=web._now())
+
+        def unenroll(lost):
+            with self.sessions.begin() as session:
+                alarm.drop_enrollment(session, lost["token_id"])
+
+        def wrong_owner(lost):
+            self.change(lost, owner="other")
+
+        def wrong_actor(lost):
+            self.change(lost, actor="other")
+
+        for case in ("used", "withdraw", "revoke", "expire", "replace", "unenroll", "wrong_owner", "wrong_actor"):
+            with self.subTest(case):
+                phone = await self.paired()
+                self.end(phone)
+                lost = await self.paired(phone["token"])
+                if case == "used":
+                    self.assertEqual((await mark_used(lost)).status, 200)
+                elif case == "withdraw":
+                    self.assertEqual((await withdraw(lost)).status, 200)
+                elif case == "revoke":
+                    revoke(lost)
+                elif case == "expire":
+                    expire(lost)
+                elif case == "replace":
+                    replace(lost)
+                elif case == "unenroll":
+                    unenroll(lost)
+                elif case == "wrong_owner":
+                    wrong_owner(lost)
+                else:
+                    wrong_actor(lost)
+                again = await self.paired(phone["token"])
+                self.assertNotIn(PRESENCE, again["issued_permissions"])
+                self.assertNotEqual(again["token_id"], lost["token_id"])
+                for device in (lost, again):
+                    with self.sessions.begin() as session:
+                        alarm.drop_enrollment(session, device["token_id"])
+                    self.change(device, revoked_at=web._now())
+
+    async def test_direct_live_rotation_clears_renewed_to(self):
+        phone = await self.paired()
+        self.end(phone)
+        successor = await self.paired(phone["token"])
+        self.assertEqual(self.renewed_to(phone), successor["token_id"])
+        rotated = await self.paired(successor["token"])
+        self.assertEqual(rotated["token_id"], successor["token_id"])
+        self.assertIsNone(self.renewed_to(phone))
+        again = await self.paired(phone["token"])
+        self.assertNotIn(PRESENCE, again["issued_permissions"])
+        self.assertNotEqual(again["token_id"], successor["token_id"])
+
+    async def test_retry_under_0_115_0_keeps_old_behavior(self):
+        phone = await self.paired()
+        self.end(phone)
+        lost = await self.paired(phone["token"])
+        again = await self.paired(phone["token"], version=NEW)
+        self.assertNotEqual(again["token_id"], lost["token_id"])
+        self.assertNotIn(PRESENCE, again["issued_permissions"])
+        self.assertEqual(self.counted(), [lost["token_id"]])
+
+    async def test_renewal_without_presence_opt_in_does_not_record_renewed_to(self):
+        phone = await self.paired()
+        self.end(phone)
+        fresh = await self.paired(phone["token"], presence_opt_in=False)
+        self.assertNotIn(PRESENCE, fresh["issued_permissions"])
+        self.assertIsNone(self.renewed_to(phone))
+        self.assertEqual(self.counted(), [])
+
+    async def test_retry_without_presence_opt_in_ends_reporting_on_unused_successor(self):
+        phone = await self.paired()
+        self.end(phone)
+        lost = await self.paired(phone["token"])
+        seen = len(self.journal())
+        opted_out = await self.paired(phone["token"], presence_opt_in=False)
+        self.assertEqual(opted_out["token_id"], lost["token_id"])
+        self.assertNotIn(PRESENCE, opted_out["issued_permissions"])
+        self.assertIsNone(self.renewed_to(phone))
+        self.assertEqual(self.counted(), [])
+        self.assertEqual(self.journal()[seen], ("admin", alarm.AUDIT_DEVICE_UNENROLLED, lost["token_id"]))
+
+    async def test_retry_when_installation_lost_presence_journals_system_unenroll(self):
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="operator", permission_id="budget.view", target_owner="admin"))
+        phone = await self.paired(user="operator")
+        self.end(phone)
+        lost = await self.paired(phone["token"], user="operator")
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter_by(username="operator", permission_id=PRESENCE).delete()
+        seen = len(self.journal())
+        retried = await self.paired(phone["token"], user="operator")
+        self.assertEqual(retried["token_id"], lost["token_id"])
+        self.assertEqual(retried["issued_permissions"], ["budget.view"])
+        self.assertEqual(self.counted(), [])
+        self.assertEqual(self.journal()[seen], ("system", alarm.AUDIT_DEVICE_UNENROLLED, lost["token_id"]))
+        with self.sessions() as session:
+            row = session.scalar(select(db.Audit).where(
+                db.Audit.action == alarm.AUDIT_DEVICE_UNENROLLED, db.Audit.target == lost["token_id"]))
+            self.assertEqual(row.result, alarm.UNENROLLED_REVOKED)
+
+    async def test_ended_presence_only_phone_opts_out_before_403(self):
+        self.drop_budget_grants()
+        phone = await self.paired()
+        self.assertEqual(phone["issued_permissions"], [PRESENCE])
+        # A live presence-only phone keeps its enrollment (it uses DELETE /api/alarm/presence).
+        await self.assert_refused(403, "budget_forbidden", phone["token"], presence_opt_in=False)
+        self.assertEqual(self.counted(), [phone["token_id"]])
+        self.end(phone)
+        # Under 0.115.0 the old behavior stays: 403 before reading prior_token.
+        await self.assert_refused(403, "budget_forbidden", phone["token"], version=NEW, presence_opt_in=False)
+        self.assertEqual(self.counted(), [phone["token_id"]])
+        # Under 0.126.0 a foreign token returns 403 (never 409) and leaves this phone enrolled.
+        await self.assert_refused(403, "budget_forbidden", "unknown-synthetic", presence_opt_in=False)
+        self.assertEqual(self.counted(), [phone["token_id"]])
+        seen = len(self.journal())
+        await self.assert_refused(403, "budget_forbidden", phone["token"], presence_opt_in=False)
+        self.assertEqual(self.counted(), [])
+        self.assertIsNotNone(self.revoked_at(phone))
+        self.assertEqual(self.journal()[seen], ("admin", alarm.AUDIT_DEVICE_UNENROLLED, phone["token_id"]))
+        with self.sessions() as session:
+            row = session.scalar(select(db.Audit).where(
+                db.Audit.action == alarm.AUDIT_DEVICE_UNENROLLED, db.Audit.target == phone["token_id"]))
+            self.assertEqual(row.result, alarm.UNENROLLED_WITHDRAWN)
+        # Repeating on the already-revoked token is a clean 403.
+        await self.assert_refused(403, "budget_forbidden", phone["token"], presence_opt_in=False)
+        # If the ended phone still had budget.view in its mask when the user lost budget grants, it is unenrolled
+        # without being revoked.
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="admin", permission_id="budget.view", target_owner="admin"))
+        budget_phone = await self.paired()
+        self.drop_budget_grants()
+        self.end(budget_phone)
+        await self.assert_refused(403, "budget_forbidden", budget_phone["token"], presence_opt_in=False)
+        self.assertEqual(self.counted(), [])
+        self.assertIsNone(self.revoked_at(budget_phone))
+
+    async def test_presence_only_opt_out_after_lost_renewal_handles_unused_and_used_successor(self):
+        self.drop_budget_grants()
+        # Unused successor: dropped and revoked before 403.
+        phone = await self.paired()
+        self.end(phone)
+        lost = await self.paired(phone["token"])
+        self.assertEqual(self.renewed_to(phone), lost["token_id"])
+        await self.assert_refused(403, "budget_forbidden", phone["token"], presence_opt_in=False)
+        self.assertEqual(self.counted(), [])
+        self.assertIsNotNone(self.revoked_at(lost))
+        self.assertIsNone(self.renewed_to(phone))
+        # Used successor: left untouched and enrolled.
+        second = await self.paired()
+        self.end(second)
+        active = await self.paired(second["token"])
+        reported = await self.client.post(alarm.PATH_PRESENCE, json={"state": "home"}, headers={
+            "Authorization": "Bearer " + active["token"]})
+        self.assertEqual(reported.status, 200)
+        await self.assert_refused(403, "budget_forbidden", second["token"], presence_opt_in=False)
+        self.assertEqual(self.counted(), [active["token_id"]])
+        self.assertIsNone(self.revoked_at(active))
+
+    async def test_presence_only_retry_opt_out_after_gaining_budget_grant_drops_successor(self):
+        self.drop_budget_grants()
+        phone = await self.paired()
+        self.end(phone)
+        lost = await self.paired(phone["token"])
+        self.assertEqual(lost["issued_permissions"], [PRESENCE])
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="admin", permission_id="budget.view", target_owner="admin"))
+        await self.assert_refused(403, "budget_forbidden", phone["token"], presence_opt_in=False)
+        self.assertEqual(self.counted(), [])
+        self.assertIsNotNone(self.revoked_at(lost))
+        self.assertIsNone(self.renewed_to(phone))
+
+    async def test_presence_only_opt_out_barred_session_leaves_enrollment(self):
+        self.drop_budget_grants()
+        phone = await self.paired()
+        self.end(phone)
+        # Mark a device of admin on this ledger as owner-revoked after the session sign-in.
+        self.change(phone, owner_revoked_at=web._now() + 1)
+        await self.assert_refused(403, "budget_forbidden", phone["token"], presence_opt_in=False)
+        self.assertEqual(self.counted(), [phone["token_id"]])
+        self.assertIsNone(self.revoked_at(phone))
+
+    async def test_retry_from_session_predating_owner_revoke_is_refused(self):
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="operator", permission_id="budget.view", target_owner="admin"))
+        phone = await self.paired(user="operator")
+        other = await self.paired(user="operator")
+        self.end(phone)
+        lost = await self.paired(phone["token"], user="operator")
+        with self.sessions() as session:
+            before_hmac = session.get(db.BudgetReceiptDeviceToken, lost["token_id"]).token_hmac
+        # Owner revokes another phone of operator after the current session signed in.
+        self.change(other, revoked_at=web._now(), owner_revoked_at=web._now() + 1)
+        await self.assert_refused(401, "native_session_required", phone["token"], user="operator")
+        await self.assert_refused(401, "native_session_required", phone["token"], user="operator", version=NEW)
+        with self.sessions() as session:
+            after_hmac = session.get(db.BudgetReceiptDeviceToken, lost["token_id"]).token_hmac
+        self.assertEqual(after_hmac, before_hmac)
+        self.assertEqual(self.counted(), [lost["token_id"]])

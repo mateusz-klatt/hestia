@@ -62,6 +62,21 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.126.0 (#643): retrying a lost renewal answer rotates the unused successor in place.
+        retry_label = api_contract.PHONE_RENEWAL_RETRY_VERSION_LABEL
+        self.assertIn(retry_label, schemas["AuthDeviceTokenRequest"]["properties"]["prior_token"]["description"])
+        self.assertIn(retry_label, schemas["AuthDeviceTokenResult"]["properties"]["token_id"]["description"])
+        self.assertNotIn("device_token_renewal_retry", schemas["AuthFeatures"]["required"])
+        added = schemas["AuthFeatures"]["properties"].pop("device_token_renewal_retry")
+        self.assertNotIn("default", added)
+        self.assertIn(retry_label, added["description"])
+        for path, method, note in (
+            ("/api/auth/device-token", "post", api_contract._PHONE_RENEWAL_RETRY_NOTE),
+            ("/api/auth/features", "get", api_contract._PHONE_RENEWAL_RETRY_FEATURE_NOTE),
+        ):
+            header = paths[path][method]["parameters"][0]
+            self.assertTrue(header["description"].endswith(note))
+            header["description"] = header["description"].removesuffix(note)
         # 0.125.0 (#597): the devices that assistants may control.
         added = paths.pop("/api/assistant-devices")
         self.assertEqual(set(added), {"get", "post"})

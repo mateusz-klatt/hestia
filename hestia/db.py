@@ -1248,6 +1248,7 @@ class BudgetReceiptDeviceToken(Base):
         UniqueConstraint("token_hmac", name="uq_budget_receipt_device_tokens_hmac"),
         Index("ix_budget_receipt_device_tokens_owner", "owner"),
         Index("ix_budget_receipt_device_tokens_owner_actor", "owner", "actor"),
+        Index("ix_budget_receipt_device_tokens_renewed_to", "renewed_to_id"),
         CheckConstraint("length(device_name) BETWEEN 1 AND 64", name="ck_budget_receipt_device_tokens_name"),
         CheckConstraint("length(token_hmac) = 64 AND token_hmac NOT GLOB '*[^0-9a-f]*'",
                         name="ck_budget_receipt_device_tokens_hmac"),
@@ -1269,6 +1270,9 @@ class BudgetReceiptDeviceToken(Base):
     owner_revoked_at: Mapped[float | None]
     # When a newer phone of the same person took over presence reporting (#476).
     presence_replaced_at: Mapped[float | None]
+    # Migration 0064 adds ON DELETE SET NULL. SQLite's dialect omits inline FK actions when reflecting the schema, so
+    # the model omits the action too.
+    renewed_to_id: Mapped[str | None] = mapped_column(ForeignKey("budget_receipt_device_tokens.id"))
 
 
 class BudgetReceiptPairCode(Base):

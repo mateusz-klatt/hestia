@@ -1481,6 +1481,7 @@ async def _device_exchange(request):
                 edit=version >= api_contract.DELEGATED_EDIT_VERSION,
                 presence_opt_in=body.get("presence_opt_in", False),
                 renew=version >= api_contract.PHONE_RENEWAL_VERSION,
+                retry_renewal=version >= api_contract.PHONE_RENEWAL_RETRY_VERSION,
             ),
         )
     except device_token.DeviceTokenError as exc:
@@ -1537,6 +1538,8 @@ async def _auth_features(request):
         )
     if version >= api_contract.PHONE_RENEWAL_VERSION:
         payload["device_token_renewal"] = native_receipts
+    if version >= api_contract.PHONE_RENEWAL_RETRY_VERSION:
+        payload["device_token_renewal_retry"] = native_receipts
     response = _json(HTTPStatus.OK, payload)
     response.headers["Cache-Control"] = "no-store"
     return response

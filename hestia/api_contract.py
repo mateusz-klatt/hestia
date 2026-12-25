@@ -348,7 +348,12 @@ AUTOMATION_VERSION_VERSION = tuple(int(part) for part in AUTOMATION_VERSION_VERS
 #          hestia.devices.write. No migration.
 ASSISTANT_DEVICES_VERSION_LABEL = "0.125.0"
 ASSISTANT_DEVICES_VERSION = tuple(int(part) for part in ASSISTANT_DEVICES_VERSION_LABEL.split("."))
-CONTRACT_VERSION = ASSISTANT_DEVICES_VERSION_LABEL
+# 0.126.0: retrying a lost renewal answer for an ended device token rotates its unused successor in place (#643), and
+#          an ended presence-only phone calling without presence_opt_in drops its enrollment before 403.
+#          GET /api/auth/features adds device_token_renewal_retry. Negotiated. (Migration 0064.)
+PHONE_RENEWAL_RETRY_VERSION_LABEL = "0.126.0"
+PHONE_RENEWAL_RETRY_VERSION = tuple(int(part) for part in PHONE_RENEWAL_RETRY_VERSION_LABEL.split("."))
+CONTRACT_VERSION = PHONE_RENEWAL_RETRY_VERSION_LABEL
 _AUTOMATION_VERSION_DESC = (
     "An opaque digest of the rule, for expected_version. Omitted before "
     f"{AUTOMATION_VERSION_VERSION_LABEL} in X-Hestia-Contract-Version.")
@@ -357,6 +362,10 @@ _EXPECTED_VERSION_DESC = (
     "a rule to be saved has been deleted, the answer is 409 and nothing is saved. Omitted means that the last save wins.")
 _PHONE_RENEWAL_NOTE = f" From {PHONE_RENEWAL_VERSION_LABEL}, prior_token may have ended or been revoked."
 _PHONE_RENEWAL_FEATURE_NOTE = f" Request device_token_renewal from {PHONE_RENEWAL_VERSION_LABEL} in the same way."
+_PHONE_RENEWAL_RETRY_NOTE = (
+    f" From {PHONE_RENEWAL_RETRY_VERSION_LABEL}, retrying a lost renewal answer rotates the unused successor in place.")
+_PHONE_RENEWAL_RETRY_FEATURE_NOTE = (
+    f" Request device_token_renewal_retry from {PHONE_RENEWAL_RETRY_VERSION_LABEL} in the same way.")
 _MONTH_FORECAST_NOTE = (
     f" From {MONTH_FORECAST_VERSION_LABEL}, X-Hestia-Contract-Version adds forecast to the current month: what will be "
     "left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.")
@@ -1695,6 +1704,12 @@ class AuthFeatures(BaseModel):
                     f"{PHONE_RENEWAL_VERSION_LABEL}. Check this before you send that version to the exchange: an older "
                     "server doesn't know the version and answers 400 to presence_opt_in.",
     )] = False
+    device_token_renewal_retry: Annotated[bool, Field(
+        default=False, json_schema_extra=_OMIT,
+        description="Whether retrying a lost renewal answer for an ended prior_token rotates its unused successor in "
+                    f"place instead of issuing a second device without presence.report. Available from "
+                    f"{PHONE_RENEWAL_RETRY_VERSION_LABEL}.",
+    )] = False
 
 
 class AuthErrorDetail(BaseModel):
@@ -1744,7 +1759,16 @@ class AuthDeviceTokenRequest(BaseModel):
         "exchange that has presence_opt_in and no prior_token. If no permission is left, the answer is 403 "
         "budget_forbidden. An unknown token, or one of another person or budget, gives 409 device_token_prior_invalid. "
         f"So does an ended or revoked one before {PHONE_RENEWAL_VERSION_LABEL}. After this 409, leave out prior_token "
-        "and presence_opt_in, because the phone may have been removed from the alarm."))] = None
+        "and presence_opt_in, because the phone may have been removed from the alarm. "
+        f"From {PHONE_RENEWAL_RETRY_VERSION_LABEL}, if an ended unrevoked token is sent again and the successor from "
+        "its earlier renewal is still live, unused, and enrolled, the server rotates that successor in place instead of "
+        "creating a second device without presence.report. Send one request at a time, keep the ended token until the "
+        "new one has been accepted once, and send the ended token again after device_token_invalid (in case the first "
+        "request was handled after the retry). A lost answer to rotating a live token still cannot be repaired with "
+        f"{PHONE_RENEWAL_RETRY_VERSION_LABEL}. Calling with presence_opt_in false on an ended "
+        "presence-only token (or when its unused successor still exists) drops the enrollment and revokes it before "
+        "answering 403 budget_forbidden; a member who has lost every permission on the budget at all still gets 403 "
+        "before this runs, leaving the phone enrolled."))] = None
     presence_opt_in: Annotated[bool, Field(
         description="From 0.90.0, request presence.report and enroll the device when true. "
                     "Omit or send false to exchange without presence. A person may have several reporting "
@@ -1757,8 +1781,9 @@ class AuthDeviceTokenResult(BaseModel):
     model_config = _READ
     token: str
     token_id: Annotated[str, Field(
-        description="Stays the same if a live prior_token was rotated. Otherwise it is new, also after a prior_token "
-                    "that had ended or was revoked.")]
+        description="Stays the same if a live prior_token was rotated, or from "
+                    f"{PHONE_RENEWAL_RETRY_VERSION_LABEL} if a lost renewal answer rotated the unused successor in "
+                    "place. Otherwise it is new, also after a prior_token that had ended or was revoked.")]
     scope: Literal["receipts", "device"]
     actor: str
     owner: str
@@ -6956,7 +6981,8 @@ def build_openapi() -> dict:
                                        "Request receipt_device_evidence from 0.74.0 with the same negotiation. "
                                        "Request receipt_device_group_detail from 0.81.0 with the same negotiation. "
                                        "Request budget_delegated_read from 0.87.0 with the same negotiation."
-                                       + _DELEGATED_EDIT_NOTES["features"] + _PHONE_RENEWAL_FEATURE_NOTE,
+                                       + _DELEGATED_EDIT_NOTES["features"] + _PHONE_RENEWAL_FEATURE_NOTE
+                                       + _PHONE_RENEWAL_RETRY_FEATURE_NOTE,
                         "schema": contract_version_schema,
                     }],
                     "responses": {
@@ -7021,7 +7047,8 @@ def build_openapi() -> dict:
                         "description": "From 0.87.0, a delegate's token may also carry the delegated budget.view and "
                                        "budget.receipts.match. An omitted, invalid, or older version issues the "
                                        "pre-0.87.0 permissions, and rotation never widens."
-                                       + _DELEGATED_EDIT_NOTES["exchange"] + _PHONE_RENEWAL_NOTE,
+                                       + _DELEGATED_EDIT_NOTES["exchange"] + _PHONE_RENEWAL_NOTE
+                                       + _PHONE_RENEWAL_RETRY_NOTE,
                         "schema": contract_version_schema,
                     }],
                     "requestBody": {"required": True,
