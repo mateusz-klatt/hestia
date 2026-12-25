@@ -1,6 +1,6 @@
 // The month view (2D): one calendar month's overview and its entries. A saved correction re-reads both, so the
 // totals shown always come from the server after the change.
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { t } from "../../i18n";
 import type { BudgetApi } from "../api";
 import type { BudgetAccount, BudgetConnection } from "../model";
@@ -44,6 +44,18 @@ export interface MonthViewProps {
   readOnly?: boolean | undefined;
 }
 
+/** Panels that ask in the same moment share one request. A later question gets a new answer, also after a save. */
+function askedOnce<T>(ask: () => Promise<T>): () => Promise<T> {
+  let asked: Promise<T> | null = null;
+  return () => {
+    if (asked === null) {
+      asked = ask();
+      queueMicrotask(() => { asked = null; });
+    }
+    return asked;
+  };
+}
+
 export function MonthView({ api, receiptsList, payslips, accounts, connections = [], locale, revision, onAccessLoss, initialMonth,
   initialCurrency, initialProvisionalKeys, initialProvisionalTotal, initialProvisionalTruncated,
   today = () => new Date(), onCreateRule, onOpenReceipt, onOrganiseUncategorised, onOpenMonthBudget,
@@ -64,7 +76,8 @@ export function MonthView({ api, receiptsList, payslips, accounts, connections =
     ? uncategorised.count : undefined;
   const changed = useCallback(() => { setChanges((current) => current + 1); }, []);
   const overview = useCallback((period: string) => api.overview(period), [api]);
-  const loadCategories = useCallback(() => api.categories(), [api]);
+  const loadCategories = useMemo(() => askedOnce(() => api.categories()), [api]);
+  const transactionsApi = useMemo(() => ({ ...api, categories: loadCategories }), [api, loadCategories]);
   const sameInitialPeriod = month === initialPeriod;
   const provisionalKeys = sameInitialPeriod ? initialProvisionalKeys : undefined;
   const provisionalTotal = sameInitialPeriod ? initialProvisionalTotal : undefined;
@@ -82,7 +95,7 @@ export function MonthView({ api, receiptsList, payslips, accounts, connections =
         onOpenMonthBudget={onOpenMonthBudget} onOrganiseUncategorised={onOrganiseUncategorised} uncategorisedCount={uncategorisedCount} />
       <TransfersPanel api={api} period={month} accounts={accounts} connections={connections} locale={locale}
         revision={periodRevision} onAccessLoss={onAccessLoss} onChanged={changed} readOnly={readOnly} />
-      <TransactionsPanel api={api} receiptsList={receiptsList} payslips={payslips} period={month} currencies={currencies} accounts={accounts} connections={connections}
+      <TransactionsPanel api={transactionsApi} receiptsList={receiptsList} payslips={payslips} period={month} currencies={currencies} accounts={accounts} connections={connections}
         locale={locale} revision={periodRevision} onAccessLoss={onAccessLoss} onChanged={changed}
         initialCurrency={initialCurrency} initialProvisionalKeys={provisionalKeys}
         initialProvisionalTotal={provisionalTotal} initialProvisionalTruncated={provisionalTruncated}
