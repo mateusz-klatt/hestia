@@ -63,6 +63,7 @@ const FORECAST_LINK_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.78.0" } a
 const MONTH_PACE_EVIDENCE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.80.0" } as const;
 const EXPECTED_RENT_PASS_THROUGH_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.89.0" } as const;
 const RECEIPT_MULTI_STATUS_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.65.0" } as const;
+const RECEIPTS_BY_ROW_KEYS_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.127.0" } as const;
 const RECEIPT_TRANSACTION_SEARCH_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.67.0" } as const;
 const RECEIPT_TRANSACTION_PICKER_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.77.0" } as const;
 const RECEIPT_MATCH_RULE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.68.0" } as const;
@@ -538,7 +539,8 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Keyset-paged owner receipts and documents (POST JSON). A 404 means the receipts flag is off. */
   receiptsList: (body: ReceiptListRequest = {}) =>
     body.statuses === undefined
-      ? readReceipts<ReceiptListResult>(url("receipts/list"), body)
+      ? readReceipts<ReceiptListResult>(url("receipts/list"), body,
+        body.row_keys === undefined ? undefined : RECEIPTS_BY_ROW_KEYS_CONTRACT_HEADERS)
       : post<ReceiptListResult>("receipts/list", body, RECEIPT_MULTI_STATUS_CONTRACT_HEADERS, false),
   /** Searches owner receipts and line items via POST JSON (never GET query strings). */
   receiptsSearch: (body: ReceiptSearchRequest) =>

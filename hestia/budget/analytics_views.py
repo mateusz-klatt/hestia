@@ -65,8 +65,6 @@ MAX_RECURRING_HINTS = 200
 MAX_RECURRING_EVIDENCE = 24
 CURSOR_TTL = 900
 MAX_CURSOR = 8192
-MAX_ROW_KEYS = 500
-MAX_ROW_KEY_LENGTH = 1153
 _DATA_ERROR = "budget_analytics_data_error"
 _LIMIT_ERROR = "budget_analytics_limit"
 _DOMAIN = b"hestia/budget/analytics/cursor/v1"
@@ -1155,24 +1153,6 @@ def _currency(value):
     return value
 
 
-def _validate_row_keys(row_keys):
-    if row_keys is None:
-        return None
-    if not isinstance(row_keys, (list, tuple)) or not row_keys or len(row_keys) > MAX_ROW_KEYS:
-        raise AnalyticsError()
-    parsed = []
-    for item in row_keys:
-        if not isinstance(item, str) or len(item) < 3 or len(item) > MAX_ROW_KEY_LENGTH:
-            raise AnalyticsError()
-        if any(ord(ch) < 32 or ord(ch) == 127 for ch in item):
-            raise AnalyticsError()
-        acct_id, sep, entry_ref = item.partition("/")
-        if not sep or not acct_id or not entry_ref or len(acct_id) > 128 or len(entry_ref) > 1024:
-            raise AnalyticsError()
-        parsed.append((acct_id, entry_ref))
-    return tuple(sorted(set(parsed)))
-
-
 def _forecast_query(months=None, currency=None):
     try:
         return forecast_mod.validate_forecast_query(months, currency)
@@ -1532,7 +1512,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                              limit=50, cursor=None, include_receipts=False, include_income_months=False):
         if row_keys is None:
             raise AnalyticsError()
-        parsed_keys = _validate_row_keys(row_keys)
+        parsed_keys = core.parse_row_keys(row_keys)
         currency = _currency(currency)
         query = self._validate_transaction_filters(category_id, kind, query)
         filters = {"owner": owner, "operation": "transactions-by-keys",

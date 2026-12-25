@@ -17,7 +17,7 @@ from hestia.budget import analytics_views as views
 from hestia.budget import forecast, ingress_credential
 from hestia.budget import month_budget
 from hestia.budget import uncategorised
-from hestia.budget.analytics_core import AnalyticsError, sum_money
+from hestia.budget.analytics_core import MAX_ROW_KEY_LENGTH, AnalyticsError, parse_row_keys, sum_money
 from hestia.budget.analytics_views import BudgetAnalyticsViews, projection_snapshot
 from hestia.budget.config import BudgetConfigError
 from hestia.budget.views import BudgetAccessDenied
@@ -1018,12 +1018,12 @@ class ValidationTests(ProjectionCase):
         )
 
         too_many = [f"{self.accounts['a']}/r{i}" for i in range(501)]
-        too_long = "a/" + ("b" * views.MAX_ROW_KEY_LENGTH)
+        too_long = "a/" + ("b" * MAX_ROW_KEY_LENGTH)
         for bad in (None, [], "not-a-list", too_many, ["no-slash"], ["/ref"], ["acc/"], ["acc/bad\x00ref"],
                     ["a" * 129 + "/ref"], ["acc/" + "r" * 1025], ["ab"], [too_long], [None], [1]):
             self.assert_invalid(lambda: self.store.transactions_by_keys("owner", row_keys=bad))
         # None is rejected before parsing; the helper still treats an omitted list as "no key filter".
-        self.assertIsNone(views._validate_row_keys(None))
+        self.assertIsNone(parse_row_keys(None))
 
     def test_corrupt_ledger_and_metadata_never_yield_partial_figures(self):
         self.add_transaction("a", "debit")

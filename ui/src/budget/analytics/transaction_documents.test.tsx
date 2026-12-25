@@ -61,9 +61,9 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function show(read: ReceiptsApi["receiptsList"] | undefined, revision = 0): Promise<void> {
+async function show(read: ReceiptsApi["receiptsList"] | undefined, revision = 0, entries = rows): Promise<void> {
   await act(async () => {
-    root.render(<Probe read={read} entries={rows} revision={revision} />);
+    root.render(<Probe read={read} entries={entries} revision={revision} />);
     await Promise.resolve();
   });
 }
@@ -76,10 +76,12 @@ describe("linked expense documents", () => {
     const read = vi.fn<ReceiptsApi["receiptsList"]>();
     read.mockResolvedValueOnce(page([receipt("doc-a")], "later"));
     read.mockResolvedValueOnce(page([receipt("doc-b")]));
+    read.mockResolvedValueOnce(page([]));
 
     await show(read);
 
-    expect(read.mock.calls).toEqual([[{ linked: true, limit: 200 }], [{ linked: true, limit: 200, cursor: "later" }]]);
+    const asked = { linked: true, limit: 200, row_keys: [`acc-1/${reference}`, `acc-2/${reference}`] };
+    expect(read.mock.calls).toEqual([[asked], [{ ...asked, cursor: "later" }]]);
     expect(state()).toBe("ready");
     expect(host.textContent).toBe("doc-a,doc-b|–");
     await act(async () => {
@@ -87,8 +89,48 @@ describe("linked expense documents", () => {
       await Promise.resolve();
     });
     expect(host.textContent).toBe("doc-a,doc-b|–|–");
+    expect(read.mock.calls.slice(2)).toEqual([[{ linked: true, limit: 200, row_keys: [`acc-3/${reference}`] }]]);
     expect(digest).toHaveBeenCalledOnce();
     digest.mockRestore();
+  });
+
+  it("waits for the receipts of earlier entries when more entries arrive meanwhile", async () => {
+    const read = vi.fn<ReceiptsApi["receiptsList"]>();
+    let answerFirst: (value: BudgetResult<ReceiptListResult>) => void = () => undefined;
+    read.mockReturnValueOnce(new Promise((resolve) => { answerFirst = resolve; }));
+    read.mockResolvedValueOnce(page([]));
+
+    await show(read);
+    await show(read, 0, [...rows, entry(reference, { account_id: "acc-3" })]);
+    expect(state()).toBe("loading");
+    await act(async () => { answerFirst(page([receipt("doc-a")])); await Promise.resolve(); });
+
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(state()).toBe("ready");
+    expect(host.textContent).toBe("doc-a|–|–");
+  });
+
+  it("gets the receipts of every entry when there are more than fit in one request", async () => {
+    const many = Array.from({ length: 250 }, (_, i) => entry(reference, { account_id: `acc-${String(i + 1)}` }));
+    const read = vi.fn<ReceiptsApi["receiptsList"]>((request) => Promise.resolve(page((request?.row_keys ?? []).map((key) =>
+      ({ ...receipt(`doc-${key.split("/")[0] ?? ""}`), linked_account_id: key.split("/")[0] ?? "" })))));
+
+    await show(read, 0, many);
+
+    expect(read.mock.calls.map(([request]) => request?.row_keys?.length)).toEqual([100, 100, 50]);
+    expect(host.textContent).toBe(many.map((row) => `doc-${row.account_id}`).join("|"));
+  });
+
+  it("reads all linked receipts once from an older server", async () => {
+    const read = vi.fn<ReceiptsApi["receiptsList"]>((request) => Promise.resolve(request?.row_keys === undefined
+      ? page([receipt("doc-a")]) : { ok: false, status: 400, error: "budget_receipt_invalid_request" }));
+
+    await show(read);
+    await show(read, 0, [...rows, entry(reference, { account_id: "acc-3" })]);
+
+    expect(read.mock.calls.map(([request]) => request?.row_keys !== undefined)).toEqual([true, false]);
+    expect(state()).toBe("ready");
+    expect(host.textContent).toBe("doc-a|–|–");
   });
 
   it("does not publish a partial result when a later page is denied", async () => {

@@ -18869,6 +18869,19 @@
             "default": null,
             "title": "Month"
           },
+          "row_keys": {
+            "description": "Only receipts linked to these bank entries, alone or in a group, each given as account_id/entry_reference. Needs budget.receipts.match. Available from 0.127.0.",
+            "items": {
+              "maxLength": 1153,
+              "minLength": 3,
+              "pattern": "^[^/\\x00-\\x1f\\x7f]{1,128}/[^\\x00-\\x1f\\x7f]{1,1024}$",
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "title": "Row Keys",
+            "type": "array"
+          },
           "status": {
             "anyOf": [
               {
@@ -24568,7 +24581,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.126.0"
+    "version": "0.127.0"
   },
   "openapi": "3.1.0",
   "paths": {

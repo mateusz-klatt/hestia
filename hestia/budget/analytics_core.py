@@ -9,6 +9,8 @@ import re
 import unicodedata
 
 MAX_ROWS = 100_000
+MAX_ROW_KEYS = 500
+MAX_ROW_KEY_LENGTH = 1153
 # Bump whenever rule matching or effective classification semantics change so stale
 # previews, cursors and cached projections invalidate across deploys.
 CLASSIFICATION_VERSION = 4
@@ -60,6 +62,25 @@ def _format(coefficient, scale):
     else:
         result = digits
     return "-" + result if negative and coefficient else result
+
+
+def parse_row_keys(row_keys):
+    """``account_id/entry_reference`` keys as sorted, unique pairs."""
+    if row_keys is None:
+        return None
+    if not isinstance(row_keys, (list, tuple)) or not row_keys or len(row_keys) > MAX_ROW_KEYS:
+        raise AnalyticsError()
+    parsed = []
+    for item in row_keys:
+        if not isinstance(item, str) or len(item) < 3 or len(item) > MAX_ROW_KEY_LENGTH:
+            raise AnalyticsError()
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in item):
+            raise AnalyticsError()
+        acct_id, sep, entry_ref = item.partition("/")
+        if not sep or not acct_id or not entry_ref or len(acct_id) > 128 or len(entry_ref) > 1024:
+            raise AnalyticsError()
+        parsed.append((acct_id, entry_ref))
+    return tuple(sorted(set(parsed)))
 
 
 def canonical_money(value):

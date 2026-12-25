@@ -678,6 +678,14 @@ describe("budget api", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("asks for the receipts of given entries with the version that knows them", async () => {
+    const fetchMock = respond(200, { receipts: [], next_cursor: null });
+    await budgetApi.receiptsList({ linked: true, row_keys: ["acc-1/entry"] });
+    await budgetApi.receiptsList({ linked: true });
+    expect([0, 1].map((index) => new Headers(sent(fetchMock, index).init.headers).get("X-Hestia-Contract-Version")))
+      .toEqual(["0.127.0", "0.61.0"]);
+  });
+
   it("asks for transactions with the month of an income, and older servers without it or without a version", async () => {
     const payload = { period: "2026-11", start: "2026-11-01", end: "2026-11-30", snapshot_digest: "d", transactions: [], filtered_total: 0, next_cursor: null };
     const fetchMock = respond(200, payload);
