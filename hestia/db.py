@@ -1108,7 +1108,7 @@ class BudgetReceipt(Base):
     raw_nip: Mapped[str | None]
     receipt_kind: Mapped[str] = mapped_column(server_default=text("'purchase'"))
     receipt_date: Mapped[str | None]
-    date_assumed: Mapped[bool] = mapped_column(default=False, server_default=text("0"))
+    date_assumed: Mapped[bool] = mapped_column(server_default=text("0"))
     receipt_time: Mapped[str | None]
     total_amount: Mapped[str | None]
     currency: Mapped[str | None]
