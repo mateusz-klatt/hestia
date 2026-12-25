@@ -66,7 +66,8 @@ Component fields: `last_attempt`, `last_success`, `last_error`, `failures`,
 `next_attempt`, plus an internal round ID and a 15-minute in-flight lease.
 Distinguish acquisition time from any bank-supplied source observation timestamp;
 an absent bank timestamp stays absent. Transaction row `observed_at` and
-`api_observed_at` retain their existing meanings, independent of component freshness.
+`api_observed_at` record when each entry was first written or last changed,
+independent of component freshness.
 Expose states `never`, `ready`, `deferred`, `running`, `ok`, `error`, `blocked`;
 derive stale age from complete-success time and an explicit freshness policy.
 Current freshness policy: transactions stale after 36 hours and balances
