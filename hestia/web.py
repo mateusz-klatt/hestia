@@ -877,7 +877,9 @@ async def _auth_middleware(request, handler):
             return refused
         if mcp_api.own_auth_path(request.path):
             return await mcp_api.own_auth(request, handler)
-    if device_token.receipts_path(request.path) and not device_token.receipts_enabled():
+    if device_token.receipts_route_disabled(
+        request.method, request.path, request.headers, auth_enabled=_AUTH_ENABLED,
+    ):
         return device_token.disabled_response()
     if request.path.startswith(payslip_api.PREFIX + "/") and not payslip_api.enabled():
         # Before any credential check: with the flag off nobody learns that the routes exist.
@@ -1453,6 +1455,16 @@ async def _qr_redeem(request):
     return response
 
 
+def _exchange_disabled_error(*, presence_without_budget: bool, budget_http: bool, receipts: bool):
+    if presence_without_budget:
+        return None
+    if not budget_http:
+        return _auth_error(HTTPStatus.NOT_FOUND, "budget_disabled")
+    if not receipts:
+        return _auth_error(HTTPStatus.NOT_FOUND, "budget_receipts_disabled")
+    return None
+
+
 async def _device_exchange(request):
     ctx = request.get(_SESSION_CONTEXT_KEY)
     if (
@@ -1461,10 +1473,18 @@ async def _device_exchange(request):
         or ctx.session_phase != store_sql.SESSION_PHASE_V2
     ):
         return _native_session_required()
-    if not device_token.budget_http_enabled():
-        return _auth_error(HTTPStatus.NOT_FOUND, "budget_disabled")
-    if not device_token.receipts_enabled():
-        return _auth_error(HTTPStatus.NOT_FOUND, "budget_receipts_disabled")
+    try:
+        version = _contract_version(request)
+    except ValueError:
+        version = (0, 0, 0)
+    presence_without_budget = version >= api_contract.PRESENCE_ONLY_EXCHANGE_VERSION
+    budget_http = device_token.budget_http_enabled()
+    receipts = device_token.receipts_enabled()
+    disabled_error = _exchange_disabled_error(
+        presence_without_budget=presence_without_budget, budget_http=budget_http, receipts=receipts,
+    )
+    if disabled_error is not None:
+        return disabled_error
     invalid_request = "budget_invalid_request"
     body, error = await _read_json_body(request, 4096, reject_duplicates=True)
     if error:
@@ -1479,10 +1499,6 @@ async def _device_exchange(request):
     prior = body.get("prior_token")
     if prior is not None and (not isinstance(prior, str) or not prior):
         return _auth_error(HTTPStatus.BAD_REQUEST, invalid_request)
-    try:
-        version = _contract_version(request)
-    except ValueError:
-        version = (0, 0, 0)
     if "presence_opt_in" in body and (
         version < api_contract.ALARM_PRESENCE_VERSION or type(body["presence_opt_in"]) is not bool
     ):
@@ -1498,6 +1514,8 @@ async def _device_exchange(request):
                 renew=version >= api_contract.PHONE_RENEWAL_VERSION,
                 retry_renewal=version >= api_contract.PHONE_RENEWAL_RETRY_VERSION,
                 extend_hard_ttl=version >= api_contract.CREDENTIAL_RENEW_LIMIT_VERSION,
+                presence_without_budget=presence_without_budget,
+                budget_enabled=budget_http and receipts,
             ),
         )
     except device_token.DeviceTokenError as exc:
@@ -1509,6 +1527,36 @@ async def _device_exchange(request):
     response = _json(HTTPStatus.OK, result)
     response.headers.update(budget_api.PRIVATE_HEADERS)
     return response
+
+
+def _negotiated_auth_feature_flags(version, *, native_auth: bool, native_receipts: bool, exchange_available: bool) -> dict:
+    flags = {}
+    if version >= api_contract.RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION:
+        receipt_device_matching = (
+            _AUTH_ENABLED and os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite"
+            and device_token.budget_http_enabled() and device_token.receipts_enabled()
+        )
+        flags["receipt_device_transaction_search"] = receipt_device_matching
+        if version >= api_contract.RECEIPT_DEVICE_EVIDENCE_VERSION:
+            flags["receipt_device_evidence"] = receipt_device_matching
+    if version >= api_contract.RECEIPT_DEVICE_GROUP_DETAIL_VERSION:
+        flags["receipt_device_group_detail"] = native_receipts
+    if version >= api_contract.DELEGATED_BUDGET_VERSION:
+        flags["budget_delegated_read"] = native_receipts
+    if version >= api_contract.DELEGATED_EDIT_VERSION:
+        # Native budget.edit writes (#432): device tokens exchanged at 0.95.0 or later may carry budget.edit.
+        flags["budget_native_edit"] = (
+            native_receipts and os.environ.get("HESTIA_BUDGET_ANALYTICS_ENABLED") == "1"
+        )
+    if version >= api_contract.PHONE_RENEWAL_VERSION:
+        flags["device_token_renewal"] = exchange_available
+    if version >= api_contract.PHONE_RENEWAL_RETRY_VERSION:
+        flags["device_token_renewal_retry"] = exchange_available
+    if version >= api_contract.CREDENTIAL_RENEW_LIMIT_VERSION:
+        flags["device_token_hard_ttl_renewal"] = exchange_available
+    if version >= api_contract.PRESENCE_ONLY_EXCHANGE_VERSION:
+        flags["device_token_presence_only"] = native_auth
+    return flags
 
 
 async def _auth_features(request):
@@ -1523,41 +1571,25 @@ async def _auth_features(request):
     features = ["capabilities"]
     if qr_origin is not None:
         features.append("qr_login")
-    native_receipts = native_auth and device_token.budget_http_enabled() and device_token.receipts_enabled()
-    if native_receipts:
-        features.extend(["device_exchange", "budget_native_read"])
-    if calendar_instances:
-        features.append("calendar_instances")
-    payload = {
-        "auth_contract": 2, "features": features, "qr_origin": qr_origin,
-    }
     try:
         version = _contract_version(request)
     except ValueError:
         version = (0, 0, 0)
-    if version >= api_contract.RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION:
-        receipt_device_matching = (
-            _AUTH_ENABLED and os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite"
-            and device_token.budget_http_enabled() and device_token.receipts_enabled()
-        )
-        payload["receipt_device_transaction_search"] = receipt_device_matching
-        if version >= api_contract.RECEIPT_DEVICE_EVIDENCE_VERSION:
-            payload["receipt_device_evidence"] = receipt_device_matching
-    if version >= api_contract.RECEIPT_DEVICE_GROUP_DETAIL_VERSION:
-        payload["receipt_device_group_detail"] = native_receipts
-    if version >= api_contract.DELEGATED_BUDGET_VERSION:
-        payload["budget_delegated_read"] = native_receipts
-    if version >= api_contract.DELEGATED_EDIT_VERSION:
-        # Native budget.edit writes (#432): device tokens exchanged at 0.95.0 or later may carry budget.edit.
-        payload["budget_native_edit"] = (
-            native_receipts and os.environ.get("HESTIA_BUDGET_ANALYTICS_ENABLED") == "1"
-        )
-    if version >= api_contract.PHONE_RENEWAL_VERSION:
-        payload["device_token_renewal"] = native_receipts
-    if version >= api_contract.PHONE_RENEWAL_RETRY_VERSION:
-        payload["device_token_renewal_retry"] = native_receipts
-    if version >= api_contract.CREDENTIAL_RENEW_LIMIT_VERSION:
-        payload["device_token_hard_ttl_renewal"] = native_receipts
+    presence_only_exchange = version >= api_contract.PRESENCE_ONLY_EXCHANGE_VERSION
+    native_receipts = native_auth and device_token.budget_http_enabled() and device_token.receipts_enabled()
+    exchange_available = native_auth if presence_only_exchange else native_receipts
+    if exchange_available:
+        features.append("device_exchange")
+    if native_receipts:
+        features.append("budget_native_read")
+    if calendar_instances:
+        features.append("calendar_instances")
+    payload = {
+        "auth_contract": 2, "features": features, "qr_origin": qr_origin,
+        **_negotiated_auth_feature_flags(
+            version, native_auth=native_auth, native_receipts=native_receipts, exchange_available=exchange_available,
+        ),
+    }
     response = _json(HTTPStatus.OK, payload)
     response.headers["Cache-Control"] = "no-store"
     return response
