@@ -945,6 +945,7 @@ class DeviceTokenStore:
                         previous = None
                     elif (
                         retry_renewal
+                        and not barred
                         and (successor := _unused_renewal_successor(session, previous, owner, actor, moment))
                         is not None
                     ):

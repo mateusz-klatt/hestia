@@ -563,3 +563,21 @@ class PhoneRenewalRetryTests(unittest.IsolatedAsyncioTestCase):
         await self.assert_refused(403, "budget_forbidden", phone["token"], presence_opt_in=False)
         self.assertEqual(self.counted(), [phone["token_id"]])
         self.assertIsNone(self.revoked_at(phone))
+
+    async def test_retry_from_session_predating_owner_revoke_is_refused(self):
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="operator", permission_id="budget.view", target_owner="admin"))
+        phone = await self.paired(user="operator")
+        other = await self.paired(user="operator")
+        self.end(phone)
+        lost = await self.paired(phone["token"], user="operator")
+        with self.sessions() as session:
+            before_hmac = session.get(db.BudgetReceiptDeviceToken, lost["token_id"]).token_hmac
+        # Owner revokes another phone of operator after the current session signed in.
+        self.change(other, revoked_at=web._now(), owner_revoked_at=web._now() + 1)
+        await self.assert_refused(401, "native_session_required", phone["token"], user="operator")
+        await self.assert_refused(401, "native_session_required", phone["token"], user="operator", version=NEW)
+        with self.sessions() as session:
+            after_hmac = session.get(db.BudgetReceiptDeviceToken, lost["token_id"]).token_hmac
+        self.assertEqual(after_hmac, before_hmac)
+        self.assertEqual(self.counted(), [lost["token_id"]])
