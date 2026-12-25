@@ -563,6 +563,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "銀行の指定により {when} まで待機",
   "budget.main.lastTry": "前回の試行：{when}",
   "budget.main.excluded": "除外済み",
+  "budget.main.closed": "銀行で解約済み",
   "budget.main.observed": "残高が確認された通貨：{currencies}",
   "budget.main.badRange": "開始日は終了日以前にしてください。",
   "budget.main.presets.30": "過去30日間",

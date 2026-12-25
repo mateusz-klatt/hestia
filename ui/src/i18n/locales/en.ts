@@ -584,6 +584,7 @@ const en = {
   "budget.main.limitRetry": "bank asked for a pause until {when}",
   "budget.main.lastTry": "last attempt: {when}",
   "budget.main.excluded": "excluded",
+  "budget.main.closed": "Closed at the bank",
   "budget.main.observed": "balances seen in: {currencies}",
   "budget.main.badRange": "The start date must not be after the end date.",
   "budget.main.presets.30": "Last 30 days",

@@ -563,6 +563,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "은행 요청으로 {when}까지 대기",
   "budget.main.lastTry": "마지막 시도: {when}",
   "budget.main.excluded": "제외됨",
+  "budget.main.closed": "은행에서 해지됨",
   "budget.main.observed": "잔액이 확인된 통화: {currencies}",
   "budget.main.badRange": "시작일은 종료일보다 늦을 수 없습니다.",
   "budget.main.presets.30": "최근 30일",

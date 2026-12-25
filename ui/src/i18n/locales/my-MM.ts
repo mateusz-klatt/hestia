@@ -563,6 +563,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "ဘဏ်က {when} အထိ ရပ်နားခိုင်းထားသည်",
   "budget.main.lastTry": "နောက်ဆုံးကြိုးစားမှု: {when}",
   "budget.main.excluded": "ချန်လှပ်ထားသည်",
+  "budget.main.closed": "ဘဏ်တွင် ပိတ်ပြီး",
   "budget.main.observed": "လက်ကျန်တွေ့ရသည့် ငွေကြေးများ: {currencies}",
   "budget.main.badRange": "စရက်သည် ဆုံးရက်နောက် မကျရပါ။",
   "budget.main.presets.30": "လွန်ခဲ့သော 30 ရက်",

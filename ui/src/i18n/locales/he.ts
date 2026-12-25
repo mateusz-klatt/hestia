@@ -562,6 +562,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "הבנק ביקש הפסקה עד {when}",
   "budget.main.lastTry": "ניסיון אחרון: {when}",
   "budget.main.excluded": "לא נכלל",
+  "budget.main.closed": "נסגר בבנק",
   "budget.main.observed": "יתרות נצפו במטבעות: {currencies}",
   "budget.main.badRange": "תאריך ההתחלה אינו יכול להיות אחרי תאריך הסיום.",
   "budget.main.presets.30": "30 הימים האחרונים",

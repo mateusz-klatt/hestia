@@ -562,6 +562,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "bankas paprašė pertraukos iki {when}",
   "budget.main.lastTry": "paskutinis bandymas: {when}",
   "budget.main.excluded": "neįtraukta",
+  "budget.main.closed": "Uždaryta banke",
   "budget.main.observed": "likučiai pateikti šiomis valiutomis: {currencies}",
   "budget.main.badRange": "Pradžios data negali būti vėlesnė už pabaigos datą.",
   "budget.main.presets.30": "Pastarosios 30 dienų",

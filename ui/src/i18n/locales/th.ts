@@ -563,6 +563,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "ธนาคารขอให้พักถึง {when}",
   "budget.main.lastTry": "พยายามครั้งล่าสุด: {when}",
   "budget.main.excluded": "ไม่รวม",
+  "budget.main.closed": "ปิดบัญชีกับธนาคารแล้ว",
   "budget.main.observed": "พบยอดคงเหลือใน: {currencies}",
   "budget.main.badRange": "วันที่เริ่มต้องไม่อยู่หลังวันที่สิ้นสุด",
   "budget.main.presets.30": "30 วันที่ผ่านมา",

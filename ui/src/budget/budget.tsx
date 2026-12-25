@@ -1532,6 +1532,7 @@ function AccountRow({
         {accountLabel(account, index, t("budget.main.account"))}
         {account.display?.currency ? <small> {account.display.currency}</small> : null}
       </button>
+      {account.closed ? <span className="budget-chip">{t("budget.main.closed")}</span> : null}
       {otherObservedCurrencies(account).length === 0 ? null
         : <span className="budget-muted">{t("budget.main.observed", { currencies: otherObservedCurrencies(account).join(", ") })}</span>}
       <span className="budget-muted">{t("budget.main.componentFreshness", { transactions: state("transactions"), balances: state("balances") })}</span>

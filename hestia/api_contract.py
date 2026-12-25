@@ -365,7 +365,10 @@ ALARM_OWN_DEVICES_VERSION = tuple(int(part) for part in ALARM_OWN_DEVICES_VERSIO
 #          GET /api/auth/features adds device_token_hard_ttl_renewal. Negotiated. No migration.
 CREDENTIAL_RENEW_LIMIT_VERSION_LABEL = "0.129.0"
 CREDENTIAL_RENEW_LIMIT_VERSION = tuple(int(part) for part in CREDENTIAL_RENEW_LIMIT_VERSION_LABEL.split("."))
-CONTRACT_VERSION = CREDENTIAL_RENEW_LIMIT_VERSION_LABEL
+# 0.130.0: ``closed`` on the bank accounts (#634): an account that no longer exists at the bank. Negotiated. No migration.
+ACCOUNT_CLOSED_VERSION_LABEL = "0.130.0"
+ACCOUNT_CLOSED_VERSION = tuple(int(part) for part in ACCOUNT_CLOSED_VERSION_LABEL.split("."))
+CONTRACT_VERSION = ACCOUNT_CLOSED_VERSION_LABEL
 _AUTOMATION_VERSION_DESC = (
     "An opaque digest of the rule, for expected_version. Omitted before "
     f"{AUTOMATION_VERSION_VERSION_LABEL} in X-Hestia-Contract-Version.")
@@ -2506,6 +2509,9 @@ class BudgetAccount(BaseModel):
     holder: Annotated[BudgetAccountHolder | None, Field(default=None, json_schema_extra=_OMIT, description=(
         "The account holder, or null when unassigned. "
         f"Existing routes omit it before {ACCOUNT_HOLDER_VERSION_LABEL}."))] = None
+    closed: Annotated[bool, Field(default=False, json_schema_extra=_OMIT, description=(
+        "Whether the account no longer exists at the bank. It isn't read any more, so its balances are old and stay as "
+        f"they were. Omitted before {ACCOUNT_CLOSED_VERSION_LABEL}."))] = False
 
 
 BudgetAttention = Literal["authorization", "invalid_session", "expired_session", "session_mismatch", "configuration"]

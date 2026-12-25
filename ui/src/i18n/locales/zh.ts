@@ -563,6 +563,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "银行要求暂停至 {when}",
   "budget.main.lastTry": "上次尝试：{when}",
   "budget.main.excluded": "已排除",
+  "budget.main.closed": "已在银行销户",
   "budget.main.observed": "已发现余额的币种：{currencies}",
   "budget.main.badRange": "开始日期不能晚于结束日期。",
   "budget.main.presets.30": "最近30天",

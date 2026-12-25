@@ -563,6 +563,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "d'iarr an banc sos go dtí {when}",
   "budget.main.lastTry": "an iarracht is déanaí: {when}",
   "budget.main.excluded": "eisiata",
+  "budget.main.closed": "Dúnta sa bhanc",
   "budget.main.observed": "iarmhéideanna feicthe in: {currencies}",
   "budget.main.badRange": "Ní ceadmhach don dáta tosaigh a bheith i ndiaidh an dáta deiridh.",
   "budget.main.presets.30": "30 lá anuas",

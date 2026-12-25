@@ -565,6 +565,7 @@ const pl: Partial<Messages> = {
   "budget.main.limitRetry": "bank prosi o przerwę do {when}",
   "budget.main.lastTry": "ostatnia próba: {when}",
   "budget.main.excluded": "wykluczone",
+  "budget.main.closed": "Zamknięte w banku",
   "budget.main.observed": "salda widziane w: {currencies}",
   "budget.main.badRange": "Data początkowa nie może być późniejsza niż końcowa.",
   "budget.main.presets.30": "Ostatnie 30 dni",

@@ -562,6 +562,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "банк запросил паузу до {when}",
   "budget.main.lastTry": "последняя попытка: {when}",
   "budget.main.excluded": "исключено",
+  "budget.main.closed": "Закрыт в банке",
   "budget.main.observed": "остатки обнаружены в: {currencies}",
   "budget.main.badRange": "Дата начала не должна быть позже даты окончания.",
   "budget.main.presets.30": "Последние 30 дней",

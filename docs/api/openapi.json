@@ -1710,6 +1710,11 @@
             "title": "Active",
             "type": "boolean"
           },
+          "closed": {
+            "description": "Whether the account no longer exists at the bank. It isn't read any more, so its balances are old and stay as they were. Omitted before 0.130.0.",
+            "title": "Closed",
+            "type": "boolean"
+          },
           "components": {
             "$ref": "#/components/schemas/BudgetComponents"
           },
@@ -1841,6 +1846,11 @@
           },
           "changed": {
             "title": "Changed",
+            "type": "boolean"
+          },
+          "closed": {
+            "description": "Whether the account no longer exists at the bank. It isn't read any more, so its balances are old and stay as they were. Omitted before 0.130.0.",
+            "title": "Closed",
             "type": "boolean"
           },
           "components": {
@@ -24642,7 +24652,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.129.0"
+    "version": "0.130.0"
   },
   "openapi": "3.1.0",
   "paths": {

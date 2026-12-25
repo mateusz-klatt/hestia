@@ -562,6 +562,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "banca a cerut o pauză până la {when}",
   "budget.main.lastTry": "ultima încercare: {when}",
   "budget.main.excluded": "exclus",
+  "budget.main.closed": "Închis la bancă",
   "budget.main.observed": "solduri observate în: {currencies}",
   "budget.main.badRange": "Data de început nu poate fi după data de sfârșit.",
   "budget.main.presets.30": "Ultimele 30 de zile",

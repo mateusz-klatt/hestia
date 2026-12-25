@@ -563,6 +563,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "բանկը դադար է խնդրել մինչև {when}",
   "budget.main.lastTry": "վերջին փորձը՝ {when}",
   "budget.main.excluded": "բացառված",
+  "budget.main.closed": "Փակված է բանկում",
   "budget.main.observed": "մնացորդները հանդիպել են՝ {currencies}",
   "budget.main.badRange": "Սկզբի ամսաթիվը չպետք է լինի ավարտի ամսաթվից հետո։",
   "budget.main.presets.30": "Վերջին 30 օրը",

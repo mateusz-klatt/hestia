@@ -563,6 +563,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "η τράπεζα ζήτησε παύση έως {when}",
   "budget.main.lastTry": "τελευταία προσπάθεια: {when}",
   "budget.main.excluded": "εξαιρέθηκε",
+  "budget.main.closed": "Κλειστός στην τράπεζα",
   "budget.main.observed": "υπόλοιπα σε: {currencies}",
   "budget.main.badRange": "Η ημερομηνία έναρξης δεν πρέπει να είναι μετά την ημερομηνία λήξης.",
   "budget.main.presets.30": "Τελευταίες 30 ημέρες",

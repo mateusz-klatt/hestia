@@ -535,6 +535,8 @@ in the reports and can still be imported offline. It is never fetched, never cou
 as stale, and is left out of the card debt and of the consent's account selection. `reopen` is
 refused if the connection's active consent doesn't contain the account, because every
 read of that bank would fail then. Renew the consent with this account first.
+From contract 0.130.0, `closed` in the account list tells the clients, and the web page
+marks it.
 
 Confirmable kinds are `current`, `savings`, `credit_card` and `other`. Kind does not
 infer currency or select an account; selecting does not confirm kind. Different

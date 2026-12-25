@@ -563,6 +563,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "humiling ang bangko ng paghinto hanggang {when}",
   "budget.main.lastTry": "huling pagtatangka: {when}",
   "budget.main.excluded": "hindi kasama",
+  "budget.main.closed": "Isinara na sa bangko",
   "budget.main.observed": "nakitang balanse sa: {currencies}",
   "budget.main.badRange": "Hindi maaaring mas huli ang petsa ng simula kaysa sa petsa ng pagtatapos.",
   "budget.main.presets.30": "Nakaraang 30 araw",

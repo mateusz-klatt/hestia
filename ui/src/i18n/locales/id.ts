@@ -563,6 +563,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "bank meminta jeda hingga {when}",
   "budget.main.lastTry": "percobaan terakhir: {when}",
   "budget.main.excluded": "dikecualikan",
+  "budget.main.closed": "Ditutup di bank",
   "budget.main.observed": "saldo ditemukan dalam: {currencies}",
   "budget.main.badRange": "Tanggal mulai tidak boleh setelah tanggal akhir.",
   "budget.main.presets.30": "30 hari terakhir",

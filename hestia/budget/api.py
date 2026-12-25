@@ -17,7 +17,7 @@ from aiohttp import web
 from pydantic import ValidationError
 
 from .. import alarm as alarm_mod, auth, authz, store_sql
-from ..api_contract import (ACCOUNT_HOLDER_VERSION, BudgetAccountHolderRequest, BudgetBackgroundSelectionRequest,
+from ..api_contract import (ACCOUNT_CLOSED_VERSION, ACCOUNT_HOLDER_VERSION, BudgetAccountHolderRequest, BudgetBackgroundSelectionRequest,
                             BudgetConnectionStateRequest, BudgetCreditLimitRequest, BudgetKindRequest,
                             BudgetRefreshRequest, BudgetSelectionRequest, RECEIPT_LINK_CHECK_VERSION)
 from ..db import init_db
@@ -50,6 +50,7 @@ log = logging.getLogger("hestia.budget.api")
 _OWNER_ONLY_READS = frozenset({"limits", "jobs"})
 _DELEGATE_MASKED_CAPABILITIES = ("account_controls", "background_selection", "consent", "refresh")
 _LEGACY_ACCOUNT_OPERATIONS = frozenset({"accounts", "account-selection", "account-kind", "account-credit-limit"})
+_ACCOUNT_OPERATIONS = _LEGACY_ACCOUNT_OPERATIONS | {"account-holder"}
 _QUERY_FIELDS = {"accounts": {"connection_id"}, "jobs": {"connection_id"}, "balances": {"account_id"},
                  "transactions": {"account_id", "date_from", "date_to", "limit", "cursor"}}
 
@@ -292,7 +293,17 @@ def _without_account_holder(account):
     return {key: value for key, value in account.items() if key != "holder"}
 
 
-def _failure(exc, operation, *, include_account_holder=True):
+def _account_for(account, version, operation):
+    """The account without the fields that a client of ``version`` doesn't know."""
+    hidden = set()
+    if operation in _LEGACY_ACCOUNT_OPERATIONS and version < ACCOUNT_HOLDER_VERSION:
+        hidden.add("holder")
+    if version < ACCOUNT_CLOSED_VERSION:
+        hidden.add("closed")
+    return {key: value for key, value in account.items() if key not in hidden}
+
+
+def _failure(exc, operation, *, version=ACCOUNT_CLOSED_VERSION):
     if isinstance(exc, (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported)):
         return _error(503, "authorization_bridge_incompatible")
     if isinstance(exc, (_Rejected, device_token.DeviceTokenError)):
@@ -300,7 +311,7 @@ def _failure(exc, operation, *, include_account_holder=True):
     if isinstance(exc, BudgetAccessDenied):
         return _error(exc.status, "budget_not_signed_in" if exc.status == 401 else "budget_forbidden")
     if isinstance(exc, BudgetControlConflict):
-        current = exc.current if include_account_holder else _without_account_holder(exc.current)
+        current = _account_for(exc.current, version, operation) if operation in _ACCOUNT_OPERATIONS else exc.current
         return _error(409, "budget_version_conflict", current=current)
     if isinstance(exc, BudgetUsersBackendRequired):
         return _error(409, "budget_requires_sqlite_users")
@@ -324,12 +335,12 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
 
     async def handle(request):
         operation = request.path.rsplit("/", 1)[-1]
-        include_account_holder = True
+        version = ACCOUNT_CLOSED_VERSION
         try:
             owner = _principal(request, auth_enabled)
             secret = _secret(session_secret)
-            if operation in _LEGACY_ACCOUNT_OPERATIONS:
-                include_account_holder = analytics_api._requested_version(request) >= ACCOUNT_HOLDER_VERSION
+            if operation in _ACCOUNT_OPERATIONS:
+                version = analytics_api._requested_version(request)
             if request.method == "GET":
                 query = _query(request, operation)
                 service = request.app[JOBS_KEY].service
@@ -340,8 +351,8 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                     _read, owner, operation, query, secret, service, consent_api.enabled(request.app),
                     actor=actor, device_id=device_id, receipt_link_check=receipt_link_check,
                 )
-                if not include_account_holder:
-                    result["accounts"] = [_without_account_holder(account) for account in result["accounts"]]
+                if operation == "accounts":
+                    result["accounts"] = [_account_for(account, version, operation) for account in result["accounts"]]
                 return web.json_response(result, headers=PRIVATE_HEADERS)
             _browser(request, owner, secret)
             refresh = operation == "refresh"
@@ -357,13 +368,13 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
             if refresh:
                 service = _executor(request)
             result = await _settled_thread(lambda: _write(owner, operation, values, secret))
-            if not include_account_holder:
-                result["account"] = _without_account_holder(result["account"])
+            if operation in _ACCOUNT_OPERATIONS:
+                result["account"] = _account_for(result["account"], version, operation)
             if refresh and result["job"]["created"]:
                 service.wake()
             return web.json_response(result, status=202 if refresh else 200, headers=PRIVATE_HEADERS)
         except Exception as exc:
-            return _failure(exc, operation, include_account_holder=include_account_holder)
+            return _failure(exc, operation, version=version)
 
     app.on_response_prepare.append(private_headers)
     from . import household_api

@@ -562,6 +562,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "بانک تا {when} درخواست توقف کرده است",
   "budget.main.lastTry": "آخرین تلاش: {when}",
   "budget.main.excluded": "مستثناشده",
+  "budget.main.closed": "در بانک بسته شده",
   "budget.main.observed": "مانده‌ها با این ارزها دیده شده‌اند: {currencies}",
   "budget.main.badRange": "تاریخ شروع نباید بعد از تاریخ پایان باشد.",
   "budget.main.presets.30": "30 روز گذشته",

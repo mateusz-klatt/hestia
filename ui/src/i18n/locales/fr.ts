@@ -561,6 +561,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "la banque a demandé une pause jusqu'à {when}",
   "budget.main.lastTry": "dernière tentative : {when}",
   "budget.main.excluded": "exclu",
+  "budget.main.closed": "Clôturé à la banque",
   "budget.main.observed": "soldes observés en : {currencies}",
   "budget.main.badRange": "La date de début ne doit pas être postérieure à la date de fin.",
   "budget.main.presets.30": "30 derniers jours",

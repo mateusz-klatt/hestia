@@ -4115,6 +4115,11 @@ export interface components {
         BudgetAccount: {
             /** Active */
             active: boolean;
+            /**
+             * Closed
+             * @description Whether the account no longer exists at the bank. It isn't read any more, so its balances are old and stay as they were. Omitted before 0.130.0.
+             */
+            closed?: boolean;
             components: components["schemas"]["BudgetComponents"];
             /** Configured */
             configured: boolean;
@@ -4156,6 +4161,11 @@ export interface components {
             active: boolean;
             /** Changed */
             changed: boolean;
+            /**
+             * Closed
+             * @description Whether the account no longer exists at the bank. It isn't read any more, so its balances are old and stay as they were. Omitted before 0.130.0.
+             */
+            closed?: boolean;
             components: components["schemas"]["BudgetComponents"];
             /** Configured */
             configured: boolean;
