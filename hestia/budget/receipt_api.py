@@ -37,7 +37,7 @@ _BULK_PREVIEW = "bulk-preview"
 WRITES = {
     "parse-text": (api_contract.BudgetReceiptParseTextRequest, 49152),
     "confirm": (api_contract.BudgetReceiptConfirmRequest, 131072),
-    "list": (api_contract.BudgetReceiptListRequest, 16384),
+    "list": (api_contract.BudgetReceiptListRequest, 131072),
     "search": (api_contract.BudgetReceiptSearchRequest, 16384),
     _TX_SEARCH: (api_contract.BudgetReceiptTransactionSearchRequest, 16384),
     "delete": (api_contract.BudgetReceiptDeleteRequest, 16384),
@@ -369,6 +369,9 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                 return body
             if (operation == "list" and version < _MULTI_STATUS_VERSION
                     and isinstance(body, dict) and "statuses" in body):
+                raise ReceiptError()
+            if (operation == "list" and version < api_contract.RECEIPTS_BY_ROW_KEYS_VERSION
+                    and isinstance(body, dict) and "row_keys" in body):
                 raise ReceiptError()
             if operation == _TX_SEARCH and isinstance(body, dict):
                 if version < PICKER_DETAILS_VERSION and body.keys() & {"sort", "include_linked"}:

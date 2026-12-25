@@ -21,7 +21,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
-from sqlalchemy import and_, case, delete, exists, func, literal, literal_column, or_, select, text, union_all
+from sqlalchemy import and_, case, delete, exists, func, literal, literal_column, or_, select, text, tuple_, union_all
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import aliased
 
@@ -35,7 +35,7 @@ from ..db import (AppMeta, BudgetAccount as Account, BudgetAccountDisplay as Acc
                   BudgetTransaction as Transaction, BudgetTransactionMetadata as TransactionMetadata,
                   BudgetTransferLeg as Leg, McpReceiptSubmission as Submission, _is_sqlite_contention)
 from .account_label import label_candidates
-from .analytics_core import _parts, AnalyticsError, canonical_money, compare_money, financial_fingerprint, negate_money, sum_money
+from .analytics_core import _parts, AnalyticsError, canonical_money, compare_money, financial_fingerprint, negate_money, parse_row_keys, sum_money
 from .delegated_audit import MATCH_READ, record_delegated_read
 from .device_token import (DeviceTokenError, _issued_mask, _legacy_bearer_allowed, _live_device_mask,
                            update_issued_permissions, write_device_audit)
@@ -456,6 +456,20 @@ def _receipt_grouped(owner, receipt_id):
 
 def _receipt_in_group(session, owner, receipt_id):
     return session.scalar(select(_receipt_grouped(owner, receipt_id)))
+
+
+def _receipts_of_entries(owner, keys):
+    """Ids of the receipts linked to any of these ``(account_id, entry_reference)``, alone or in a group."""
+    group_entry = tuple_(ReceiptLinkGroup.account_id, ReceiptLinkGroup.entry_reference).in_(keys)
+    return union_all(
+        select(Receipt.id).where(
+            Receipt.owner == owner, tuple_(Receipt.linked_account_id, Receipt.linked_entry_ref).in_(keys)),
+        select(ReceiptLinkMember.receipt_id).join(ReceiptLinkGroup, and_(
+            ReceiptLinkGroup.id == ReceiptLinkMember.group_id, ReceiptLinkGroup.owner == ReceiptLinkMember.owner,
+        )).where(ReceiptLinkMember.owner == owner, group_entry),
+        select(ReceiptLinkGroup.evidence_receipt_id).where(
+            ReceiptLinkGroup.owner == owner, ReceiptLinkGroup.evidence_receipt_id.is_not(None), group_entry),
+    )
 
 
 def _group_links_for_receipts(session, owner, receipt_ids):
@@ -2686,7 +2700,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
     @staticmethod
     def _filters(values, *, search):
         allowed = ({"query", "limit", "cursor"} if search
-                   else {"month", "status", "statuses", "linked", "document_kind", "evidence", "limit", "cursor"})
+                   else {"month", "status", "statuses", "linked", "document_kind", "evidence", "row_keys", "limit",
+                         "cursor"})
         if not isinstance(values, dict) or set(values) - allowed:
             raise ReceiptError()
         limit = values.get("limit", 50)
@@ -2718,6 +2733,10 @@ class BudgetReceiptStore(BudgetHTTPStore):
         evidence = values.get("evidence", "exclude")
         if evidence not in ("exclude", "only", "include"):
             raise ReceiptError()
+        try:
+            row_keys = parse_row_keys(values["row_keys"]) if "row_keys" in values else None
+        except AnalyticsError:
+            raise ReceiptError() from None
         query = values.get("query")
         if search:
             if not isinstance(query, str) or len(query) > 128:
@@ -2738,13 +2757,19 @@ class BudgetReceiptStore(BudgetHTTPStore):
             context_values["document_kind"] = kind
         if evidence != "exclude":
             context_values["evidence"] = evidence
+        if row_keys is not None:
+            context_values["row_keys"] = row_keys
         context = hashlib.sha256(json.dumps(context_values, sort_keys=True, ensure_ascii=True,
                                             separators=(",", ":")).encode("ascii")).hexdigest()
-        return limit, month, status, statuses, linked, query, kind, evidence, context
+        return limit, month, status, statuses, linked, query, kind, evidence, row_keys, context
 
     def _list(self, owner, values, *, search, include_linked_transaction, include_display_shop_name):
-        limit, month, status, statuses, linked, query, kind, evidence, context = self._filters(values, search=search)
+        limit, month, status, statuses, linked, query, kind, evidence, row_keys, context = self._filters(
+            values, search=search)
         with self._read_with_opportunistic_purge(owner, "budget.receipts.view") as (session, owner, now):
+            if row_keys is not None and not self._match_allowed:
+                # The answer tells which entry a receipt belongs to, which the summary hides without this permission.
+                raise DeviceTokenError(403, "budget_forbidden")
             cursor = self._decode_cursor(owner, context, values.get("cursor"))
             query_obj = select(Receipt).where(Receipt.owner == owner, self._not_expired_draft_clause(now))
             if self._hidden_sources:
@@ -2766,6 +2791,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
             if linked is not None:
                 is_linked = or_(Receipt.linked_account_id.is_not(None), _receipt_grouped(owner, Receipt.id))
                 query_obj = query_obj.where(is_linked if linked else ~is_linked)
+            if row_keys is not None:
+                query_obj = query_obj.where(Receipt.id.in_(_receipts_of_entries(owner, row_keys)))
             if cursor is not None:
                 query_obj = query_obj.where(self._cursor_clause(cursor))
             ordered = query_obj.order_by(Receipt.receipt_date.desc(), Receipt.id)

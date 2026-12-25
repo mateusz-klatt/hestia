@@ -62,6 +62,12 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.127.0 (#578): the receipts of given bank entries.
+        listing = schemas["BudgetReceiptListRequest"]
+        self.assertNotIn("row_keys", listing.get("required", []))
+        added = listing["properties"].pop("row_keys")
+        self.assertNotIn("default", added)
+        self.assertIn(api_contract.RECEIPTS_BY_ROW_KEYS_VERSION_LABEL, added["description"])
         # 0.126.0 (#643): retrying a lost renewal answer rotates the unused successor in place.
         retry_label = api_contract.PHONE_RENEWAL_RETRY_VERSION_LABEL
         self.assertIn(retry_label, schemas["AuthDeviceTokenRequest"]["properties"]["prior_token"]["description"])

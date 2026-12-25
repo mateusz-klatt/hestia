@@ -1,8 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import type { BudgetResult } from "../api";
 import type { ReceiptsApi } from "../receipts_api";
 import type { ReceiptSummary } from "../receipts_model";
 import { transactionRowKey } from "./model";
 import type { AnalyticsTransaction } from "./model";
+
+/** Fits the size limit of a request also with long references. */
+const ROW_KEYS_PER_REQUEST = 100;
 
 type ReceiptsList = ReceiptsApi["receiptsList"];
 type DocumentIndex = ReadonlyMap<string, readonly ReceiptSummary[]>;
@@ -16,26 +20,27 @@ export interface TransactionDocuments {
 const NO_DOCUMENTS: DocumentIndex = new Map();
 const ENTRY_DIGEST = /^[0-9a-f]{64}$/;
 
-async function readLinkedReceipts(read: ReceiptsList, active: () => boolean): Promise<DocumentIndex | null> {
-  const records = new Map<string, ReceiptSummary[]>();
+/** Reads the receipts linked to these entries, or all linked ones without `rowKeys`. */
+async function readLinkedReceipts(
+  read: ReceiptsList, active: () => boolean, rowKeys?: string[],
+): Promise<BudgetResult<ReceiptSummary[]> | null> {
+  const receipts: ReceiptSummary[] = [];
   const seenReceipts = new Set<string>();
   const seenCursors = new Set<string>();
   let cursor: string | null = null;
   do {
-    const result = await read({ linked: true, limit: 200, ...(cursor === null ? {} : { cursor }) });
-    if (!active() || !result.ok) return null;
+    const result = await read({
+      linked: true, limit: 200, ...(rowKeys === undefined ? {} : { row_keys: rowKeys }), ...(cursor === null ? {} : { cursor }),
+    });
+    if (!active()) return null;
+    if (!result.ok) return result;
 
     for (const receipt of result.data.receipts) {
-      const account = receipt.linked_account_id;
-      const reference = receipt.linked_entry_ref;
       // Missing identifiers can mean that match permission changed during this load.
-      if (!receipt.linked || !account || !reference || !ENTRY_DIGEST.test(reference)
-          || seenReceipts.has(receipt.receipt_id)) return null;
+      if (!receipt.linked || !receipt.linked_account_id || !receipt.linked_entry_ref
+          || !ENTRY_DIGEST.test(receipt.linked_entry_ref) || seenReceipts.has(receipt.receipt_id)) return null;
       seenReceipts.add(receipt.receipt_id);
-      const key = transactionRowKey({ account_id: account, entry_reference: reference });
-      const existing = records.get(key);
-      if (existing === undefined) records.set(key, [receipt]);
-      else existing.push(receipt);
+      receipts.push(receipt);
     }
 
     cursor = result.data.next_cursor;
@@ -44,7 +49,53 @@ async function readLinkedReceipts(read: ReceiptsList, active: () => boolean): Pr
       seenCursors.add(cursor);
     }
   } while (cursor !== null);
-  return records;
+  return { ok: true, data: receipts };
+}
+
+/** Receipts by entry, for the entries asked for so far. */
+class LinkedReceipts {
+  private readonly asked = new Set<string>();
+  private readonly found = new Map<string, ReceiptSummary>();
+  private readonly read: ReceiptsList;
+  private readonly parts: Promise<boolean>[] = [];
+  private everything: Promise<boolean> | null = null;
+  active = true;
+
+  constructor(read: ReceiptsList) { this.read = read; }
+
+  /** Asks for the entries that weren't asked for yet, and waits for all of them. False if something can't be read. */
+  async load(rowKeys: string[]): Promise<boolean> {
+    const missing = this.everything === null ? rowKeys.filter((key) => !this.asked.has(key)) : [];
+    for (const key of missing) this.asked.add(key);
+    for (let start = 0; start < missing.length; start += ROW_KEYS_PER_REQUEST) {
+      this.parts.push(this.readPart(missing.slice(start, start + ROW_KEYS_PER_REQUEST)));
+    }
+    return (await Promise.all(this.parts)).every(Boolean);
+  }
+
+  index(): DocumentIndex {
+    const records = new Map<string, ReceiptSummary[]>();
+    for (const receipt of this.found.values()) {
+      const key = `${receipt.linked_account_id ?? ""}/${receipt.linked_entry_ref ?? ""}`;
+      const existing = records.get(key);
+      if (existing === undefined) records.set(key, [receipt]);
+      else existing.push(receipt);
+    }
+    return records;
+  }
+
+  private async readPart(rowKeys?: string[]): Promise<boolean> {
+    const result = await readLinkedReceipts(this.read, () => this.active, rowKeys);
+    if (result === null) return false;
+    if (result.ok) {
+      for (const receipt of result.data) this.found.set(receipt.receipt_id, receipt);
+      return true;
+    }
+    if (rowKeys === undefined || (result.status !== 400 && result.status !== 413)) return false;
+    // An older server can't filter by entry, and references can be too long together. So read all linked receipts once.
+    this.everything ??= this.readPart();
+    return this.everything;
+  }
 }
 
 async function matchRows(
@@ -79,32 +130,38 @@ export function useTransactionDocuments(
   const subtle = browserCrypto?.subtle;
   const enabled = receiptsList !== undefined && subtle !== undefined;
   const hasRows = rows.length > 0;
-  const request = useMemo(() => enabled && hasRows ? { receiptsList, revision } : null,
-    [enabled, hasRows, receiptsList, revision]);
-  const [listing, setListing] = useState<{ request: typeof request; index: DocumentIndex | null } | null>(null);
-
-  useEffect(() => {
-    if (request === null) return undefined;
-    let active = true;
-    const finish = (index: DocumentIndex | null) => { if (active) setListing({ request, index }); };
-    void readLinkedReceipts(request.receiptsList, () => active).then(finish, () => { finish(null); });
-    return () => { active = false; };
-  }, [request]);
-
-  const index = listing?.request === request ? listing.index : undefined;
   // A row's annotation can change without changing the transaction's identity.
   const rowIdentities = JSON.stringify(rows.map(({ account_id, entry_reference }) => [account_id, entry_reference]));
-  const [matches, setMatches] = useState<{ index: DocumentIndex; rows: string; byRow: DocumentIndex | null } | null>(null);
-  const digestCache = useRef<{ index: DocumentIndex; subtle: SubtleCrypto; hashes: Map<string, Promise<string>> } | null>(null);
+  const linked = useMemo(() => enabled ? { receipts: new LinkedReceipts(receiptsList), revision } : null,
+    [enabled, receiptsList, revision]);
+  const [listing, setListing] = useState<{
+    linked: typeof linked; rows: string; index: DocumentIndex | null;
+  } | null>(null);
 
   useEffect(() => {
-    if (index === undefined || index === null || subtle === undefined) {
-      digestCache.current = null;
-      return undefined;
-    }
-    if (digestCache.current?.index !== index || digestCache.current.subtle !== subtle) {
-      digestCache.current = { index, subtle, hashes: new Map() };
-    }
+    if (linked === null) return undefined;
+    linked.receipts.active = true;
+    return () => { linked.receipts.active = false; };
+  }, [linked]);
+
+  useEffect(() => {
+    if (linked === null || !hasRows) return undefined;
+    let active = true;
+    const finish = (index: DocumentIndex | null) => { if (active) setListing({ linked, rows: rowIdentities, index }); };
+    const keys = (JSON.parse(rowIdentities) as RowIdentity[]).map(([account_id, entry_reference]) =>
+      transactionRowKey({ account_id, entry_reference }));
+    void linked.receipts.load(keys).then((complete) => { finish(complete ? linked.receipts.index() : null); },
+      () => { finish(null); });
+    return () => { active = false; };
+  }, [hasRows, linked, rowIdentities]);
+
+  const index = listing?.linked === linked && listing.rows === rowIdentities ? listing.index : undefined;
+  const [matches, setMatches] = useState<{ index: DocumentIndex; rows: string; byRow: DocumentIndex | null } | null>(null);
+  const digestCache = useRef<{ subtle: SubtleCrypto; hashes: Map<string, Promise<string>> } | null>(null);
+
+  useEffect(() => {
+    if (index === undefined || index === null || subtle === undefined) return undefined;
+    if (digestCache.current?.subtle !== subtle) digestCache.current = { subtle, hashes: new Map() };
     let active = true;
     const finish = (byRow: DocumentIndex | null) => { if (active) setMatches({ index, rows: rowIdentities, byRow }); };
     void matchRows(index, JSON.parse(rowIdentities) as RowIdentity[], subtle, digestCache.current.hashes)

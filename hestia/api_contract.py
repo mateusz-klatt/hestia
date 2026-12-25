@@ -353,7 +353,11 @@ ASSISTANT_DEVICES_VERSION = tuple(int(part) for part in ASSISTANT_DEVICES_VERSIO
 #          GET /api/auth/features adds device_token_renewal_retry. Negotiated. (Migration 0064.)
 PHONE_RENEWAL_RETRY_VERSION_LABEL = "0.126.0"
 PHONE_RENEWAL_RETRY_VERSION = tuple(int(part) for part in PHONE_RENEWAL_RETRY_VERSION_LABEL.split("."))
-CONTRACT_VERSION = PHONE_RENEWAL_RETRY_VERSION_LABEL
+# 0.127.0: optional ``row_keys`` when listing receipts (#578): only those linked to these bank entries. Needs
+#          budget.receipts.match. Negotiated via X-Hestia-Contract-Version. No migration.
+RECEIPTS_BY_ROW_KEYS_VERSION_LABEL = "0.127.0"
+RECEIPTS_BY_ROW_KEYS_VERSION = tuple(int(part) for part in RECEIPTS_BY_ROW_KEYS_VERSION_LABEL.split("."))
+CONTRACT_VERSION = RECEIPTS_BY_ROW_KEYS_VERSION_LABEL
 _AUTOMATION_VERSION_DESC = (
     "An opaque digest of the rule, for expected_version. Omitted before "
     f"{AUTOMATION_VERSION_VERSION_LABEL} in X-Hestia-Contract-Version.")
@@ -4798,6 +4802,18 @@ class BudgetReceiptListRequest(BaseModel):
     document_kind: BudgetReceiptDocumentKind | None = None
     linked: bool | None = None
     evidence: Literal["exclude", "only", "include"] = "exclude"
+    row_keys: Annotated[
+        list[BudgetAnalyticsRowKey],
+        Field(
+            default=None,
+            min_length=1,
+            max_length=500,
+            description="Only receipts linked to these bank entries, alone or in a group, each given as "
+                        "account_id/entry_reference. Needs budget.receipts.match. Available from "
+                        f"{RECEIPTS_BY_ROW_KEYS_VERSION_LABEL}.",
+            json_schema_extra=_OMIT,
+        ),
+    ] = None
     limit: Annotated[int, Field(ge=1, le=200)] = 50
     cursor: BudgetReceiptCursor | None = None
 

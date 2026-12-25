@@ -9949,6 +9949,11 @@ export interface components {
              */
             month: string | null;
             /**
+             * Row Keys
+             * @description Only receipts linked to these bank entries, alone or in a group, each given as account_id/entry_reference. Needs budget.receipts.match. Available from 0.127.0.
+             */
+            row_keys?: string[];
+            /**
              * Status
              * @default null
              */
