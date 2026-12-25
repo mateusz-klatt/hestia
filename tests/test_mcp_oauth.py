@@ -624,3 +624,86 @@ class GrantTests(McpServiceBase):
         with self.sessions() as session:
             self.assertEqual(session.get(db.McpOAuthGrant, grant_id).revoked_reason, mcp_oauth.REASON_CREDENTIALS)
             self.assertTrue(all(row.revoked_at is not None for row in session.scalars(select(db.McpOAuthToken))))
+
+
+class RetentionTests(McpServiceBase):
+    def test_revoked_grants_prune_at_thirty_days_while_active_dead_and_shared_stay(self):
+        start = 1_000_000.0
+        with mock.patch.object(mcp_oauth, "_clock", return_value=start) as clock:
+            active_id, active_secret = self.new_client()
+            revoked_shared_id, _ = self.new_client()
+            revoked_body, grant_revoked = self.tokens(active_id, active_secret, user="viewer")
+            rotated_revoked = mcp_oauth.token(
+                {"grant_type": "refresh_token", "refresh_token": revoked_body["refresh_token"],
+                 "resource": RESOURCE},
+                client_id=active_id, secret=active_secret, method="client_secret_post",
+            )
+            self.assertTrue(mcp_oauth.revoke_grant(grant_revoked, actor="viewer"))
+            active_body, grant_active = self.tokens(active_id, active_secret, user="viewer")
+            _, grant_dead = self.tokens(active_id, active_secret, user="admin")
+            _, trigger_grant = self.tokens(active_id, active_secret, user="admin")
+            self.assertTrue(mcp_oauth.revoke_client(revoked_shared_id))
+            with self.sessions.begin() as session:
+                for row in session.scalars(select(db.McpOAuthToken).where(db.McpOAuthToken.grant_id == grant_dead)):
+                    row.expires_at = start + 1
+                store_sql.append_audit_in_session(session, actor="viewer", action="mcp_grant_revoke",
+                                                  target=grant_revoked, detail=mcp_oauth.REASON_USER, result="ok",
+                                                  ts=start)
+
+            clock.return_value = start + mcp_oauth.REVOKED_RETENTION - 1
+            mcp_oauth.authorize(list(authorize_params(active_id).items()))
+            with self.sessions() as session:
+                self.assertIsNotNone(session.get(db.McpOAuthGrant, grant_revoked))
+                self.assertTrue(session.scalars(select(db.McpOAuthToken).where(
+                    db.McpOAuthToken.grant_id == grant_revoked)).all())
+
+            clock.return_value = start + mcp_oauth.REVOKED_RETENTION
+            self.assertTrue(mcp_oauth.revoke_grant(trigger_grant, actor="admin"))
+            with self.sessions() as session:
+                self.assertIsNone(session.get(db.McpOAuthGrant, grant_revoked))
+                self.assertEqual(session.scalars(select(db.McpOAuthToken).where(
+                    db.McpOAuthToken.grant_id == grant_revoked)).all(), [])
+                self.assertIsNotNone(session.get(db.McpOAuthClient, active_id))
+                self.assertIsNotNone(session.get(db.McpOAuthGrant, grant_active))
+                self.assertIsNotNone(session.get(db.McpOAuthGrant, grant_dead))
+                self.assertEqual(session.scalars(select(db.McpOAuthToken).where(
+                    db.McpOAuthToken.grant_id == grant_dead)).all(), [])
+                self.assertIsNotNone(session.get(db.McpOAuthClient, revoked_shared_id))
+                self.assertEqual([row.target for row in session.scalars(select(db.Audit))], [grant_revoked])
+
+            self.assertEqual({client["client_id"] for client in mcp_oauth.list_clients()},
+                             {active_id, revoked_shared_id})
+            for stale_token in (revoked_body["refresh_token"], rotated_revoked["refresh_token"]):
+                with self.assertRaises(OAuthError) as raised:
+                    mcp_oauth.token({"grant_type": "refresh_token", "refresh_token": stale_token,
+                                     "resource": RESOURCE},
+                                    client_id=active_id, secret=active_secret, method="client_secret_post")
+                self.assertEqual(raised.exception.code, "invalid_grant")
+
+            refreshed = mcp_oauth.token({"grant_type": "refresh_token", "refresh_token": active_body["refresh_token"],
+                                         "resource": RESOURCE},
+                                        client_id=active_id, secret=active_secret, method="client_secret_post")
+            self.assertIsNotNone(mcp_oauth.authenticate_access(refreshed["access_token"]))
+            clock.return_value = start + mcp_oauth.REVOKED_RETENTION + mcp_oauth.MEMBER_REGISTRATION_WINDOW
+            mcp_oauth.authorize(list(authorize_params(active_id).items()))
+            self.assertIn(revoked_shared_id, {client["client_id"] for client in mcp_oauth.list_clients()})
+
+    def test_revoked_refresh_successor_does_not_keep_expired_predecessor_live(self):
+        start = 2_000_000.0
+        with mock.patch.object(mcp_oauth, "_clock", return_value=start) as clock:
+            client_id, secret = self.new_client()
+            first, grant_id = self.tokens(client_id, secret, user="viewer")
+            clock.return_value = start + 86400
+            second = mcp_oauth.token({"grant_type": "refresh_token", "refresh_token": first["refresh_token"],
+                                      "resource": RESOURCE},
+                                     client_id=client_id, secret=secret, method="client_secret_post")
+            clock.return_value = start + 80 * 86400
+            self.assertTrue(mcp_oauth.revoke_grant(grant_id, actor="viewer"))
+
+            # Past first token's 90d expiry while second token is still within 90d+1d and grant is <30d revoked.
+            clock.return_value = start + mcp_oauth.REFRESH_TTL + 1
+            mcp_oauth.authorize(list(authorize_params(client_id).items()))
+            with self.sessions() as session:
+                self.assertIsNotNone(session.get(db.McpOAuthGrant, grant_id))
+                self.assertIsNone(session.get(db.McpOAuthToken, mcp_oauth.digest(first["refresh_token"])))
+                self.assertIsNotNone(session.get(db.McpOAuthToken, mcp_oauth.digest(second["refresh_token"])))

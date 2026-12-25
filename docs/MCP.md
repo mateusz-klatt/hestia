@@ -150,7 +150,8 @@ server URL, their own clients and the form. The client ID and the secret go into
   administrator has to register a custom client.
 - **Receipts** only if the member may add them (`budget.receipts.add`). A member's client can't change automations or control devices.
 - **At most 5 active clients** (`409 mcp_client_limit`) **and 10 new ones in 24 hours** (`429 mcp_client_rate`).
-  Revoked ones count for the second limit.
+  Revoked ones count for the second limit and stay stored for 30 days (and across the 24-hour
+  registration window).
 - **Taking the permission away ends them.** The member's clients are revoked with every connection
   (`permission_removed`), and giving it back does not revive them. While an account is disabled, its clients do not
   work.
@@ -518,7 +519,7 @@ Replay detection: presenting a used authorization code (`code_reuse`) or a spent
 (`refresh_reuse`) revokes the whole grant with all its tokens. This needs the record to still be
 stored and the request to come from the grant's client for the current resource. Expired codes are
 pruned, so a code replayed after pruning is just `invalid_grant`. Spent refresh tokens are kept
-while their family still has a live one, so a late refresh replay is still detected.
+while their family still has an unrevoked live one, so a late refresh replay is still detected.
 
 ## Revocation
 
@@ -536,6 +537,10 @@ Revoking a grant revokes all its tokens immediately. The next MCP call gets 401.
 - **On client revoke:** AI connectors → **Revoke** on a client ("disconnect everyone using it")
   revokes the client and all its grants, for every user (`client_revoked`). A revoked client cannot
   be re-enabled.
+
+Revoked grants and revoked member-owned clients are kept for 30 days (member clients also across the
+24-hour registration window) and pruned on later OAuth writes once no child rows remain;
+administrator-created shared clients, unrevoked grants, and audit log rows stay.
 
 ## Rate limits
 

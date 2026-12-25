@@ -283,6 +283,134 @@ class MemberClientTests(_Members, McpServiceBase):
         self.assertFalse(mcp_oauth.revoke_client(shared["client_id"], browser=spare))
         self.assertEqual(self.register("spare")[0]["owner"], "spare")
 
+    def test_revoked_member_clients_wait_thirty_days_and_keep_the_daily_cap(self):
+        start = 1_000_000.0
+        with mock.patch.object(mcp_oauth, "_clock", return_value=start) as clock:
+            gone, gone_secret = self.credentials("member")
+            gone_tokens, gone_grant = self.connect(gone, gone_secret, "member")
+            self.assertTrue(mcp_oauth.revoke_client(gone, browser=BrowserSession("member")))
+            kept, kept_secret = self.credentials("member")
+            kept_tokens, kept_grant = self.connect(kept, kept_secret, "member")
+            trigger = self.register("member")[0]["client_id"]
+
+            clock.return_value = start + mcp_oauth.REVOKED_RETENTION - 1
+            self.pending(kept)
+            with self.sessions() as session:
+                self.assertIsNotNone(session.get(db.McpOAuthClient, gone))
+                self.assertIsNotNone(session.get(db.McpOAuthGrant, gone_grant))
+
+            clock.return_value = start + mcp_oauth.REVOKED_RETENTION
+            other_initial = self.register("other")[0]["client_id"]
+            self.assertTrue(mcp_oauth.revoke_client(other_initial, browser=BrowserSession("other")))
+            with self.sessions() as session:
+                self.assertIsNone(session.get(db.McpOAuthClient, gone))
+                self.assertIsNone(session.get(db.McpOAuthGrant, gone_grant))
+                self.assertIsNotNone(session.get(db.McpOAuthClient, kept))
+                self.assertIsNotNone(session.get(db.McpOAuthGrant, kept_grant))
+            self.assert_works(kept_tokens["access_token"])
+            self.refused(401, "invalid_client", self.exchange, gone, gone_secret,
+                         grant_type="refresh_token", refresh_token=gone_tokens["refresh_token"])
+
+            base = start + mcp_oauth.REVOKED_RETENTION + mcp_oauth.MEMBER_REGISTRATION_WINDOW
+            with mock.patch.object(mcp_oauth, "REVOKED_RETENTION", 60):
+                clock.return_value = base
+                for _ in range(mcp_oauth.MAX_MEMBER_REGISTRATIONS):
+                    client_id = self.register("other")[0]["client_id"]
+                    self.assertTrue(mcp_oauth.revoke_client(client_id, browser=BrowserSession("other")))
+                clock.return_value = base + 120
+                self.refused(429, "mcp_client_rate", self.register, "other")
+
+                clock.return_value = base + mcp_oauth.MEMBER_REGISTRATION_WINDOW - 1
+                self.pending(kept)
+                with self.sessions() as session:
+                    remaining = session.scalars(select(db.McpOAuthClient.client_id)
+                                                .where(db.McpOAuthClient.owner == "other")).all()
+                self.assertEqual(len(remaining), mcp_oauth.MAX_MEMBER_REGISTRATIONS)
+                self.refused(429, "mcp_client_rate", self.register, "other")
+
+                clock.return_value = base + mcp_oauth.MEMBER_REGISTRATION_WINDOW
+                fresh = self.register("other")[0]["client_id"]
+                with self.sessions() as session:
+                    self.assertEqual(session.scalars(select(db.McpOAuthClient.client_id)
+                                                     .where(db.McpOAuthClient.owner == "other")).all(), [fresh])
+
+            t_audit = base + 2 * mcp_oauth.MEMBER_REGISTRATION_WINDOW
+            clock.return_value = t_audit
+            self.allow("other", connect=False)
+            with self.sessions() as session:
+                self.assertIsNotNone(session.get(db.McpOAuthClient, fresh).revoked_at)
+            audit_before = [row for row in self.audit_rows() if row[1] == "mcp_client_revoke"]
+            self.assertEqual(len(audit_before), 1)
+
+            clock.return_value = t_audit + mcp_oauth.REVOKED_RETENTION
+            self.assertTrue(mcp_oauth.revoke_client(trigger, browser=BrowserSession("member")))
+            with self.sessions() as session:
+                self.assertIsNone(session.get(db.McpOAuthClient, fresh))
+            self.assertEqual([row for row in self.audit_rows() if row[1] == "mcp_client_revoke"], audit_before)
+
+    def test_child_rows_keep_stale_grant_and_member_client_until_cleared(self):
+        start = 1_000_000.0
+        far = start + 2 * mcp_oauth.REVOKED_RETENTION
+        with mock.patch.object(mcp_oauth, "_clock", return_value=start) as clock:
+            client_id, secret = self.credentials("member")
+            admin_client, _ = self.new_client()
+            _, grant_id = self.connect(client_id, secret, "member")
+            self.assertTrue(mcp_oauth.revoke_client(client_id, browser=BrowserSession("member")))
+            with self.sessions.begin() as session:
+                session.add(db.McpOAuthCode(code_hash="code-hold", grant_id=grant_id, redirect_uri=CLAUDE_CALLBACK,
+                                            code_challenge="c", expires_at=far + 10, consumed_at=None))
+                session.add(db.McpOAuthToken(token_hash="token-hold", grant_id=grant_id, kind="access",
+                                             family_id="fam-hold", scopes=ALL_SCOPES, created_at=start,
+                                             expires_at=far + 10, used_at=None, replaced_by=None, revoked_at=None))
+                session.add(db.McpOAuthRequest(id_hash="req-hold", client_id=client_id, redirect_uri=CLAUDE_CALLBACK,
+                                               state="s", scopes=ALL_SCOPES, code_challenge="c", resource=RESOURCE,
+                                               created_at=start, expires_at=far + 10, decided_at=None))
+                session.add(db.McpReceiptSubmission(client_id=client_id, actor="member", owner="member",
+                                                    key_hash="k-hold", fingerprint="fp", receipt_id="r1",
+                                                    created_at=start))
+
+            clock.return_value = far
+            self.pending(admin_client)
+            with self.sessions() as session:
+                self.assertIsNotNone(session.get(db.McpOAuthGrant, grant_id))
+                self.assertIsNotNone(session.get(db.McpOAuthClient, client_id))
+
+            with self.sessions.begin() as session:
+                session.delete(session.get(db.McpOAuthCode, "code-hold"))
+            self.pending(admin_client)
+            with self.sessions() as session:
+                self.assertIsNotNone(session.get(db.McpOAuthGrant, grant_id))
+                self.assertIsNotNone(session.get(db.McpOAuthClient, client_id))
+
+            with self.sessions.begin() as session:
+                session.delete(session.get(db.McpOAuthToken, "token-hold"))
+            self.pending(admin_client)
+            with self.sessions() as session:
+                self.assertIsNone(session.get(db.McpOAuthGrant, grant_id))
+                self.assertIsNotNone(session.get(db.McpOAuthClient, client_id))
+
+            with self.sessions.begin() as session:
+                session.delete(session.get(db.McpOAuthRequest, "req-hold"))
+            self.pending(admin_client)
+            with self.sessions() as session:
+                self.assertIsNotNone(session.get(db.McpOAuthClient, client_id))
+
+            with self.sessions.begin() as session:
+                session.add(db.McpOAuthGrant(id="grant-hold", client_id=client_id, username="member",
+                                             scopes=ALL_SCOPES, resource=RESOURCE, created_at=start,
+                                             last_used_at=None, revoked_at=far - 1,
+                                             revoked_reason=mcp_oauth.REASON_USER))
+                session.execute(delete(db.McpReceiptSubmission).where(db.McpReceiptSubmission.client_id == client_id))
+            self.pending(admin_client)
+            with self.sessions() as session:
+                self.assertIsNotNone(session.get(db.McpOAuthClient, client_id))
+
+            with self.sessions.begin() as session:
+                session.delete(session.get(db.McpOAuthGrant, "grant-hold"))
+            self.pending(admin_client)
+            with self.sessions() as session:
+                self.assertIsNone(session.get(db.McpOAuthClient, client_id))
+
 
 class PolicyPhaseTests(_Members, McpServiceBase):
     """The permission needs the catalog, and only the permission editor changes it."""

@@ -32,13 +32,13 @@ import secrets
 import time
 from urllib.parse import parse_qsl, quote_plus, urlencode, urlsplit, urlunsplit
 
-from sqlalchemy import and_, delete, func, not_, select, text, update
+from sqlalchemy import and_, delete, exists, func, not_, select, text, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from .alarm import _begin_immediate_or_fail
-from .db import (McpOAuthClient, McpOAuthCode, McpOAuthGrant, McpOAuthRequest, McpOAuthToken, User, _is_sqlite_contention,
-                 init_db)
+from .db import (McpOAuthClient, McpOAuthCode, McpOAuthGrant, McpOAuthRequest, McpOAuthToken, McpReceiptSubmission,
+                 User, _is_sqlite_contention, init_db)
 
 FLAG = "HESTIA_MCP_ENABLED"
 MCP_PATH = "/api/mcp"
@@ -111,6 +111,7 @@ MEMBER_PRESETS = frozenset({"claude", "chatgpt"})
 MAX_MEMBER_CLIENTS = 5
 MAX_MEMBER_REGISTRATIONS = 10
 MEMBER_REGISTRATION_WINDOW = 86400
+REVOKED_RETENTION = 30 * 86400
 _ACCESS_PREFIX = "hmcp1."
 _REFRESH_PREFIX = "hmcr1."
 _CODE_PREFIX = "hmcc1."
@@ -383,16 +384,18 @@ def create_client(*, name, preset, redirect_uris, auth_method, actor, allow_rece
     opt_in = {SCOPE_RECEIPTS: allow_receipts, SCOPE_AUTOMATIONS_WRITE: allow_automations,
               SCOPE_DEVICES_WRITE: allow_devices}
     excluded = NOT_WITH_DEVICES if allow_devices else frozenset()
+    now = _clock()
     row = McpOAuthClient(
         client_id=_CLIENT_PREFIX + secrets.token_urlsafe(16), name=name.strip()[:_MAX_NAME],
         secret_hash=digest(secret), auth_method=auth_method, redirect_uris=json.dumps(uris),
         scopes=" ".join(scope for scope in SCOPES_SUPPORTED if opt_in.get(scope, True) and scope not in excluded),
-        created_by=actor, created_at=_clock(), revoked_at=None,
+        created_by=actor, created_at=now, revoked_at=None,
     )
     with _write() as session:
         row.owner = _client_scope(session, browser)
         if row.owner is not None:
             _check_member_client(session, row, preset=preset, redirect_uris=redirect_uris, opt_in=opt_in)
+        _prune(session, now)
         session.add(row)
         session.flush()
         view = _client_view(row)
@@ -430,6 +433,7 @@ def revoke_client(client_id, *, browser=None) -> bool:
             return False
         row.revoked_at = now
         _revoke_grants(session, McpOAuthGrant.client_id == client_id, REASON_CLIENT, now)
+        _prune(session, now)
         return True
 
 
@@ -478,6 +482,7 @@ def revoke_grant(grant_id, *, actor=None, admin=False, browser=None) -> bool:
 
     With ``browser`` the actor is its user, and the session and the user-administrator decision are
     re-checked inside the write transaction."""
+    now = _clock()
     with _write() as session:
         if browser is not None:
             _require_browser(session, browser)
@@ -486,23 +491,48 @@ def revoke_grant(grant_id, *, actor=None, admin=False, browser=None) -> bool:
         if row is None or row.revoked_at is not None or not (admin or row.username == actor):
             return False
         _revoke_grants(session, McpOAuthGrant.id == grant_id, REASON_USER if row.username == actor else REASON_ADMIN,
-                       _clock())
+                       now)
+        _prune(session, now)
         return True
 
 
 def _prune(session, now) -> None:
-    """Delete expired rows, but keep a spent refresh token while its family still has a live one.
+    """Delete expired rows and aged revocations while keeping live families and referenced parents.
 
     Rotation gives the successor a fresh lifetime, so a predecessor can expire first; keeping its
     digest makes a late replay still a detected reuse (RFC 9700 §4.14.2), not an unknown token.
+    Revoked grants and revoked member clients stay for ``REVOKED_RETENTION`` (and member clients
+    across ``MEMBER_REGISTRATION_WINDOW``) and are deleted only once no child rows remain.
     """
     session.execute(delete(McpOAuthRequest).where(McpOAuthRequest.expires_at < now))
     session.execute(delete(McpOAuthCode).where(McpOAuthCode.expires_at < now))
-    live_families = select(McpOAuthToken.family_id).where(McpOAuthToken.kind == "refresh",
-                                                          McpOAuthToken.expires_at >= now)
+    live_families = select(McpOAuthToken.family_id).where(
+        McpOAuthToken.kind == "refresh", McpOAuthToken.revoked_at.is_(None), McpOAuthToken.expires_at >= now,
+    )
     session.execute(delete(McpOAuthToken).where(
         McpOAuthToken.expires_at < now,
         not_(and_(McpOAuthToken.kind == "refresh", McpOAuthToken.family_id.in_(live_families)))))
+    stale_before = now - REVOKED_RETENTION
+    stale_grants = select(McpOAuthGrant.id).where(
+        McpOAuthGrant.revoked_at.is_not(None), McpOAuthGrant.revoked_at <= stale_before,
+    )
+    session.execute(delete(McpOAuthToken).where(
+        McpOAuthToken.grant_id.in_(stale_grants), McpOAuthToken.revoked_at.is_not(None),
+    ))
+    session.execute(delete(McpOAuthGrant).where(
+        McpOAuthGrant.revoked_at.is_not(None), McpOAuthGrant.revoked_at <= stale_before,
+        ~exists().where(McpOAuthCode.grant_id == McpOAuthGrant.id),
+        ~exists().where(McpOAuthToken.grant_id == McpOAuthGrant.id),
+    ))
+    session.execute(delete(McpOAuthClient).where(
+        McpOAuthClient.owner.is_not(None),
+        McpOAuthClient.revoked_at.is_not(None),
+        McpOAuthClient.revoked_at <= stale_before,
+        McpOAuthClient.created_at <= now - MEMBER_REGISTRATION_WINDOW,
+        ~exists().where(McpOAuthRequest.client_id == McpOAuthClient.client_id),
+        ~exists().where(McpOAuthGrant.client_id == McpOAuthClient.client_id),
+        ~exists().where(McpReceiptSubmission.client_id == McpOAuthClient.client_id),
+    ))
 
 
 def _client_works(session, row) -> bool:
