@@ -11,10 +11,12 @@ debounce state of the other rules alone. The merged rule goes through :meth:`hes
 top of that the tool refuses what an assistant could get wrong without anybody noticing:
 
 * a rule that changed since it was read (:func:`version`),
+* changing or switching on a rule unless every device it acts on may be controlled by assistants
+  (:func:`hestia.proxy.assistant_targets`) and is not used by the alarm (switching a rule off always works),
 * a new trigger, condition or action that names something the server does not know (:class:`_Known`), or that
   compares a field with a value it never reports,
-* a ``raw`` or ``ir`` action, whose target cannot be checked, and for a rule that has one any change but switching it on
-  or off (:func:`_read_only`),
+* adding a ``raw`` or ``ir`` action, or changing anything other than ``enabled`` on a rule that has one
+  (:func:`_read_only`),
 * a new value for a field that was not shown exactly (:func:`_shown`), so that no clipped text is written back,
 * more than :data:`MAX_PARTS` conditions or actions, because a run of thousands would hold up the home and flood the
   event log,
@@ -43,6 +45,7 @@ from .alarm import QuotaTable, configured_zone
 from .automations import Rule, rule_vocab, spec_version
 from .budget import ingress_credential
 from .budget.views import BudgetAccessDenied
+from .registry import KLIMA_KEY
 
 CONFIGURE = "ioc.configure"
 FIELDS = ("enabled", "modes", "debounce", "trigger", "conditions", "actions")
@@ -184,7 +187,9 @@ def tools(tool) -> tuple:
              required=("id", "patch", "expected_version"), annotations=_EDIT_ANNOTATIONS, run=_update,
              description="Change an existing automation. It controls real blinds, heating, lights and switches, so use "
                          "this only for a change the user asked for, and tell them what changed. Read the automation "
-                         "first and send its version as expected_version. A field in patch replaces the whole field: "
+                         "first and send its version as expected_version. Changing or switching on an automation "
+                         "works only if every device it acts on has can_control in device_status; switching one off "
+                         "always works. A field in patch replaces the whole field: "
                          "for conditions and actions, send back everything that should stay. Saving does not run the "
                          "automation, but a trigger that already holds may start it soon after. previous has the "
                          "earlier values of the changed fields: send them as patch to undo the change."),
@@ -533,23 +538,99 @@ def _edit(args, attempt) -> dict:
     return args
 
 
+def _switching_off(patch, merged, changed) -> bool:
+    return "enabled" in patch and not merged.enabled and set(changed) <= {"enabled"}
+
+
+def _action_targets(action) -> "list | None":
+    """The targets in :func:`hestia.proxy.assistant_targets` that ``action`` controls, or ``None`` when ``action``
+    cannot be pinned to them (a raw frame, another infrared remote, or a malformed stored action)."""
+    from . import proxy
+
+    op = action.get("op")
+    if op == "lights":
+        channels = action.get("channels")
+        if not isinstance(channels, list) or not channels:
+            return None
+        targets = [pair[0] for pair in channels
+                   if isinstance(pair, (list, tuple)) and len(pair) == 2 and _between(pair[0], 255)]
+        return targets if len(targets) == len(channels) else None
+    if op in _DEVICE_OPS:
+        node = action.get("node")
+        return [node] if _between(node, 255) else None
+    if op == "ir" and proxy.KLIMA and proxy._is_klima_ir_file(action.get("file"), proxy.KLIMA.get("file")):
+        return [KLIMA_KEY]
+    return None
+
+
+def _allowed_targets(rt) -> dict:
+    from . import proxy
+
+    try:
+        return proxy.assistant_targets(rt)
+    except Exception as exc:
+        _log.warning("automation_update could not read assistant targets (%s)", type(exc).__name__)
+        raise _Refused("unavailable") from None
+
+
+def _checked_action_targets(rt, actions) -> list:
+    """Every action must act only on devices that an administrator allowed for assistants. Returns the node targets
+    still to ask the alarm about, each with the first action path that named it."""
+    allowed = _allowed_targets(rt)
+    nodes, seen = [], set()
+    for index, action in enumerate(actions):
+        path = f"actions[{index}]"
+        targets = _action_targets(action)
+        if targets is None or not all(allowed.get(target) is True for target in targets):
+            raise _Refused("device_not_allowed", path)
+        for target in targets:
+            if target != KLIMA_KEY and target not in seen:
+                seen.add(target)
+                nodes.append((target, path))
+    return nodes
+
+
+async def _verify_alarm_allows(rt, nodes) -> None:
+    from . import proxy
+
+    if not nodes:
+        return
+    engine = getattr(rt, "alarm_engine", None)
+    if engine is None or not getattr(engine, "_recovered", True):
+        raise _Refused("unavailable")
+    for node, path in nodes:
+        objection = await proxy._alarm_objection(rt, node)
+        if objection is not None:
+            raise _Refused("device_not_allowed" if objection == proxy.ALARM_SENSOR_IN_USE else "unavailable",
+                           path if objection == proxy.ALARM_SENSOR_IN_USE else None)
+
+
 async def _save(access, args, rt, attempt) -> dict:
     from .mcp_tools import success_result
     from .proxy import _commit_automation
 
     args = _edit(args, attempt)
-    _store(rt)
+    store = _store(rt)
     if rt.audit_engine is None:
         raise _Refused("unavailable")  # no change while there is nowhere to record it
-    result = None
+    result = merged = rule = None
+    changed = []
 
-    def change(rules):
-        nonlocal result
-        rule = _find(rules, args["id"])
+    async def guard():
+        nonlocal changed, merged, rule
+        await asyncio.to_thread(_authorize, access, CONFIGURE)
+        rule = _find(store.rules, args["id"])
         attempt.target = rule.id[:_AUDIT_TARGET_MAX]
         if version(rule) != args["expected_version"]:
             raise _Refused("version_conflict")
-        merged, changed = _merge(_Known(rt, rules), rule, args["patch"])
+        merged, changed = _merge(_Known(rt, store.rules), rule, args["patch"])
+        if not _switching_off(args["patch"], merged, changed):
+            await _verify_alarm_allows(rt, _checked_action_targets(rt, merged.actions))
+
+    def change(rules):
+        nonlocal result
+        if not _switching_off(args["patch"], merged, changed):
+            _checked_action_targets(rt, merged.actions)
         earlier = _shown(_public(rule))
         result = success_result({**_details(merged if changed else rule), "changed": changed,
                                  "previous": {name: earlier[name] for name in changed}})
@@ -565,7 +646,7 @@ async def _save(access, args, rt, attempt) -> dict:
         return rule.id
 
     try:
-        await _commit_automation(rt, change, guard=lambda: asyncio.to_thread(_authorize, access, CONFIGURE))
+        await _commit_automation(rt, change, guard=guard)
     except OSError as exc:
         _log.warning("automation_update could not save (%s)", type(exc.__cause__ or exc).__name__)
         raise _Refused("save_failed") from None

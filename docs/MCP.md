@@ -247,7 +247,8 @@ Approve it as a user who may configure the home (`ioc.configure`; in the legacy 
 3. On the consent page, sign in as a user who may configure the home. Check that the page lists reading and
    changing home automations, then **Approve**. If it does not list changing, the client was registered
    without the option.
-4. Ask the assistant to list the automations, then revoke the old client.
+4. Ask the assistant to list the automations, then revoke the old client. To let it change or switch on an
+   automation, also tick every device that automation acts on under **Advanced → Devices for AI assistants**.
 
 ### Icons in the assistants
 
@@ -350,10 +351,10 @@ sanitized result, serialized as compact UTF-8 JSON, exceeds 1 MiB, the tool retu
 wire response can exceed this payload cap. Errors use a closed vocabulary: `invalid_arguments`, `insufficient_scope`, `forbidden`, `unauthorized`, `not_found`,
 `too_large`, `unavailable`, `internal_error`, and for `receipt_add` also `invalid_nip`, `invalid_amount`,
 `possible_duplicate`, `idempotency_key_reused`, `idempotency_key_required`, `too_many_drafts` and `too_many_receipts`.
-For `automation_update` there are also `version_conflict`, `unknown_device`, `action_not_allowed`, `field_not_editable`,
-`too_many_changes` and `save_failed`; next to the code, `field` names the place of the mistake if it is known, for example
-`actions[0]`. For the tools that control devices there are also `device_not_allowed`, `not_supported`,
-`too_many_commands` and `command_failed`.
+For `automation_update` there are also `version_conflict`, `unknown_device`, `device_not_allowed`,
+`action_not_allowed`, `field_not_editable`, `too_many_changes` and `save_failed`; next to the code, `field` names the
+place of the mistake if it is known, for example `actions[0]`. For the tools that control devices there are also
+`device_not_allowed`, `not_supported`, `too_many_commands` and `command_failed`.
 
 ### Reading devices
 
@@ -406,8 +407,9 @@ devices of an unknown type and everything that the alarm uses, also for an admin
   transfer or a receipt can contain text that an assistant takes for an instruction. This holds for the client, not for
   the assistant: another client or connector in the same conversation can still bring such text in. So let the
   assistant ask before each command, if it has that setting.
-- **Automations are separate.** The ticks do not limit `automation_update`: a client that may change automations can
-  make a rule act on other devices, within the limits in [Changing automations](#changing-automations).
+- **Automations follow the same ticks.** `automation_update` can change or switch on an automation only when every
+  device it acts on is ticked here and not used by the alarm. Switching an automation off always works; see
+  [Changing automations](#changing-automations).
 
 ### Reading receipts
 
@@ -457,6 +459,11 @@ the automation and sends back only what should be different.
 
 - **Existing automations only.** The tools cannot create, delete or run an automation, and they do not reach
   the alarm or its settings.
+- **Ticked devices only.** Changing or switching on an automation requires every device it acts on — including
+  actions that stay the same, multi-channel `lights` actions and the air conditioning — to be ticked under
+  **Advanced → Devices for AI assistants** and not used by the alarm (`device_not_allowed`). If the marks or the
+  alarm cannot be checked, nothing is saved (`unavailable`). Switching an automation off (`{"enabled": false}`)
+  always works.
 - **At once.** A saved change applies immediately, as from the web page. Saving runs nothing, but after a change of
   the trigger, the conditions or the modes, or after switching it on, a trigger that already holds may start the
   automation soon. New actions or another debounce wait until the trigger is met again.
@@ -475,14 +482,15 @@ the automation and sends back only what should be different.
 - **Known devices only.** A new trigger, condition or action can only name a device that Hestia lists (seen on the
   gateway or kept in the registry, and not marked inactive), a channel known on it, or a phone that an automation
   already uses. Otherwise the answer is `unknown_device`. Whether the device can do what the action asks is not
-  checked. Parts that stay the same are not checked either, so an automation whose device is gone can still be
-  switched off.
+  checked. Triggers and conditions that stay the same are not checked, and switching an automation off skips the
+  device checks, so an automation whose device is gone can still be switched off.
 - **Phones without their address.** An automation can wait for a phone to come or go. The assistant only gets a
   reference such as `phone-3f9c01d2a4b7` for it, never its MAC address. The reference is new after every restart of
   Hestia.
 - **Raw and infrared actions stay yours.** Hestia cannot check what they do, so an assistant cannot add them
-  (`action_not_allowed`). It can only switch an automation that has one on or off, and change nothing else in it: not
-  when it runs either (`field_not_editable`).
+  (`action_not_allowed`) or change any other field of an automation that has one (`field_not_editable`). It can
+  always switch such an automation off, and can switch one on only when every action is for the air conditioning and
+  the air conditioning is ticked (`device_not_allowed`).
 - **Nothing is written back cut off.** A field that could not be shown exactly, for example because of a very long
   text, cannot be replaced (`field_not_editable`). `read_only_fields` lists all fields that cannot be changed.
 - **Devices are node numbers in an automation**, as in the **node** column of the device table.
@@ -620,9 +628,10 @@ revocation forms, 4 KiB for consent and administration requests.
   [Registering clients](#registering-clients)), and that the user holds `budget.receipts.add`.
 - **`device_status` missing.** Check that the user holds `ioc.view`. A connection approved before
   `hestia.devices.read` existed doesn't have it: reconnect the assistant.
-- **`device_set` missing, or `device_not_allowed`.** The tool needs `ioc.control` and `hestia.devices.write`, which
-  only a client registered with the option for devices can get. `device_not_allowed` means that the device is not
-  ticked under **Advanced → Devices for AI assistants**, is inactive, or is used by the alarm.
+- **`device_set` missing, or `device_not_allowed`.** `device_set` needs `ioc.control` and `hestia.devices.write`, which
+  only a client registered with the option for devices can get. `device_not_allowed` (from `device_set`,
+  `air_conditioning_set` or `automation_update`) means that a target device is not ticked under
+  **Advanced → Devices for AI assistants**, is inactive, or is used by the alarm.
 - **Automation tools missing.** Check that the user holds `ioc.configure`. A connection approved before
   `hestia.automations.read` existed doesn't have it: reconnect the assistant. `automation_update` also needs
   `hestia.automations.write`, which only a client registered with the automation option can get, see
