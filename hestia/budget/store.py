@@ -1,6 +1,9 @@
 """Atomic snapshots on the existing Hestia SQLite engine, without session secrets."""
 from __future__ import annotations
 
+from collections import Counter
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from datetime import date
 import json
 import logging
@@ -9,10 +12,8 @@ import re
 import time
 from types import MappingProxyType
 import uuid
-from collections import Counter
-from contextlib import contextmanager, suppress
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import bindparam, delete, func, insert, select, text, update
 
 from .. import authz, store_sql
 from ..db import BudgetAccount as Account, BudgetConnection as Connection, BudgetConsent as Consent
@@ -25,7 +26,14 @@ from . import analytics_core as core
 from .account_holder import HOLDER_META_PREFIX, holder_meta_key, load_holders, parse_holder
 from .account_metadata import BudgetMetadataError, apply_account_metadata
 from .balance_history import record_day
-from .bank_metadata import apply_bank_metadata
+from .bank_metadata import (
+    BankMetadataPlan,
+    PreparedBankMetadata,
+    apply_bank_metadata,
+    apply_planned_bank_metadata,
+    plan_bank_metadata,
+    prepare_bank_metadata,
+)
 from .ingress_credential import verify_bound_credential
 from .client import _reject_constant, _unique_error_fields, safe_http_status, safe_provider_error
 from .analytics_reconcile import reconcile_transfers
@@ -290,6 +298,188 @@ def _effective_date(tx):
 
 def _covered(stamp, window):
     return window is None or stamp is None or window[0] <= stamp <= window[1]
+
+
+@dataclass(frozen=True)
+class _PreparedTx:
+    ref: str | None
+    ledger_ref: str | None
+    effective_date: str | None
+    payload_json: str
+    fingerprint: str | None
+
+
+@dataclass(frozen=True)
+class _PreparedObservation:
+    balances_json: str | None
+    transactions: tuple[_PreparedTx, ...] | None
+    metadata: PreparedBankMetadata | None
+
+
+@dataclass(frozen=True)
+class _TransactionPlan:
+    account_id: str
+    delete_unresolved_ordinals: tuple[int, ...]
+    insert_unresolved: tuple[dict[str, object], ...]
+    insert_transactions: tuple[dict[str, object], ...]
+    update_transactions: tuple[dict[str, object], ...]
+
+
+@dataclass(frozen=True)
+class _AccountImportPlan:
+    transactions: _TransactionPlan | None
+    metadata: BankMetadataPlan | None
+
+
+def _prepare_observations(observations) -> dict[str, _PreparedObservation]:
+    """Serialize payloads, compute ledger fingerprints, and validate metadata before acquiring the write lock."""
+    prepared = {}
+    for observation in observations:
+        balances = getattr(observation, "balances", None)
+        balances_json = (
+            _json(balances)
+            if balances is not None and getattr(observation, "balances_error", None) is None
+            else None
+        )
+        meta = prepare_bank_metadata(getattr(observation, "bank_metadata", None))
+        meta_refs = {entry[0] for entry in meta.entries} if meta is not None else frozenset()
+        txs = getattr(observation, "transactions", None)
+        prepared_txs = None
+        if txs is not None and getattr(observation, "transactions_error", None) is None:
+            items = []
+            for tx in txs:
+                ledger_ref = _ledger_reference(tx)
+                fp = core.financial_fingerprint(tx) if ledger_ref is not None and ledger_ref in meta_refs else None
+                items.append(_PreparedTx(tx["entry_reference"], ledger_ref, _effective_date(tx), _json(tx), fp))
+            prepared_txs = tuple(items)
+        prepared[observation.identification_hash] = _PreparedObservation(balances_json, prepared_txs, meta)
+    return prepared
+
+
+def _projection_stamp(session, owner: str):
+    return session.execute(
+        text("SELECT generation, revision FROM budget_projection_revisions WHERE owner = :owner"),
+        {"owner": owner},
+    ).one_or_none()
+
+
+def _plan_transactions(session, account_id: str, prepared_txs: tuple[_PreparedTx, ...], now, window):
+    covered_unresolved = []
+    kept = []
+    for row_ordinal, row_payload_json in session.execute(
+        select(Unresolved.ordinal, Unresolved.payload_json)
+        .where(Unresolved.account_id == account_id)
+        .order_by(Unresolved.ordinal)
+    ):
+        payload = json.loads(row_payload_json)
+        if _covered(_effective_date(payload), window):
+            covered_unresolved.append((row_ordinal, row_payload_json))
+        else:
+            kept.append((row_ordinal, payload, _json(payload)))
+    ordinal = max((item[0] for item in kept), default=-1) + 1
+    kept_payloads = {item[2] for item in kept}
+    kept_refs = Counter(filter(None, (_ledger_reference(item[1]) for item in kept)))
+    incoming = [ptx for ptx in prepared_txs
+                if not (ptx.ref is not None and not _covered(ptx.effective_date, window)
+                        and ptx.payload_json in kept_payloads)]
+    references = kept_refs + Counter(ptx.ledger_ref for ptx in incoming if ptx.ledger_ref is not None)
+    incoming_refs = sorted({ptx.ref for ptx in incoming if ptx.ref is not None})
+    existing_by_ref = {}
+    for offset in range(0, len(incoming_refs), 400):
+        chunk = incoming_refs[offset:offset + 400]
+        for ref, payload_json, uncertain, source, api_observed_at, observed_at in session.execute(
+            select(Transaction.entry_reference, Transaction.payload_json, Transaction.uncertain,
+                   Transaction.source, Transaction.api_observed_at, Transaction.observed_at)
+            .where(Transaction.account_id == account_id, Transaction.entry_reference.in_(chunk))
+        ):
+            existing_by_ref[ref] = (payload_json, bool(uncertain), source, api_observed_at, observed_at)
+    state_by_ref = {ref: (*row, None) for ref, row in existing_by_ref.items()}
+    new_unresolved = []
+    for ptx in incoming:
+        ref = ptx.ref
+        current = None if ref is None else state_by_ref.get(ref)
+        conflict = ref is not None and references[ref] > 1
+        if (not conflict and ptx.ledger_ref is not None and current is not None
+                and current[1] and window is not None
+                and not _covered(_effective_date(json.loads(current[0])), window)):
+            conflict = True
+        if conflict:
+            if current is None:
+                state_by_ref[ref] = (ptx.payload_json, True, "api", now, now, None)
+            else:
+                state_by_ref[ref] = (current[0], True, current[2], now, current[4], None)
+        if conflict or ptx.ledger_ref is None:
+            new_unresolved.append((ordinal, ptx.payload_json))
+            ordinal += 1
+            continue
+        if current is not None and current[:3] == (ptx.payload_json, False, "api") and current[3] is not None:
+            state_by_ref[ref] = (*current[:5], ptx.fingerprint)
+        else:
+            state_by_ref[ref] = (ptx.payload_json, False, "api", now, now, ptx.fingerprint)
+    same_unresolved = covered_unresolved == new_unresolved
+    delete_unresolved_ordinals = () if same_unresolved else tuple(item[0] for item in covered_unresolved)
+    insert_unresolved = (
+        () if same_unresolved
+        else tuple({"account_id": account_id, "ordinal": ord_num, "payload_json": payload_json, "observed_at": now}
+                   for ord_num, payload_json in new_unresolved)
+    )
+    insert_tx, update_tx, canonical_fp = [], [], {}
+    for ref, state in state_by_ref.items():
+        payload_json, uncertain, source, api_obs, obs_at, fp = state
+        if fp is not None:
+            canonical_fp[ref] = (uncertain, fp)
+        elif uncertain:
+            canonical_fp[ref] = (True, None)
+        prior = existing_by_ref.get(ref)
+        if prior is None:
+            insert_tx.append({"account_id": account_id, "entry_reference": ref, "payload_json": payload_json,
+                              "observed_at": obs_at, "uncertain": uncertain, "source": source,
+                              "api_observed_at": api_obs})
+        elif prior != state[:5]:
+            update_tx.append({"b_account_id": account_id, "b_entry_reference": ref, "payload_json": payload_json,
+                              "observed_at": obs_at, "uncertain": uncertain, "source": source,
+                              "api_observed_at": api_obs})
+    return (
+        _TransactionPlan(account_id, delete_unresolved_ordinals, insert_unresolved, tuple(insert_tx), tuple(update_tx)),
+        canonical_fp,
+    )
+
+
+def _plan_account_import(session, account_id: str, prepared_obs: _PreparedObservation, now, window) -> _AccountImportPlan:
+    tx_plan, canonical_fp = (
+        _plan_transactions(session, account_id, prepared_obs.transactions, now, window)
+        if prepared_obs.transactions is not None else (None, {})
+    )
+    meta_plan = (
+        plan_bank_metadata(session, account_id, prepared_obs.metadata, canonical_fp,
+                           source="api", observed_at=now, skip_timestamp_only=True)
+        if prepared_obs.metadata is not None else None
+    )
+    return _AccountImportPlan(tx_plan, meta_plan)
+
+
+def _apply_transaction_plan(session, plan: _TransactionPlan) -> None:
+    conn = session.connection()
+    for offset in range(0, len(plan.delete_unresolved_ordinals), 400):
+        chunk = plan.delete_unresolved_ordinals[offset:offset + 400]
+        conn.execute(
+            delete(Unresolved).where(Unresolved.account_id == plan.account_id, Unresolved.ordinal.in_(chunk))
+        )
+    if plan.insert_unresolved:
+        conn.execute(insert(Unresolved), list(plan.insert_unresolved))
+    if plan.insert_transactions:
+        conn.execute(insert(Transaction), list(plan.insert_transactions))
+    if plan.update_transactions:
+        stmt = (
+            update(Transaction)
+            .where(Transaction.account_id == bindparam("b_account_id"),
+                   Transaction.entry_reference == bindparam("b_entry_reference"))
+            .values(payload_json=bindparam("payload_json"), observed_at=bindparam("observed_at"),
+                    uncertain=bindparam("uncertain"), source=bindparam("source"),
+                    api_observed_at=bindparam("api_observed_at"))
+        )
+        conn.execute(stmt, list(plan.update_transactions))
+    session.flush()
 
 
 # Shared request-limit state as a delegate sees it (#413): no timing, deadline, or suspension.
@@ -739,10 +929,31 @@ class BudgetStore:
             raise BudgetStoreError(_SELECTION_CHANGED)
         return accounts
 
+    def _plan_snapshot_unlocked(self, connection_id, prepared, now, window):
+        with self.sessions() as session:
+            session.execute(text("BEGIN"))
+            connection = session.get(Connection, connection_id)
+            if connection is None:
+                return None, None, {}
+            stamp = _projection_stamp(session, connection.owner)
+            plans = {}
+            for account_id, id_hash in session.execute(
+                select(Account.id, Account.identification_hash).where(
+                    Account.connection_id == connection_id, Account.owner == connection.owner,
+                    Account.enabled, Account.configured, Account.closed.is_(False),
+                )
+            ):
+                obs_prep = prepared.get(id_hash)
+                if obs_prep is not None:
+                    plans[account_id] = _plan_account_import(session, account_id, obs_prep, now, window)
+            return connection.owner, stamp, plans
+
     def commit_snapshot(self, connection_id, snapshot, *, attempt_id=None, expected_version=None,
                         expected_selection=None):
         window = _snapshot_window(snapshot)
         now = self.clock()
+        prepared = _prepare_observations(snapshot.accounts)
+        planned_owner, planned_stamp, plans = self._plan_snapshot_unlocked(connection_id, prepared, now, window)
         with self.transaction() as session:
             row = session.get(Connection, connection_id)
             if row is None or not row.enabled:
@@ -758,14 +969,20 @@ class BudgetStore:
                 account = accounts[error.identification_hash]
                 # A global resource cap can skip an account without any HTTP.
                 account.last_error = safe_error(error.code)
+            stale_plan = planned_owner != row.owner or planned_stamp != _projection_stamp(session, row.owner)
             completed, errors = 0, len(snapshot.errors)
             for observation in snapshot.accounts:
-                good, bad = self._import_account(session, accounts[observation.identification_hash],
-                                               observation, now, attempt_id, window)
+                account = accounts[observation.identification_hash]
+                obs_prep = prepared[observation.identification_hash]
+                plan = (_plan_account_import(session, account.id, obs_prep, now, window)
+                        if stale_plan else plans[account.id])
+                good, bad = self._import_account(session, account, observation, now, attempt_id, window,
+                                                 obs_prep=obs_prep, tx_plan=plan.transactions)
                 completed += good
                 errors += bad
-                apply_bank_metadata(session, accounts[observation.identification_hash].id,
-                                    getattr(observation, "bank_metadata", None), source="api", observed_at=now)
+                if obs_prep.metadata is not None:
+                    apply_planned_bank_metadata(session, account.id, obs_prep.metadata, plan.metadata,
+                                                source="api", observed_at=now)
             row.valid_until = snapshot.valid_until
             codes = {safe_error(getattr(observation, op + "_error")) for observation in snapshot.accounts
                      for op in OPERATIONS if getattr(observation, op + "_error", None) is not None}
@@ -854,7 +1071,8 @@ class BudgetStore:
         component.failures += 1
         component.attempt_id, component.lease_until = None, None
 
-    def _apply_component(self, session, account, observation, operation, now, attempt_id, window=None):
+    def _apply_component(self, session, account, observation, operation, now, attempt_id, *,
+                         balances_json=None, tx_plan=None):
         data = getattr(observation, operation)
         error = getattr(observation, operation + "_error", None)
         if data is None and error is None:
@@ -873,10 +1091,10 @@ class BudgetStore:
             self._component_error(component, safe_error(error), getattr(observation, operation + "_diagnostic", None))
             return 0, 1
         if operation == "balances":
-            account.balances_json = _json(data)
+            account.balances_json = balances_json
             record_day(session, account.id, data, now)
         else:
-            self._import_transactions(session, account, data, now, window)
+            _apply_transaction_plan(session, tx_plan)
         component.last_success, component.last_error, component.failures = now, None, 0
         set_diagnostic(component)
         component.attempt_id, component.lease_until = None, None
@@ -894,9 +1112,13 @@ class BudgetStore:
             if existing is not None:
                 session.delete(existing)
 
-    def _import_account(self, session, account, observation, now, attempt_id, window=None):
-        results = [self._apply_component(session, account, observation, operation, now, attempt_id, window)
-                   for operation in OPERATIONS]
+    def _import_account(self, session, account, observation, now, attempt_id, window=None, *,
+                        obs_prep: _PreparedObservation, tx_plan: _TransactionPlan | None):
+        results = [
+            self._apply_component(session, account, observation, operation, now, attempt_id,
+                                  balances_json=obs_prep.balances_json, tx_plan=tx_plan)
+            for operation in OPERATIONS
+        ]
         saved = {operation: good == 1 for operation, (good, _) in zip(OPERATIONS, results)}
         self._record_ledger_coverage(session, account.id, observation, saved, now, window)
         completed = sum(good for good, _ in results)
@@ -913,75 +1135,6 @@ class BudgetStore:
             if observed is not None:
                 account.observed_at = observed if account.observed_at is None else max(account.observed_at, observed)
         return completed, errors
-
-    def _import_transactions(self, session, account, transactions, now, window=None):
-        kept = []
-        for row in session.scalars(select(Unresolved).where(Unresolved.account_id == account.id)):
-            payload = json.loads(row.payload_json)
-            if _covered(_effective_date(payload), window):
-                session.delete(row)
-            else:
-                kept.append((row.ordinal, payload))
-        session.flush()
-        ordinal = max((item[0] for item in kept), default=-1) + 1
-        kept_payloads = {_json(payload) for _, payload in kept}
-        kept_refs = Counter(filter(None, (_ledger_reference(payload) for _, payload in kept)))
-        incoming = [tx for tx in transactions
-                    if not (tx["entry_reference"] is not None and not _covered(_effective_date(tx), window)
-                            and _json(tx) in kept_payloads)]
-        references = kept_refs + Counter(filter(None, map(_ledger_reference, incoming)))
-        incoming_refs = sorted({tx["entry_reference"] for tx in incoming if tx["entry_reference"] is not None})
-        existing_by_ref = {}
-        for offset in range(0, len(incoming_refs), 400):
-            chunk = incoming_refs[offset:offset + 400]
-            for row in session.scalars(select(Transaction).where(
-                Transaction.account_id == account.id, Transaction.entry_reference.in_(chunk),
-            )):
-                existing_by_ref[row.entry_reference] = row
-        for tx in incoming:
-            conflict = tx["entry_reference"] is not None and references[tx["entry_reference"]] > 1
-            ordinal = self._import_transaction(
-                session, account.id, tx, conflict, ordinal, now, window, existing_by_ref,
-            )
-        session.flush()
-
-    @staticmethod
-    def _uncertain_outside_window(existing, window):
-        if existing is None or not existing.uncertain or window is None:
-            return False
-        return not _covered(_effective_date(json.loads(existing.payload_json)), window)
-
-    @staticmethod
-    def _import_transaction(session, account_id, tx, conflict, ordinal, now, window, existing_by_ref):
-        ref = tx["entry_reference"]
-        existing = None if ref is None else existing_by_ref.get(ref)
-        if not conflict and _ledger_reference(tx) is not None and BudgetStore._uncertain_outside_window(existing, window):
-            conflict = True
-        if conflict:
-            prior = existing
-            if prior is None:
-                # A durable uncertain head also protects references that have
-                # never had a canonical entry from an older offline backfill.
-                prior = Transaction(account_id=account_id, entry_reference=ref,
-                                    payload_json=_json(tx), observed_at=now, uncertain=True,
-                                    source="api", api_observed_at=now)
-                session.add(prior)
-                existing_by_ref[ref] = prior
-            prior.uncertain, prior.api_observed_at = True, now
-        if conflict or _ledger_reference(tx) is None:
-            session.add(Unresolved(account_id=account_id, ordinal=ordinal,
-                                   payload_json=_json(tx), observed_at=now))
-            return ordinal + 1
-        if existing is None:
-            added = Transaction(account_id=account_id, entry_reference=ref,
-                                payload_json=_json(tx), observed_at=now, uncertain=False,
-                                source="api", api_observed_at=now)
-            session.add(added)
-            existing_by_ref[ref] = added
-        else:
-            existing.payload_json, existing.observed_at, existing.uncertain = _json(tx), now, False
-            existing.source, existing.api_observed_at = "api", now
-        return ordinal
 
     def import_snapshot(self, config, snapshot):
         """Add offline history without touching API state or scheduling."""
