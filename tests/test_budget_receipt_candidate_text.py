@@ -8,8 +8,9 @@ import json
 import unittest
 
 from hestia import api_contract, db
-from hestia.budget.receipt_bank_text import private_text
+from hestia.budget.receipt_bank_text import payment_titles, private_text
 from hestia.budget.receipt_store import BudgetReceiptStore
+from hestia.budget.receipt_transaction_search import ReceiptTransactionSearch
 from tests import test_budget_receipts as fixtures
 from tests.test_budget_analytics_core import payload
 from tests.test_budget_receipt_account_label import _OLD_CANDIDATE_KEYS
@@ -50,16 +51,85 @@ class SuggestionTextTests(ReceiptMatchCase):
 
     def test_long_numbers_are_masked_and_a_missing_text_is_left_out(self):
         receipt = self.add_receipt()
-        self.add_card(amount="42.91", creditor_name=f"{_SHOP} 12345678",
-                      remittance_information=["Zakup", "karta 123456789"])
-        self.assertEqual(self.suggestion(receipt), (None, f"{_SHOP} ••••", "Zakup\nkarta ••••"))
+        self.add_card(amount="42.91", creditor_name=f"{_SHOP} 1234 5678",
+                      remittance_information=["Zakup 2026-12-23 12:34", "karta 4111 1111 1111 1234 Sklep"])
+        self.assertEqual(
+            self.suggestion(receipt),
+            (None, f"{_SHOP} ••••", "Zakup 2026-12-23 12:34\nkarta •••• Sklep"),
+        )
         self.change_transaction("a", "card-charge", creditor_name=None, remittance_information=[" "])
         candidate, = self.candidates(receipt)
         self.assertEqual(set(candidate), _OLD_CANDIDATE_KEYS)
 
-    def test_a_text_is_hidden_as_a_whole_for_many_digits_and_never_too_long(self):
-        for value, shown in (("Zakup 2026-12-23 12:34", "[usunięto]"), ("x" * 241, "x" * 240), (" \u200b ", None),
-                             ("\u200b" + _SHOP, _SHOP)):
+    def test_grouped_numbers_dates_invoices_and_adversarial_boundaries(self):
+        cases = (
+            # Grouped 8-11 digit account numbers and masked cards are replaced inline with ••••.
+            ("A/C 1234 5678", "A/C ••••"),
+            ("NRB 12 3456 7890", "NRB ••••"),
+            ("Ref 1234-5678, Sklep", "Ref ••••, Sklep"),
+            ("Ref 1234.5678", "Ref ••••"),
+            ("A/C ١٢٣٤ ٥٦٧٨", "A/C ••••"),
+            ("Sklep Max 1234 5678", "Sklep Max ••••"),
+            ("Płatność kartą 4111 1111 1111 1234 Sklep ABC", "Płatność kartą •••• Sklep ABC"),
+            ("Sklep ABC karta 411111******1234 DATA 2026-12-23", "Sklep ABC karta •••• DATA 2026-12-23"),
+            ("Sklep ABC karta 4111 xxxx xxxx 1234", "Sklep ABC karta ••••"),
+            ("Przelew PL61 1090 1014 0000 0712 1981 2874 Czynsz", "Przelew •••• Czynsz"),
+            ("Przelew GB82 WEST 1234 5698 7654 32 Czynsz", "Przelew •••• Czynsz"),
+            # Malformed / non-IBAN prefixes fall through cleanly to digit masking or plain text.
+            ("Kod PL12 krótki i ZZ12345678", "Kod PL12 krótki i ZZ••••"),
+            ("Kod XX12345678", "Kod ••••"),
+            ("Glued PL00109010140000071219812874Z", "Glued PL••••Z"),
+            ("Glued valid PL61109010140000071219812874Z", "Glued valid ••••Z"),
+            ("Bad IBAN GB00 WEST 1234 5698 7654 32", "Bad IBAN GB00 WEST ••••"),
+            ("Bad char GB82 WES! 1234 5698 7654 32", "Bad char GB82 WES! ••••"),
+            ("Bad mask GB82 1234 1234 5698 7654 32", "Bad mask GB••••"),
+            ("WordPL61 1090 1014 0000 0712 1981 2874", "WordPL••••"),
+            ("End P", "End P"),
+            # Standalone dates (2000-2099), times, decimal currency amounts, valid NIPs, and slash invoices stay readable.
+            ("Zakup 2026-12-23 12:34", "Zakup 2026-12-23 12:34"),
+            ("Zakup 2026-12-23T12:34:56, 42,91 PLN", "Zakup 2026-12-23T12:34:56, 42,91 PLN"),
+            ("Zakup dnia 23.12.2026 kwota EUR 19.99", "Zakup dnia 23.12.2026 kwota EUR 19.99"),
+            ("Waluta PLN 12.12.2026", "Waluta PLN 12.12.2026"),
+            ("Faktura FV/2026/12/0045 z dnia 23/12/2026", "Faktura FV/2026/12/0045 z dnia 23/12/2026"),
+            ("FV 1234/2026 Sklep Max 2026-12-23", "FV 1234/2026 Sklep Max 2026-12-23"),
+            ("Okres 2026-12-01 do 2026-12-31", "Okres 2026-12-01 do 2026-12-31"),
+            ("Sprzedawca NIP: 779-10-11-327 z dnia 23-12-2026", "Sprzedawca NIP: 779-10-11-327 z dnia 23-12-2026"),
+            # Invalid or overlapping calendar dates and out-of-range years are not exempt.
+            ("Ref 2026-02-29 i 29.02.2026", "Ref •••• i ••••"),
+            ("Ref 1999-12-23 i 2100-12-23", "Ref •••• i ••••"),
+            ("Ref 2026-12-2026", "Ref ••••"),
+            # Condition 1: Dates, times, amounts, and NIPs are NOT exempt when adjacent to digits or card-mask tokens.
+            ("Karta 4111 2026-12-23 1234 Sklep", "Karta •••• Sklep"),
+            ("Karta 2026-12-23 1234 Sklep", "Karta •••• Sklep"),
+            ("Karta 4111****2026-12-23 Sklep", "Karta •••• Sklep"),
+            ("Karta 2026-12-23*1234 Sklep", "Karta •••• Sklep"),
+            ("Karta xxxx 2026-12-23 Sklep", "Karta •••• Sklep"),
+            ("Karta 2026-12-23 xxxx Sklep", "Karta •••• Sklep"),
+            ("Karta 4111x2026-12-23 Sklep", "Karta •••• Sklep"),
+            ("Karta 2026-12-23 2026-12-24 Sklep", "Karta •••• Sklep"),
+            ("Karta 2026-12-23 12:34 5678 Sklep", "Karta •••• Sklep"),
+            ("4111 1111 1111 1111,00 PLN", "•••• PLN"),
+            ("NIP: 779-10-11-327 1234", "NIP: ••••"),
+            # Condition 2: Ambiguous 12+ digit lines and cross-line wrapped secrets fail closed to [usunięto].
+            ("4111 abc 1111 def 1111", "[usunięto]"),
+            ("١٢٣٤ abc ٥٦٧٨ def ٩٠١٢", "[usunięto]"),
+            ("4111/1111/1111/1234", "[usunięto]"),
+            ("4111/1111/1111 1234", "[usunięto]"),
+            ("1234 5678 / 9012", "[usunięto]"),
+            ("23/12/2026 5678", "[usunięto]"),
+            ("Zakup 4711\n4111 abc 1111 def 1111\nDziękujemy", "Zakup 4711\n[usunięto]\nDziękujemy"),
+            ("4111\n1111\n1111\n1234", "[usunięto]\n[usunięto]\n[usunięto]\n[usunięto]"),
+            ("PL61 10\n90 1014\n0000 07\n12 1981\n2874", "\n".join(["[usunięto]"] * 5)),
+            # Length cap, oversized inputs, and invisible-only inputs.
+            ("x" * 241, "x" * 240),
+            ("a" * 236 + "\n4111 abc 1111 def 1111", "a" * 236),
+            ("a" * 229 + "\n4111 abc 1111 def 1111", "a" * 229 + "\n[usunięto]"),
+            ("x" * 600, None),
+            ("a\n" * 505, None),
+            (" \u200b ", None),
+            ("\u200b" + _SHOP, _SHOP),
+        )
+        for value, shown in cases:
             with self.subTest(value=value):
                 self.assertEqual(private_text(value), shown)
 
@@ -69,6 +139,24 @@ class SuggestionTextTests(ReceiptMatchCase):
         plain = BudgetReceiptStore(self.sessions, clock=lambda: self.now, cursor_secret=b"synthetic-only")
         candidate, = plain.detail("owner", receipt)["candidates"]
         self.assertEqual(set(candidate), _OLD_CANDIDATE_KEYS)
+        self.assertEqual(payment_titles({"title": "Zakup 4711"}), ["Zakup 4711"])
+
+    def test_manual_transaction_search_uses_same_grouped_redaction_and_date_rules(self):
+        receipt = self.add_receipt()
+        self.add_card(
+            amount="42.91",
+            creditor_name=f"{_SHOP} A/C 1234 5678",
+            remittance_information=["Zakup 2026-12-23 12:34", "FV/2026/12/0045"],
+        )
+        picker = ReceiptTransactionSearch(self.sessions, clock=lambda: self.now, cursor_secret=b"synthetic-only")
+        found = picker.search_transactions("owner", {"receipt_id": receipt, "query": "2026-12-23"},
+                                           include_picker_details=True)
+        item, = found["items"]
+        self.assertEqual(item["counterparty"], f"{_SHOP} A/C ••••")
+        self.assertEqual(item["title"], "Zakup 2026-12-23 12:34\nFV/2026/12/0045")
+        not_leaked = picker.search_transactions("owner", {"receipt_id": receipt, "query": "5678"},
+                                                include_picker_details=True)
+        self.assertEqual(not_leaked["items"], [])
 
 
 class ContractVersionTests(unittest.IsolatedAsyncioTestCase):
