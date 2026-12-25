@@ -13,7 +13,7 @@ export interface paths {
         };
         /**
          * Enrolled presence devices with last report and silent flag
-         * @description Requires a session with alarm.control and system.manage_users. Includes silent enrollments. Available from 0.94.0.
+         * @description Requires a session with alarm.control and system.manage_users. Includes silent enrollments. Available from 0.94.0. From 0.128.0, a member with alarm.view or presence.report receives only their own phones as AlarmOwnDevicesPage.
          */
         get: operations["listAlarmPresenceDevices"];
         put?: never;
@@ -3578,6 +3578,30 @@ export interface components {
              */
             ok: true;
         };
+        /** AlarmOwnDevicesPage */
+        AlarmOwnDevicesPage: {
+            /** Devices */
+            devices: components["schemas"]["AlarmOwnPresenceDevice"][];
+            /**
+             * Own Only
+             * @constant
+             */
+            own_only: true;
+        };
+        /**
+         * AlarmOwnPresenceDevice
+         * @description One of the signed-in member's own enrolled presence devices (contract 0.128.0).
+         */
+        AlarmOwnPresenceDevice: {
+            /** Counted */
+            counted: boolean;
+            /** Credential Ending */
+            credential_ending: boolean;
+            /** Credential Ends At */
+            credential_ends_at: number;
+            /** Device Name */
+            device_name: string;
+        };
         /**
          * AlarmPresenceDevice
          * @description One enrolled presence device (contract 0.94.0). No coordinates; no credential material.
@@ -3590,7 +3614,7 @@ export interface components {
             credential_ending?: boolean;
             /**
              * Credential Ends At
-             * @description Epoch seconds of the credential's hard limit, which neither use nor rotation extends. After it the device can report only with a new credential: unpair it and pair it again. Omitted before 0.107.0.
+             * @description Epoch seconds of the earlier of the credential's sliding limit (90 days without use) and hard limit (180 days). After it the device can report only with a new credential: unpair it and pair it again. Omitted before 0.107.0.
              */
             credential_ends_at?: number;
             /**
@@ -11449,6 +11473,11 @@ export interface components {
         MeCapabilities: {
             /** Actor Tag */
             actor_tag: string | null;
+            /**
+             * Alarm Own Devices
+             * @description Whether GET /api/alarm/devices answers this session with at least its own enrolled presence devices. Sent only from 0.128.0.
+             */
+            alarm_own_devices?: boolean;
             /** @description Delegated budget.* grants on the actor's sole target ledger, or null. Sent only when X-Hestia-Contract-Version is 0.87.0 or later; older or absent versions omit the key. */
             delegated_budget?: components["schemas"]["DelegatedBudgetCapabilities"] | null;
             delegated_receipts: components["schemas"]["DelegatedReceiptCapabilities"] | null;
@@ -12042,7 +12071,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AlarmDevicesPage"];
+                    "application/json": components["schemas"]["AlarmDevicesPage"] | components["schemas"]["AlarmOwnDevicesPage"];
                 };
             };
             /** @description invalid contract version */
@@ -25768,7 +25797,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Request delegated_budget from 0.87.0. An omitted, invalid, or unsupported version omits the field. From 0.95.0, delegated_budget adds can_edit and may list budget.edit. */
+                /** @description Request delegated_budget from 0.87.0. An omitted, invalid, or unsupported version omits the field. From 0.95.0, delegated_budget adds can_edit and may list budget.edit. Request alarm_own_devices from 0.128.0 in the same way. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

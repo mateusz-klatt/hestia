@@ -360,7 +360,7 @@ _ROUTE_MIN_ROLE = {
     ("POST", _PATH_ALARM_ACK_ALL): _ADMIN,
     ("POST", api_contract.ALARM_PUSH_PATH): _ADMIN,
     ("DELETE", api_contract.ALARM_PUSH_PATH): _ADMIN,
-    ("GET", api_contract.ALARM_DEVICES_PATH): _ADMIN,
+    ("GET", api_contract.ALARM_DEVICES_PATH): _OPERATOR,
     ("POST", api_contract.ALARM_DEVICES_UNENROLL_PATH): _ADMIN,
     ("POST", api_contract.ALARM_MEMBERS_LEAVE_OUT_PATH): _ADMIN,
     ("GET", api_contract.PRESENCE_HISTORY_PATH): _ADMIN,
@@ -486,11 +486,13 @@ _OWNER_ONLY_ROUTES = frozenset({
 
 
 _ALARM_MANAGER_CONTROL = "alarm.control + system.manage_users"
+_ALARM_DEVICES_VIEW = "alarm.control + system.manage_users or alarm.view or presence.report"
 _EVENT_STREAM = "ioc.view or alarm.view"
 _MCP_CLIENTS = "system.manage_users or " + mcp_oauth.PERMISSION_CONNECT
 _ANY_OF = {
     _EVENT_STREAM: ("ioc.view", alarm.PERMISSION_VIEW),
     _MCP_CLIENTS: ("system.manage_users", mcp_oauth.PERMISSION_CONNECT),
+    _ALARM_DEVICES_VIEW: (_ALARM_MANAGER_CONTROL, alarm.PERMISSION_VIEW, alarm.PERMISSION_REPORT),
 }
 _FIXED_REQUIREMENTS = {
     ("GET", "/api/audit"): "system.audit.view",
@@ -542,8 +544,9 @@ def _operation_requirement(method: str, path: str, floor: str) -> str:
         return alarm.PERMISSION_VIEW
     if path in (_PATH_ALARM_MODE, _PATH_ALARM_ACK, _PATH_ALARM_ACK_ALL):
         return alarm.PERMISSION_CONTROL
-    if path in (api_contract.ALARM_DEVICES_PATH, api_contract.ALARM_DEVICES_UNENROLL_PATH,
-                api_contract.ALARM_MEMBERS_LEAVE_OUT_PATH) or (
+    if path == api_contract.ALARM_DEVICES_PATH:
+        return _ALARM_DEVICES_VIEW
+    if path in (api_contract.ALARM_DEVICES_UNENROLL_PATH, api_contract.ALARM_MEMBERS_LEAVE_OUT_PATH) or (
         path == _PATH_ALARM_SETTINGS and method == "PUT"
     ):
         return _ALARM_MANAGER_CONTROL
@@ -1203,6 +1206,8 @@ _DELEGATED_BUDGET_KEY = "delegated_budget"
 _DELEGATED_RECEIPTS_CURRENT_KEY = "_delegated_receipts_current"
 # Internal marker: the 0.95.0 projection of ``delegated_budget`` (budget.edit delegable, ``can_edit``) (#432).
 _DELEGATED_BUDGET_EDIT_KEY = "_delegated_budget_edit"
+# Internal marker: whether GET /api/alarm/devices answers this session with at least its own phones (#555).
+_ALARM_OWN_DEVICES_KEY = "_alarm_own_devices"
 
 
 def _delegated_budget_projection(permissions, budget_enabled: bool, receipts_enabled: bool) -> "dict | None":
@@ -1238,6 +1243,7 @@ def _capability_payload(actor: str, state: store_sql.AuthState) -> dict:
         if state.policy_phase == authz.POLICY_PHASE_LEGACY:
             installation = _legacy_role_permissions(state.role)
             legacy_owner = authoritative and state.role == _ADMIN
+            alarm_own_devices = state.role in (_ADMIN, _OPERATOR)
             own_permissions = store_sql._LEGACY_SELF_BUDGET_GRANTS if legacy_owner else frozenset()
             own = {
                 "permissions": sorted(own_permissions),
@@ -1247,6 +1253,11 @@ def _capability_payload(actor: str, state: store_sql.AuthState) -> dict:
             } if legacy_owner else None
         else:
             installation = authz.effective_permissions(session, actor)
+            alarm_own_devices = (
+                alarm.manager_permitted(session, actor, alarm.PERMISSION_CONTROL)
+                or alarm.permitted(session, actor, alarm.PERMISSION_VIEW)
+                or alarm.permitted(session, actor, alarm.PERMISSION_REPORT)
+            )
             active_owner = authz.is_active_budget_owner(session, actor)
             own_permissions = (
                 authz.effective_permissions(session, actor, owner=actor)
@@ -1286,6 +1297,7 @@ def _capability_payload(actor: str, state: store_sql.AuthState) -> dict:
         payload[_DELEGATED_BUDGET_KEY] = delegated_budget
     payload[_DELEGATED_BUDGET_EDIT_KEY] = delegated_edit
     payload[_DELEGATED_RECEIPTS_CURRENT_KEY] = delegated_current
+    payload[_ALARM_OWN_DEVICES_KEY] = alarm_own_devices
     return payload
 
 
@@ -1311,6 +1323,7 @@ async def _me_capabilities(request):
     delegated_budget = payload.pop(_DELEGATED_BUDGET_KEY, None)
     delegated_edit = payload.pop(_DELEGATED_BUDGET_EDIT_KEY, None)
     delegated_current = payload.pop(_DELEGATED_RECEIPTS_CURRENT_KEY, None)
+    alarm_own_devices = payload.pop(_ALARM_OWN_DEVICES_KEY, False)
     try:
         version = _contract_version(request)
     except ValueError:
@@ -1319,6 +1332,8 @@ async def _me_capabilities(request):
         edit = version >= api_contract.DELEGATED_EDIT_VERSION
         payload[_DELEGATED_BUDGET_KEY] = delegated_edit if edit else delegated_budget
         payload["delegated_receipts"] = delegated_current
+    if version >= api_contract.ALARM_OWN_DEVICES_VERSION:
+        payload["alarm_own_devices"] = alarm_own_devices
     response = _json(HTTPStatus.OK, payload)
     response.headers["Cache-Control"] = "no-store"
     return response

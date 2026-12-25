@@ -3,6 +3,7 @@ import type {
   AlarmAckAllResult,
   AlarmAckResult,
   AlarmDevicesPage,
+  AlarmOwnDevicesPage,
   AlarmDeviceUnenrollResult,
   AlarmEventsPage,
   AlarmMemberLeaveOutResult,
@@ -64,6 +65,8 @@ export const ALARM_MEMBERS_CONTRACT_VERSION = "0.104.0";
 const PRESENCE_HISTORY_CONTRACT_VERSION = "0.106.0";
 /** When each presence device's credential ends, and the journal rows of the warnings about it. */
 const ALARM_CREDENTIAL_CONTRACT_VERSION = "0.107.0";
+/** Members without system.manage_users may read their own phones from GET /api/alarm/devices (#555). */
+export const ALARM_OWN_DEVICES_CONTRACT_VERSION = "0.128.0";
 /** Optional klima.aliases on GET /api/inactive-devices when HESTIA_KLIMA_IR_ALIASES is configured. */
 const INACTIVE_KLIMA_ALIASES_CONTRACT_VERSION = "0.108.0";
 
@@ -599,9 +602,23 @@ export function saveAlarmSettings(body: AlarmSettingsRequest): Promise<AlarmSett
   return alarmMutate<AlarmSettingsResult>("alarm/settings", "PUT", body, ALARM_DEVICES_CONTRACT_VERSION);
 }
 
-/** GET `/api/alarm/devices` — requires alarm.control and system.manage_users. */
-export function fetchAlarmDevices(): Promise<AlarmDevicesPage | null> {
-  return alarmGet<AlarmDevicesPage>("alarm/devices", ALARM_CREDENTIAL_CONTRACT_VERSION);
+/** GET `/api/alarm/devices` — full list for managers, own phones only for members from 0.128.0. */
+export function fetchAlarmDevices(): Promise<AlarmDevicesPage | AlarmOwnDevicesPage | null> {
+  return alarmGet<AlarmDevicesPage | AlarmOwnDevicesPage>("alarm/devices", ALARM_OWN_DEVICES_CONTRACT_VERSION);
+}
+
+/** Probe whether the server enables `GET /api/alarm/devices` for a non-manager member (#555). */
+export async function fetchAlarmOwnDevicesAvailable(): Promise<boolean> {
+  try {
+    const response = await fetch(apiUrl("me/capabilities"), {
+      headers: { [CONTRACT_HEADER]: ALARM_OWN_DEVICES_CONTRACT_VERSION },
+    });
+    if (!response.ok) return false;
+    const data = (await response.json()) as { alarm_own_devices?: unknown };
+    return data.alarm_own_devices === true;
+  } catch {
+    return false;
+  }
 }
 
 /** POST `/api/alarm/devices/unenroll` — remove a device from the presence quorum. */

@@ -12,6 +12,7 @@ import {
   deleteRule,
   eventsUrl,
   fetchAlarmDevices,
+  fetchAlarmOwnDevicesAvailable,
   fetchAlarmEvents,
   fetchAlarmSettings,
   fetchAlarmStatus,
@@ -112,6 +113,7 @@ let canManageUsers = false;
 let canViewBudget = false;
 let canViewAlarm = false;
 let canControlAlarm = false;
+let canViewOwnAlarmDevices = false;
 let alarmHandle: AlarmHandle | null = null;
 let inactivePanel: InactivePanel | null = null;
 let assistantDevices: AssistantDevicesPanel | null = null;
@@ -273,6 +275,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
         canControl: canControlAlarm,
         canManage: canControlAlarm && canManageUsers,
         canViewSettings: canManageUsers,
+        canViewOwnDevices: canViewOwnAlarmDevices,
       },
     )
     : null;
@@ -485,6 +488,8 @@ void (async () => {
   // The alarm requires an authenticated account with alarm permissions.
   canViewAlarm = !authOff && discovered.ok && canShowAlarmUi(discovered.data.installation_permissions);
   canControlAlarm = !authOff && discovered.ok && canControlAlarmUi(discovered.data.installation_permissions);
+  canViewOwnAlarmDevices = canViewAlarm && !(canControlAlarm && canManageUsers)
+    && await fetchAlarmOwnDevicesAvailable();
   // Own ledger or a delegated one, read-only or editable (#413, #432); a server without delegated_budget keeps today's gate.
   canViewBudget = discovered.ok ? canOpenBudget(discovered.data) : discovered.status === 404;
   // Always render the user/settings chip; auth-off (me.user === null) shows a settings-only menu

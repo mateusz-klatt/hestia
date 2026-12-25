@@ -50,7 +50,8 @@ NOTICES = (AUTO_BLOCKED, AUTO_STALE, MEMBER_MISSING, AUTO_IDLE)
 # hours left. Unpairing comes first, because pairing again alone keeps the old end. The first one is for the member whose
 # phone it is, the second one for the alarm managers if that member gets no alerts.
 CREDENTIAL_ENDING = Alert("Alarm: The pairing of one of your phones ends soon. Unpair that phone in the app now, then "
-                          "pair it again. Otherwise it will stop reporting, and Auto mode may not arm.",
+                          "pair it again. Otherwise it will stop reporting, and Auto mode may not arm. Hestia's alarm "
+                          "page shows which phone it is.",
                           "hestia-alarm-credential", "credential_ending", fcm_collapses=False)
 MEMBER_CREDENTIAL_ENDING = Alert("Alarm: The pairing of a household member's phone ends soon. It must be unpaired in the "
                                  "app now, then paired again. Otherwise it will stop reporting, and Auto mode may not "

@@ -424,7 +424,17 @@ def register(app, read_json_body) -> None:
         denied = _require_permission(request) or _require_devices_contract(request)
         if denied is not None:
             return denied
-        response = _json(HTTPStatus.OK, _devices_response(_engine(request).list_devices(), _version(request)))
+        actor = request.get(_USER_KEY)
+        version = _version(request)
+        with store_sql.authorization_snapshot() as session:
+            manager = alarm_mod.manager_permitted(session, actor, alarm_mod.PERMISSION_CONTROL)
+        if not manager and version < api_contract.ALARM_OWN_DEVICES_VERSION:
+            return _fail(HTTPStatus.FORBIDDEN, "auth_forbidden")
+        payload = (
+            _devices_response(_engine(request).list_devices(), version)
+            if manager else _engine(request).list_own_devices(actor)
+        )
+        response = _json(HTTPStatus.OK, payload)
         response.headers["Cache-Control"] = "no-store"
         return response
 
