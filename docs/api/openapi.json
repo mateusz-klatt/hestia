@@ -1278,10 +1278,16 @@
       },
       "AssistantDeviceRequest": {
         "additionalProperties": false,
-        "description": "POST /api/assistant-devices \u2014 allow assistants to control a device (a node id) or the air conditioning\n(``klima``), or not.",
+        "description": "POST /api/assistant-devices \u2014 allow assistants to control a device (a node id) or the air conditioning\n(``klima``), or mark a switch-capable device node as having multiple channels.",
         "properties": {
           "allowed": {
+            "description": "Whether assistants may control this target. Required before 0.132.0 unless multi_channel is set.",
             "title": "Allowed",
+            "type": "boolean"
+          },
+          "multi_channel": {
+            "description": "From 0.132.0: mark or unmark a switch-capable device node as having multiple channels so whole-device commands are refused. Needs X-Hestia-Contract-Version.",
+            "title": "Multi Channel",
             "type": "boolean"
           },
           "target": {
@@ -1301,8 +1307,7 @@
           }
         },
         "required": [
-          "target",
-          "allowed"
+          "target"
         ],
         "title": "AssistantDeviceRequest",
         "type": "object"
@@ -1329,6 +1334,11 @@
         "properties": {
           "allowed": {
             "title": "Allowed",
+            "type": "boolean"
+          },
+          "multi_channel": {
+            "description": "Whether Hestia treats this switch-capable device as having multiple channels. Omitted on non-switch targets and before 0.132.0 in X-Hestia-Contract-Version.",
+            "title": "Multi Channel",
             "type": "boolean"
           },
           "target": {
@@ -24657,7 +24667,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.131.0"
+    "version": "0.132.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -26081,6 +26091,18 @@
       "get": {
         "description": "Requires the admin role. Active lights, blinds, thermostats and plugs, and the air conditioning. Available from 0.125.0.",
         "operationId": "getAssistantDevices",
+        "parameters": [
+          {
+            "description": "From 0.132.0, adds multi_channel on switch-capable device targets. Earlier versions or an omitted header omit it.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -26091,6 +26113,16 @@
               }
             },
             "description": "the devices, each with whether it is allowed"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ControlError"
+                }
+              }
+            },
+            "description": "invalid contract version"
           }
         },
         "summary": "What an administrator may allow assistants to control, and what is allowed",
@@ -26100,6 +26132,18 @@
       "post": {
         "description": "Requires the admin role. Nothing is allowed at first. It never switches the device itself. Available from 0.125.0.",
         "operationId": "setAssistantDevice",
+        "parameters": [
+          {
+            "description": "From 0.132.0, allows setting or clearing multi_channel on a switch-capable device target.",
+            "in": "header",
+            "name": "X-Hestia-Contract-Version",
+            "required": false,
+            "schema": {
+              "pattern": "^0\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})$",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -26129,7 +26173,7 @@
                 }
               }
             },
-            "description": "malformed, assistant_target_not_allowed: not in the list of the GET, or alarm_sensor_in_use: the alarm settings name this device"
+            "description": "malformed, assistant_target_not_allowed: not in the list of the GET, multi_channel_not_supported, multi_channel_configured, or alarm_sensor_in_use: the alarm settings name this device"
           },
           "500": {
             "content": {
@@ -26142,7 +26186,7 @@
             "description": "registry save failed, or alarm_unavailable: the alarm settings could not be read. Nothing is allowed. A device no longer allowed stays so, and the save is repeated."
           }
         },
-        "summary": "Allow assistants to control a device or the air conditioning, or not",
+        "summary": "Allow assistants to control a device or the air conditioning, or mark a 2-channel switch",
         "x-required-permission": "ioc.configure",
         "x-required-role": "admin"
       }

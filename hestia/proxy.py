@@ -43,7 +43,7 @@ from . import commands, resolve
 from .automations import AutomationEngine, AutomationStore, Rule, read_present_macs, spec_version
 from .classifier import Classifier, DeviceType
 from .protocol import FLAG, FRAME_TYPES, Deframer, Frame
-from .registry import ASSISTANT_TYPES, KLIMA_KEY, Registry, _key, assistant_allowed, is_inactive
+from .registry import ASSISTANT_TYPES, KLIMA_KEY, Registry, _key, assistant_allowed, is_inactive, is_multi_channel
 from .rf433 import Rf433Registry
 from .state import State, _bool, _int, tlv_value
 from .tuya import TuyaDevice, TuyaError
@@ -1055,9 +1055,10 @@ def _feed_discovery(rt, frame) -> bool:
     identity_changed = False
     for node in affected:
         info = report[node]   # classifier.observe/ingest_roster already added the node
-        if (rt.registry.observe(node, info["type"], info["confidence"],
-                                info.get("power"), info.get("battery"))
-                and not is_inactive(rt.registry, node)):
+        observed = rt.registry.observe(node, info["type"], info["confidence"],
+                                       info.get("power"), info.get("battery"))
+        latched = bool(rt.state.gang.get(node)) and rt.registry.set_multi_channel(node, True)
+        if (observed or latched) and not is_inactive(rt.registry, node):
             identity_changed = True   # full scan — every node still mirrored
     return identity_changed
 
@@ -1233,6 +1234,17 @@ async def _persist_store(rt) -> None:
 _UNSET = object()
 
 
+def _latch_known_multi_channel(rt) -> None:
+    """Persist ``multi_channel`` for any node already known from cached gang telemetry or per-channel config."""
+    for node, eps in rt.state.gang.items():
+        if eps:
+            rt.registry.set_multi_channel(node, True)
+    for key, entry in list(rt.registry.nodes.items()):
+        if key != KLIMA_KEY and _safe_int_key(key) is not None:
+            if entry.get("endpoint_names") or entry.get("endpoint_exclude"):
+                rt.registry.set_multi_channel(key, True)
+
+
 def seed_device_state(rt, *, rtl_crib_model=_UNSET) -> None:
     """Best-effort boot seed from the SQLite telemetry cache. Drops cached ``crib_humidity`` when the
     rtl_433 crib route is inactive so a switch back to Tuya never displays stale 433 humidity."""
@@ -1244,6 +1256,7 @@ def seed_device_state(rt, *, rtl_crib_model=_UNSET) -> None:
         if not crib_model and rt.state.crib_humidity is not None:
             rt.state.crib_humidity = None
             rt.state.dirty = True
+    _latch_known_multi_channel(rt)
 
 
 async def _persist_state(rt) -> None:
@@ -1919,10 +1932,13 @@ async def _control_name(rt, op):
 def _known_endpoints(rt, node: int, entry: dict) -> set:
     """Every gang we know this node has: the live gang map ∪ the labelled ∪ the already-flagged
     endpoints (the same universe the scene sweep uses — a gang recorded only by a past opt-out
-    flag must not slip out of a demote)."""
+    flag must not slip out of a demote), falling back to ``{1, 2}`` when the registry marks the
+    node as ``multi_channel`` before individual gangs are observed or named."""
     eps = {int(k) for k in rt.state.gang.get(node) or {}}
     eps |= {int(k) for k in entry.get("endpoint_names") or {}}
     eps |= {int(k) for k in entry.get("endpoint_exclude") or {}}
+    if not eps and entry.get("multi_channel") is True:
+        return {1, 2}
     return eps
 
 
@@ -2084,14 +2100,83 @@ def assistant_targets(rt) -> dict:
     return targets
 
 
+def _can_be_multi_channel(info: dict, known_eps: set) -> bool:
+    return info["type"] in ("light", "plug") and (info["level"] is None or bool(known_eps))
+
+
+def assistant_multi_channel_targets(rt) -> "dict[int, bool]":
+    """Switch-capable active devices (by node id) and whether Hestia currently treats each as multi-channel."""
+    targets: dict[int, bool] = {}
+    for node_s, info in _merged_discovery(rt).items():
+        node = int(node_s)
+        known = _known_endpoints(rt, node, rt.registry.nodes.get(node_s, {}))
+        if _can_be_multi_channel(info, known):
+            targets[node] = bool(known)
+    return targets
+
+
+def _validate_assistant_op(op) -> tuple:
+    target, allowed, multi_channel = op.get("target"), op.get("allowed"), op.get("multi_channel")
+    if target != KLIMA_KEY and type(target) is not int:
+        raise ValueError(f"assistant_set requires a node id or {KLIMA_KEY!r} as 'target'")
+    if allowed is None and multi_channel is None:
+        raise ValueError("assistant_set requires 'allowed' and/or 'multi_channel'")
+    if allowed is not None and not isinstance(allowed, bool):
+        raise ValueError("assistant_set requires a boolean 'allowed'")
+    if multi_channel is not None and (not isinstance(multi_channel, bool) or target == KLIMA_KEY):
+        raise ValueError("assistant_set requires a boolean 'multi_channel' on a device node")
+    return target, allowed, multi_channel
+
+
+def _check_multi_channel_change(rt, target, multi_channel: "bool | None") -> None:
+    if multi_channel is True and target not in assistant_multi_channel_targets(rt):
+        raise ValueError("multi_channel_not_supported")
+    if multi_channel is False:
+        entry = rt.registry.nodes.get(str(target), {})
+        if (any((entry.get("endpoint_names") or {}).values())
+                or any((entry.get("endpoint_exclude") or {}).values())):
+            raise ValueError("multi_channel_configured")
+
+
+def _clear_empty_channel_dicts(registry, target) -> dict:
+    entry = registry.nodes.get(str(target))
+    if entry is None:
+        return {}
+    removed = {field: entry.pop(field) for field in ("endpoint_names", "endpoint_exclude") if field in entry}
+    if removed:
+        registry.dirty = True
+    return removed
+
+
+def _restore_multi_channel(registry, target, prior_multi: bool, removed: dict) -> None:
+    if prior_multi:
+        registry.set_multi_channel(target, True)
+    if removed:
+        registry.nodes.setdefault(str(target), {}).update(removed)
+        registry.dirty = True
+
+
+def _apply_assistant_marks(rt, target, allowed, multi_channel) -> tuple:
+    prior_allowed = assistant_allowed(rt.registry, target)
+    prior_multi = is_multi_channel(rt.registry, target)
+    removed: dict = {}
+    if allowed is not None:
+        rt.registry.set_assistant(target, allowed)
+    if multi_channel is True:
+        rt.registry.set_multi_channel(target, True)
+    elif multi_channel is False:
+        removed = _clear_empty_channel_dicts(rt.registry, target)
+        rt.registry.set_multi_channel(target, False)
+    return prior_allowed, prior_multi, removed
+
+
 async def _control_assistant_set(rt, op):
-    """Allow assistants to control a device or the air conditioning, or not. It never switches the device itself.
-    A sensor that the alarm uses is refused. Taking the mark away always works, also for a device that is gone."""
-    target, allowed = op.get("target"), op.get("allowed")
-    if not isinstance(allowed, bool) or (target != KLIMA_KEY and type(target) is not int):
-        raise ValueError(f"assistant_set requires a node id or {KLIMA_KEY!r} as 'target' and a boolean 'allowed'")
+    """Allow assistants to control a device or the air conditioning, or mark a switch as multi-channel.
+    It never switches the device itself. A sensor that the alarm uses is refused. Taking the allowed mark
+    away always works, also for a device that is gone."""
+    target, allowed, multi_channel = _validate_assistant_op(op)
     async with rt.inactive_lock:                 # the same lock: no device becomes inactive halfway
-        if allowed:
+        if allowed is True:
             if target not in assistant_targets(rt):
                 raise ValueError("assistant_target_not_allowed")
             error = await _alarm_objection(rt, target)
@@ -2099,12 +2184,20 @@ async def _control_assistant_set(rt, op):
                 raise ValueError(error)
             if error is not None:
                 return {"ok": False, "error": error}
-        rt.registry.set_assistant(target, allowed)
+        _check_multi_channel_change(rt, target, multi_channel)
+        prior_allowed, prior_multi, removed = _apply_assistant_marks(rt, target, allowed, multi_channel)
         error = await _saved(rt)
         if error is not None:
-            if allowed:
+            if allowed is True and not prior_allowed:
                 rt.registry.set_assistant(target, False)     # not allowed unless it is stored
+            # Keeping multi_channel=True in memory on a failed save is intentionally fail-safe (refuses whole-node
+            # commands while dirty=True lets autosave retry); clearing multi_channel=False rolls back to prior_multi.
+            if multi_channel is False:
+                _restore_multi_channel(rt.registry, target, prior_multi, removed)
             return {"ok": False, "error": error}
+        if multi_channel is False and rt.state.gang.pop(target, None) is not None:
+            rt.state.dirty = True
+            rt.event_bus.publish({"type": "discovery_changed"})
     return {"ok": True}
 
 
@@ -2216,7 +2309,10 @@ def _publish_command_state(rt, op) -> None:
     report path publishes, so the client patch is identical."""
     changed = rt.state.apply_command(op)
     if changed:
-        publish_device(rt, {"type": "state", "node": _int(op["node"]), "fields": changed})
+        node = _int(op["node"])
+        if "endpoints" in changed:
+            rt.registry.set_multi_channel(node, True)
+        publish_device(rt, {"type": "state", "node": node, "fields": changed})
 
 
 async def _control_device_command(rt, op):

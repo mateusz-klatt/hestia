@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Larmet använder den här sensorn. Ta först bort den i larminställningarna.",
   "assistant.title": "Enheter för AI-assistenter",
   "assistant.desc": "En assistent som får styra enheter kan bara styra dem du kryssar för här. Kryssa aldrig för en enhet som öppnar en grind, en dörr eller ett lås: Hestia kan inte skilja den från en lampa.",
+  "assistant.multiChannel": "2-kanals strömbrytare",
   "users.title": "Användare",
   "users.add": "Lägg till användare",
   "users.username": "Användarnamn",

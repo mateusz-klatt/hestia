@@ -56,6 +56,7 @@ const en = {
   "inactive.alarm": "The alarm uses this sensor. Remove it in the alarm settings first.",
   "assistant.title": "Devices for AI assistants",
   "assistant.desc": "An assistant that may control devices can only control the ones you tick here. Never tick a device that opens a gate, a door or a lock: Hestia can’t tell it from a lamp.",
+  "assistant.multiChannel": "2-channel switch",
   "users.title": "Users",
   "users.add": "Add user",
   "users.username": "Username",

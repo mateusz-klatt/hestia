@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Ginagamit ng alarm ang sensor na ito. Alisin muna ito sa mga setting ng alarm.",
   "assistant.title": "Mga device para sa mga AI assistant",
   "assistant.desc": "Ang assistant na puwedeng kumontrol ng mga device ay makakakontrol lang sa mga nilagyan mo ng tsek dito. Huwag kailanman lagyan ng tsek ang device na nagbubukas ng gate, pinto o kandado: hindi ito maihihiwalay ng Hestia sa isang ilaw.",
+  "assistant.multiChannel": "2-channel na switch",
   "users.title": "Mga user",
   "users.add": "Magdagdag ng user",
   "users.username": "Username",

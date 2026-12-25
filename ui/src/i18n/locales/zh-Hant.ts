@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "警報正在使用此感應器。請先在警報設定中移除。",
   "assistant.title": "AI 助理可用的裝置",
   "assistant.desc": "獲准控制裝置的助理只能控制在此勾選的裝置。切勿勾選會開啟大門、房門或門鎖的裝置：Hestia 無法將其與燈區分。",
+  "assistant.multiChannel": "雙通道開關",
   "users.title": "使用者",
   "users.add": "新增使用者",
   "users.username": "使用者名稱",

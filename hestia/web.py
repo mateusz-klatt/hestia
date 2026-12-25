@@ -1730,17 +1730,53 @@ async def _inactive_set(request):
 
 async def _assistant_devices(request):  # NOSONAR S7503: aiohttp route handlers must be coroutines (the framework awaits them)
     """GET /api/assistant-devices — what an admin may allow assistants to control, and what is allowed. Admin."""
-    targets = _proxy.assistant_targets(_rt(request))
-    return _json(HTTPStatus.OK, {"targets": [{"target": target, "allowed": allowed}
-                                             for target, allowed in targets.items()]})
+    try:
+        contract = _contract_version(request)
+    except ValueError as exc:
+        return _json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+    rt = _rt(request)
+    targets = _proxy.assistant_targets(rt)
+    multi = (_proxy.assistant_multi_channel_targets(rt)
+             if contract >= api_contract.ASSISTANT_MULTI_CHANNEL_VERSION
+             else {})
+    return _json(HTTPStatus.OK, {"targets": [
+        {"target": target, "allowed": allowed,
+         **({"multi_channel": multi[target]} if target in multi else {})}
+        for target, allowed in targets.items()
+    ]})
+
+
+def _assistant_set_error(body, *, allow_multi_channel: bool = True) -> "str | None":
+    if not allow_multi_channel:
+        return _mark_error(body, "allowed")
+    if not isinstance(body, dict):
+        return _BODY_NOT_OBJECT
+    unknown = set(body) - {"target", "allowed", "multi_channel"}
+    if unknown:
+        return f"unknown field(s): {sorted(unknown)}"
+    target = body.get("target")
+    if target != KLIMA_KEY and (type(target) is not int or not 0 <= target <= 255):
+        return f"target must be an integer 0..255 or {KLIMA_KEY!r}"
+    if "allowed" not in body and "multi_channel" not in body:
+        return "allowed and/or multi_channel is required"
+    if "allowed" in body and not isinstance(body["allowed"], bool):
+        return "allowed must be a boolean"
+    if "multi_channel" in body and (not isinstance(body["multi_channel"], bool) or target == KLIMA_KEY):
+        return "multi_channel must be a boolean on a device node"
+    return None
 
 
 async def _assistant_set(request):
-    """POST /api/assistant-devices — allow assistants to control a device or the air conditioning, or not. Admin."""
+    """POST /api/assistant-devices — allow assistants to control a device or the air conditioning, or mark multi-channel. Admin."""
+    try:
+        contract = _contract_version(request)
+    except ValueError as exc:
+        return _json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
     body, err = await _read_json_body(request)
     if err:
         return body
-    error = _mark_error(body, "allowed")
+    allow_multi = contract >= api_contract.ASSISTANT_MULTI_CHANNEL_VERSION
+    error = _assistant_set_error(body, allow_multi_channel=allow_multi)
     if error is not None:
         return _json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": error})
     return await _dispatch_op(_rt(request), {"op": "assistant_set", **body}, actor=_actor(request))
@@ -2136,6 +2172,8 @@ def _scene_node_ops(target_type: str, node_id: int, info: dict, active: bool, en
     # labels) are therefore deliberately skipped, not swept: fail-safe in the excluded gang's favour.
     eps = {int(k) for k in info.get("endpoints") or {}}
     eps |= {int(k) for k in entry.get("endpoint_names") or {}}
+    if not eps and entry.get("multi_channel") is True:
+        eps = {1, 2}
     return [{"op": "switch", "node": node_id, "on": active, "endpoint": ep}
             for ep in sorted(eps - excluded)]
 

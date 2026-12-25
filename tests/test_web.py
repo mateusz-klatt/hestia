@@ -579,6 +579,14 @@ class SceneOpsTests(unittest.TestCase):
         nodes = {"7": {"endpoint_exclude": {"2": True}}}
         self.assertEqual(self._gang_ops(devices, nodes), [])
 
+    def test_persisted_multi_channel_flag_enumerates_gangs_when_live_state_and_labels_are_missing(self):
+        # Once multi_channel is latched in the registry, the 2-gang fallback {1, 2} lets the sweep
+        # drive the non-excluded gang even right after a restart with no live endpoints or labels.
+        devices = {"7": {"type": "light", "level": None, "endpoints": None}}
+        nodes = {"7": {"endpoint_exclude": {"2": True}, "multi_channel": True}}
+        self.assertEqual(self._gang_ops(devices, nodes),
+                         [{"op": "switch", "node": 7, "on": True, "endpoint": 1}])
+
     def test_dimmable_light_ignores_endpoint_exclude(self):
         # A dimmer is driven by a node-level `level` op (no endpoint concept) — per-gang flags don't apply.
         devices = {"7": {"type": "light", "level": 42, "endpoints": None}}

@@ -67,6 +67,8 @@ const PRESENCE_HISTORY_CONTRACT_VERSION = "0.106.0";
 const ALARM_CREDENTIAL_CONTRACT_VERSION = "0.107.0";
 /** Members without system.manage_users may read their own phones from GET /api/alarm/devices (#555). */
 export const ALARM_OWN_DEVICES_CONTRACT_VERSION = "0.128.0";
+/** Optional multi_channel flag on GET/POST /api/assistant-devices (#597). */
+export const ASSISTANT_MULTI_CHANNEL_CONTRACT_VERSION = "0.132.0";
 /** Optional klima.aliases on GET /api/inactive-devices when HESTIA_KLIMA_IR_ALIASES is configured. */
 const INACTIVE_KLIMA_ALIASES_CONTRACT_VERSION = "0.108.0";
 
@@ -343,7 +345,9 @@ export async function setInactive(target: InactiveTarget, inactive: boolean): Pr
 /** GET `/api/assistant-devices`; what an admin may allow assistants to control, or `null` on failure. */
 export async function fetchAssistantDevices(): Promise<AssistantDevices | null> {
   try {
-    const response = await fetch(apiUrl("assistant-devices"));
+    const response = await fetch(apiUrl("assistant-devices"), {
+      headers: { [CONTRACT_HEADER]: ASSISTANT_MULTI_CHANNEL_CONTRACT_VERSION },
+    });
     return response.ok ? ((await response.json()) as AssistantDevices) : null;
   } catch {
     return null;
@@ -361,6 +365,23 @@ export async function setAssistantDevice(target: InactiveTarget, allowed: boolea
     if (response.ok) return "ok";
     const body = (await response.json()) as { error?: string };
     return body.error === "alarm_sensor_in_use" ? "alarm" : "failed";
+  } catch {
+    return "failed";
+  }
+}
+
+/** POST `/api/assistant-devices` (`multi_channel`, contract 0.132.0). */
+export async function setAssistantMultiChannel(target: number, multi_channel: boolean): Promise<InactiveOutcome> {
+  try {
+    const response = await fetch(apiUrl("assistant-devices"), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [CONTRACT_HEADER]: ASSISTANT_MULTI_CHANNEL_CONTRACT_VERSION,
+      },
+      body: JSON.stringify({ target, multi_channel }),
+    });
+    return response.ok ? "ok" : "failed";
   } catch {
     return "failed";
   }

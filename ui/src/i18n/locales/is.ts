@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Viðvörunarkerfið notar þennan skynjara. Fjarlægðu hann fyrst í stillingum þess.",
   "assistant.title": "Tæki fyrir gervigreindaraðstoð",
   "assistant.desc": "Aðstoð sem má stýra tækjum getur aðeins stýrt þeim sem þú hakar við hér. Hakaðu aldrei við tæki sem opnar hlið, hurð eða lás: Hestia getur ekki greint það frá lampa.",
+  "assistant.multiChannel": "2 rása rofi",
   "users.title": "Notendur",
   "users.add": "Bæta við notanda",
   "users.username": "Notandanafn",

@@ -313,21 +313,22 @@ def time_zone() -> str:
     return datetime.fromtimestamp(now).astimezone().strftime("UTC%:z")
 
 
-def _device(node, entry) -> dict:
+def _device(node, entry, *, multi_channel: bool = False) -> dict:
     labels = {"name": entry.get("name"), "room": entry.get("room"), "type": entry.get("type"),
-              "channels": entry.get("endpoint_names")}
+              "multi_channel": True if multi_channel else None, "channels": entry.get("endpoint_names")}
     return {"node": int(node), **{name: _shown(value) for name, value in labels.items() if value}}
 
 
 def _list(rt) -> dict:
-    from .proxy import _merged_discovery
+    from .proxy import _known_endpoints, _merged_discovery
 
-    rules, listed = _store(rt).rules, []
+    rules, listed, reg = _store(rt).rules, [], rt.registry.nodes
     for rule in filter(_addressable, rules.values()):
         listed.append({"id": rule.id, "enabled": rule.enabled, "trigger": _shown(_public(rule)["trigger"]),
                        "version": version(rule)})
     return {"automations": listed, "not_listed": len(rules) - len(listed),
-            "devices": [_device(node, entry) for node, entry in _merged_discovery(rt).items()]}
+            "devices": [_device(node, entry, multi_channel=bool(_known_endpoints(rt, int(node), reg.get(node, {}))))
+                        for node, entry in _merged_discovery(rt).items()]}
 
 
 def _get(rt, rule_id) -> dict:

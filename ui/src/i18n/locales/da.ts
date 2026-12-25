@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Alarmen bruger denne sensor. Fjern den først i alarmindstillingerne.",
   "assistant.title": "Enheder til AI-assistenter",
   "assistant.desc": "En assistent, der må styre enheder, kan kun styre dem, du markerer her. Markér aldrig en enhed, der åbner en port, en dør eller en lås: Hestia kan ikke skelne den fra en lampe.",
+  "assistant.multiChannel": "2-kanals kontakt",
   "users.title": "Brugere",
   "users.add": "Tilføj bruger",
   "users.username": "Brugernavn",

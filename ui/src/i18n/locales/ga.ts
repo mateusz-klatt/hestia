@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Úsáideann an t-aláram an braiteoir seo. Bain é i socruithe an aláraim ar dtús.",
   "assistant.title": "Gléasanna do chúntóirí IS",
   "assistant.desc": "Ní féidir le cúntóir a bhfuil cead aige gléasanna a rialú ach na cinn a roghnaíonn tú anseo a rialú. Ná roghnaigh riamh gléas a osclaíonn geata, doras nó glas: ní féidir le Hestia é a aithint ó lampa.",
+  "assistant.multiChannel": "Lasc 2 chainéal",
   "users.title": "Úsáideoirí",
   "users.add": "Cuir úsáideoir leis",
   "users.username": "Ainm úsáideora",

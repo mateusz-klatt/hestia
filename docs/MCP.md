@@ -361,10 +361,11 @@ place of the mistake if it is known, for example `actions[0]`. For the tools tha
 
 `device_status` answers questions such as "which blinds are open?" and changes nothing. It gives:
 
-- **Devices:** node number, name, room, type, battery, names of the channels, and the state that Hestia
-  last heard: `level` (0 is closed or off, 99 is fully open or full brightness), `switch`, `door`, `setpoint`,
-  `thermostat_on`, `temperature`, `power_w`, `energy_kwh` and `channels` of a double switch. A field that Hestia
-  does not know is missing. After a restart Hestia goes on with the last state it saved.
+- **Devices:** node number, name, room, type, battery, `multi_channel` when a switch has numbered channels (even before
+  their states or names are known), names of the channels, and the state that Hestia last heard: `level` (0 is closed
+  or off, 99 is fully open or full brightness), `switch`, `door`, `setpoint`, `thermostat_on`, `temperature`, `power_w`,
+  `energy_kwh` and `channels` of a double switch. A field that Hestia does not know is missing. After a restart Hestia
+  goes on with the last state it saved.
 - **Last sign of life:** `last_seen` is when the gateway last mentioned the device, in UTC. It does not prove that the
   device works. Lights, blinds, thermostats, plugs, smoke and water sensors have it.
 - **Sensors:** temperature and humidity of the crib and outdoor sensors, where there are any.
@@ -392,9 +393,10 @@ devices of an unknown type and everything that the alarm uses, also for an admin
 > tell the difference.
 
 - **A target state, not "switch over".** `device_set` takes one device and the state it should have, so a repeated
-  call does no harm. A double switch requires `channel`, and a light or plug whose channels and own state (or plug
-  meter reading) Hestia has not heard yet is refused (`not_supported`) so a double switch is never switched as a
-  whole. `level` is 0 (closed or
+  call does no harm. A double switch requires `channel` (remembered in the registry once Hestia hears or names a
+  channel, or when an administrator marks **2-channel switch** under **Advanced → Devices for AI assistants**), and a
+  light or plug whose channels and own state (or plug meter reading) Hestia has not heard yet is refused
+  (`not_supported`) so a double switch is never switched as a whole. `level` is 0 (closed or
   dark) to 99, `setpoint` is 4 to 28 °C and also turns the thermostat on.
   `switch: false` turns a thermostat off and first sets it to 4 °C, as the web page does. Only a `setpoint` turns it
   on again.

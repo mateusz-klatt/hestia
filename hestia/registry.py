@@ -62,6 +62,14 @@ def assistant_allowed(registry, key) -> bool:
     return registry.nodes.get(str(key), {}).get("assistant") is True
 
 
+def is_multi_channel(registry, key) -> bool:
+    """Whether the device node is stored in the registry as having multiple channels."""
+    if key == KLIMA_KEY:
+        return False
+    nodes = getattr(registry, "nodes", None) or {}
+    return nodes.get(_key(key), {}).get("multi_channel") is True
+
+
 def _user_edit_is_noop(*, name, room, dtype, exclude_from_all, ep) -> bool:
     """True when :meth:`Registry.set_user` has nothing to write: an ``ep`` edit
     carrying neither a ``name`` nor a flag, or a node edit with every field ``None``.
@@ -218,6 +226,8 @@ class Registry:
         if ep is not None:
             if name is not None:
                 entry.setdefault("endpoint_names", {})[str(ep)] = name
+            if int(ep) >= 1:
+                entry["multi_channel"] = True
         elif name is not None:
             entry["name"] = name
         if room is not None:
@@ -254,6 +264,24 @@ class Registry:
             self.nodes[key].pop("assistant", None)
             self._drop_empty_klima(key)
         self.dirty = True
+
+    def set_multi_channel(self, node, multi_channel: bool) -> bool:
+        """Mark or unmark a device node as having multiple channels. Returns True when the stored mark changed."""
+        if node == KLIMA_KEY:
+            raise ValueError("klima has no channels")
+        key = _key(node)
+        if multi_channel:
+            entry = self.nodes.setdefault(key, {"first_seen": _now()})
+            if entry.get("multi_channel") is True:
+                return False
+            entry["multi_channel"] = True
+        else:
+            entry = self.nodes.get(key)
+            if entry is None or "multi_channel" not in entry:
+                return False
+            entry.pop("multi_channel", None)
+        self.dirty = True
+        return True
 
     def _drop_empty_klima(self, key) -> None:
         if key == KLIMA_KEY and not self.nodes[key]:

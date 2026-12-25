@@ -1,12 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { fetchAssistantDevices, setAssistantDevice } from "./api/client";
-import type { AssistantDevices } from "./api/types";
-import { renderAssistantDevices, type AssistantDevicesDeps } from "./assistant-devices";
+import {
+  ASSISTANT_MULTI_CHANNEL_CONTRACT_VERSION,
+  fetchAssistantDevices,
+  setAssistantDevice,
+  setAssistantMultiChannel,
+} from "./api/client";
+import {
+  renderAssistantDevices,
+  type AssistantDevicesDeps,
+  type AssistantTargetItem,
+} from "./assistant-devices";
 import { device } from "./fixtures";
 import { q, qa } from "./test-dom";
 
-const listed = (...allowed: (number | "klima")[]): AssistantDevices => ({
+const listed = (...allowed: (number | "klima")[]): { targets: AssistantTargetItem[] } => ({
   targets: ([5, 6, "klima"] as const).map((target) => ({ target, allowed: allowed.includes(target) })),
 });
 const devices = { "5": device({ type: "light", name: "Synthetic lamp", room: "Hall" }), "6": device({ type: "plug" }) };
@@ -19,6 +27,7 @@ function mount(over: Partial<AssistantDevicesDeps> = {}): {
   const deps: AssistantDevicesDeps = {
     fetchAllowed: vi.fn<AssistantDevicesDeps["fetchAllowed"]>().mockResolvedValue(listed()),
     setAllowed: vi.fn<AssistantDevicesDeps["setAllowed"]>().mockResolvedValue("ok"),
+    setMultiChannel: vi.fn<NonNullable<AssistantDevicesDeps["setMultiChannel"]>>().mockResolvedValue("ok"),
     ...over,
   };
   const panel = renderAssistantDevices(root, deps);
@@ -30,6 +39,13 @@ const box = (root: HTMLElement, name: string): HTMLInputElement => {
   const label = qa<HTMLLabelElement>(root, "label").find((item) => item.textContent.includes(name));
   if (label === undefined) throw new Error(`no box for ${name}`);
   return q<HTMLInputElement>(label, "input");
+};
+const multiBox = (root: HTMLElement, name: string): HTMLInputElement => {
+  const found = qa<HTMLInputElement>(root, "label.assistant-multi input").find(
+    (item) => (item.getAttribute("aria-label") ?? "").includes(name),
+  );
+  if (found === undefined) throw new Error(`no multi-channel box for ${name}`);
+  return found;
 };
 const states = (root: HTMLElement): boolean[] => qa<HTMLInputElement>(root, "input").map((item) => item.checked);
 const status = (root: HTMLElement): string => q(root, ".status").textContent;
@@ -63,6 +79,39 @@ describe("renderAssistantDevices", () => {
     expect(deps.setAllowed).toHaveBeenCalledExactlyOnceWith(5, true);
     expect(document.activeElement).toBe(lamp);
     expect(states(root)).toEqual([false, false, true]);
+  });
+
+  it("shows and saves the 2-channel switch toggle on switch targets and reverts on failure", async () => {
+    const withMulti = (multi: boolean): { targets: AssistantTargetItem[] } => ({
+      targets: [
+        { target: 5, allowed: false, multi_channel: multi },
+        { target: 6, allowed: true, multi_channel: false },
+        { target: "klima", allowed: false },
+      ],
+    });
+    const setMultiChannel = vi.fn<NonNullable<AssistantDevicesDeps["setMultiChannel"]>>()
+      .mockResolvedValueOnce("ok")
+      .mockResolvedValueOnce("failed");
+    const fetchAllowed = vi.fn<AssistantDevicesDeps["fetchAllowed"]>()
+      .mockResolvedValueOnce(withMulti(false))
+      .mockResolvedValueOnce(withMulti(true))
+      .mockResolvedValueOnce(null);
+    const { root, panel } = mount({ fetchAllowed, setMultiChannel });
+    await panel.refresh();
+    expect(qa(root, "label.assistant-multi")).toHaveLength(2);
+    const lampMulti = multiBox(root, "Synthetic lamp");
+    lampMulti.focus();
+    lampMulti.click();
+    multiBox(root, "plug #6").click(); // ignored while busy
+    expect(multiBox(root, "plug #6").checked).toBe(false);
+    await vi.waitFor(() => { expect(status(root)).toContain("Saved"); });
+    expect(setMultiChannel).toHaveBeenCalledExactlyOnceWith(5, true);
+    expect(document.activeElement).toBe(lampMulti);
+    expect(lampMulti.checked).toBe(true);
+    // Failed save + failed reload reverts the optimistic toggle.
+    lampMulti.click();
+    await vi.waitFor(() => { expect(q(root, ".status").classList).toContain("err"); });
+    expect(lampMulti.checked).toBe(true);
   });
 
   it.each([
@@ -108,12 +157,25 @@ describe("renderAssistantDevices", () => {
 
 describe("the assistant devices API", () => {
   it("reads and saves", async () => {
-    const fetched = vi.fn((_url: URL, init?: RequestInit) => Promise.resolve(Response.json(init === undefined ? listed(5) : { ok: true })));
+    const fetched = vi.fn((_url: URL, init?: RequestInit) =>
+      Promise.resolve(Response.json(init?.method !== "POST" ? listed(5) : { ok: true })));
     vi.stubGlobal("fetch", fetched);
     expect(await fetchAssistantDevices()).toEqual(listed(5));
+    expect(fetched.mock.calls[0]?.[1]).toEqual({
+      headers: { "X-Hestia-Contract-Version": ASSISTANT_MULTI_CHANNEL_CONTRACT_VERSION },
+    });
     expect(await setAssistantDevice("klima", true)).toBe("ok");
     expect(fetched.mock.calls[1]?.[1]).toEqual({
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ target: "klima", allowed: true }),
+    });
+    expect(await setAssistantMultiChannel(5, true)).toBe("ok");
+    expect(fetched.mock.calls[2]?.[1]).toEqual({
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Hestia-Contract-Version": ASSISTANT_MULTI_CHANNEL_CONTRACT_VERSION,
+      },
+      body: JSON.stringify({ target: 5, multi_channel: true }),
     });
   });
 
@@ -125,6 +187,7 @@ describe("the assistant devices API", () => {
     ] as const) {
       vi.stubGlobal("fetch", vi.fn(response));
       expect(await setAssistantDevice(5, true)).toBe(outcome);
+      expect(await setAssistantMultiChannel(5, true)).toBe("failed");
       expect(await fetchAssistantDevices()).toBeNull();
     }
   });

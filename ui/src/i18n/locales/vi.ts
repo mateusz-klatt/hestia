@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Báo động đang dùng cảm biến này. Hãy gỡ nó trong cài đặt báo động trước.",
   "assistant.title": "Thiết bị dành cho trợ lý AI",
   "assistant.desc": "Trợ lý được phép điều khiển thiết bị chỉ điều khiển được những thiết bị bạn đánh dấu ở đây. Đừng bao giờ đánh dấu thiết bị mở cổng, cửa hoặc khóa: Hestia không thể phân biệt nó với một chiếc đèn.",
+  "assistant.multiChannel": "Công tắc 2 kênh",
   "users.title": "Người dùng",
   "users.add": "Thêm người dùng",
   "users.username": "Tên người dùng",

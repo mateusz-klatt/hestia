@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "A riasztó használja ezt az érzékelőt. Előbb távolítsa el a riasztó beállításaiban.",
   "assistant.title": "Eszközök az MI-asszisztenseknek",
   "assistant.desc": "Az eszközök vezérlésére jogosult asszisztens csak az itt bejelölteket vezérelheti. Soha ne jelölj be olyan eszközt, amely kaput, ajtót vagy zárat nyit: a Hestia nem tudja megkülönböztetni egy lámpától.",
+  "assistant.multiChannel": "2 csatornás kapcsoló",
   "users.title": "Felhasználók",
   "users.add": "Felhasználó hozzáadása",
   "users.username": "Felhasználónév",

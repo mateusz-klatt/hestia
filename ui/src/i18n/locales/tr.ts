@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Alarm bu sensörü kullanıyor. Önce alarm ayarlarından kaldırın.",
   "assistant.title": "Yapay zekâ asistanları için cihazlar",
   "assistant.desc": "Cihazları kontrol etmesine izin verilen bir asistan yalnızca burada işaretlediklerinizi kontrol edebilir. Bahçe kapısı, kapı veya kilit açan bir cihazı asla işaretlemeyin: Hestia onu bir lambadan ayırt edemez.",
+  "assistant.multiChannel": "2 kanallı anahtar",
   "users.title": "Kullanıcılar",
   "users.add": "Kullanıcı ekle",
   "users.username": "Kullanıcı adı",

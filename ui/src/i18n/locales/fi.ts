@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Hälytin käyttää tätä anturia. Poista se ensin hälyttimen asetuksista.",
   "assistant.title": "Laitteet tekoälyavustajille",
   "assistant.desc": "Avustaja, joka saa ohjata laitteita, voi ohjata vain tässä valittuja. Älä koskaan valitse laitetta, joka avaa portin, oven tai lukon: Hestia ei erota sitä lampusta.",
+  "assistant.multiChannel": "2-kanavainen kytkin",
   "users.title": "Käyttäjät",
   "users.add": "Lisää käyttäjä",
   "users.username": "Käyttäjätunnus",

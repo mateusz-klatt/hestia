@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Alarmi përdor këtë sensor. Hiqe më parë te cilësimet e alarmit.",
   "assistant.title": "Pajisjet për asistentët e IA-së",
   "assistant.desc": "Një asistent që mund të komandojë pajisje komandon vetëm ato që shënon këtu. Mos shëno kurrë një pajisje që hap një portë, një derë ose një bravë: Hestia nuk mund ta dallojë nga një llambë.",
+  "assistant.multiChannel": "Çelës me 2 kanale",
   "users.title": "Përdoruesit",
   "users.add": "Shto përdorues",
   "users.username": "Emri i përdoruesit",

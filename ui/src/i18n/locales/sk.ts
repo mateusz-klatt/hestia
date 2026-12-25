@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Alarm používa tento senzor. Najprv ho odstráňte v nastaveniach alarmu.",
   "assistant.title": "Zariadenia pre asistentov AI",
   "assistant.desc": "Asistent, ktorý smie ovládať zariadenia, ovláda len tie, ktoré tu zaškrtnete. Nikdy nezaškrtávajte zariadenie, ktoré otvára bránu, dvere alebo zámok: Hestia ho nerozozná od lampy.",
+  "assistant.multiChannel": "Dvojkanálový vypínač",
   "users.title": "Používatelia",
   "users.add": "Pridať používateľa",
   "users.username": "Používateľské meno",
