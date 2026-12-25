@@ -42,6 +42,16 @@ def _close_to(day: str, *, later: bool) -> list[str]:
     return [_shifted(day, _DAY * (count if later else -count)) for count in range(_CLOSE_DAYS + 1)]
 
 
+def _covered_window(row: Mapping) -> tuple[str, str] | None:
+    """The ``(date_from, date_to)`` window proven by the last clean transaction read, if any."""
+    coverage = row.get("ledger_coverage")
+    if not coverage or row.get("unresolved"):
+        return None
+    if coverage["transactions_at"] != row.get("transactions_fetched_at"):
+        return None
+    return coverage["date_from"], coverage["date_to"]
+
+
 class _Ledger:
     """The known payments of one account in one currency, and what the bank told about its balance.
 
@@ -50,12 +60,14 @@ class _Ledger:
     their bases are equal.
     """
 
-    def __init__(self, amounts: Mapping[str, Sequence[str]], reads: Iterable[Mapping]):
+    def __init__(self, amounts: Mapping[str, Sequence[str]], reads: Iterable[Mapping],
+                 covered: tuple[str, str] | None = None):
         self._days = sorted(amounts)
         self._sums = [_ZERO]
         for day in self._days:
             self._sums.append(month._sum_money_checked([self._sums[-1], *amounts[day]]))
         self._bases = {row["day"]: self._possible_bases(row) for row in reads}
+        self._covered = covered
 
     def _possible_bases(self, row: Mapping) -> list[str]:
         """The bases that one balance can have, the most likely one first.
@@ -101,6 +113,10 @@ class _Ledger:
         """Whether the payments are known since ``boundary``. An account that was empty before the first one was new."""
         return self.first_day is not None and (base == _ZERO or self.first_day <= boundary)
 
+    def covers(self, since: str, cutoff: str) -> bool:
+        """Whether a clean transaction sync covered every day from ``since`` through ``cutoff``."""
+        return self._covered is not None and self._covered[0] <= since and self._covered[1] >= cutoff
+
     def balance(self, boundary: str, base: str | None, *, told: bool) -> str | None:
         """The balance at the start of ``boundary``. If the bank didn't tell one close to it, it is calculated."""
         if base is None or not (told or self.reaches(boundary, base)):
@@ -119,7 +135,7 @@ class _Account:
                  running: bool):
         self.row, self.kind, self.currency = row, kind, currency
         self.sides: list[Side] = []
-        self._ledger, self._start, self._after = ledger, start, _shifted(cutoff, _DAY)
+        self._ledger, self._start, self._cutoff, self._after = ledger, start, cutoff, _shifted(cutoff, _DAY)
         # In the first days of a month, a balance from before it must not check itself.
         last_days = [day for day in _close_to(cutoff, later=not running) if day >= start]
         opening, closing = ledger.bases(self._before(start)), ledger.bases(last_days)
@@ -141,7 +157,8 @@ class _Account:
     @property
     def known_from(self) -> str | None:
         """The first known payment, if earlier ones of this month can be missing."""
-        if self.check == "matches" or self._ledger.reaches(self._start, self._base):
+        if (self.check == "matches" or self._ledger.reaches(self._start, self._base)
+                or self._ledger.covers(self._start, self._cutoff)):
             return None
         return self._ledger.first_day
 
@@ -153,9 +170,10 @@ class _Account:
             start = self._ledger.balance(since, told[0] if told else self._base, told=bool(told))
         if start is not None and self.closing is not None:
             return month._sub_money(self.closing, start), True
+        covered = self._ledger.covers(since, self._cutoff)
         if self._ledger.first_day is None:
-            return None, False
-        return self._ledger.moved(since, self._after), self._ledger.reaches(since)
+            return None, covered
+        return self._ledger.moved(since, self._after), self._ledger.reaches(since) or covered
 
 
 class MoneyFlow:
@@ -212,10 +230,11 @@ class MoneyFlow:
         result = []
         for account_id, row in self._selected.items():
             kind = self._transfers.kinds[account_id]
+            covered = _covered_window(row)
             known = {currency for owner_id, currency in (*amounts, *reads) if owner_id == account_id}
             for currency in sorted(known) or [row["currency"]]:
                 key = account_id, currency
-                ledger = _Ledger(amounts.get(key, {}), () if kind == CARD else reads.get(key, ()))
+                ledger = _Ledger(amounts.get(key, {}), () if kind == CARD else reads.get(key, ()), covered=covered)
                 result.append(_Account(row, kind, currency, ledger, start=self.start, cutoff=self.cutoff,
                                        running=self.end >= self.today))
         return result
