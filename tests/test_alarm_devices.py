@@ -299,19 +299,23 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
             session.add(db.AlarmEventRow(id="synthetic-fired", node=18, kind="door", occurred_at=web._now(),
                                          state=alarm.EVENT_FIRED))
 
-        async def verify(user, allowed, presence_status):
+        async def verify(user, allowed, presence_status, *, legacy_own_devices=False):
             headers = {"X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION, **self.headers(user)}
             for method, path, body, permission, success in routes:
                 with self.subTest(user=user, allowed=allowed, method=method, path=path, body=body):
                     response = await self.client.request(method, path, headers=headers, json=body)
-                    self.assertEqual(response.status, success if permission in allowed else 403,
-                                     await response.text())
+                    expected = success if (permission in allowed or (
+                        legacy_own_devices and method == "GET" and path == alarm.PATH_DEVICES
+                    )) else 403
+                    self.assertEqual(response.status, expected, await response.text())
+                    if legacy_own_devices and method == "GET" and path == alarm.PATH_DEVICES:
+                        self.assertTrue(api_contract.AlarmOwnDevicesPage.model_validate(await response.json()).own_only)
             for method, body, expected in (("POST", {"state": "home"}, presence_status), ("DELETE", None, 401)):
                 response = await self.client.request(method, alarm.PATH_PRESENCE, headers=headers, json=body)
                 self.assertEqual(response.status, expected, await response.text())
 
         await verify("viewer", set(), 401)
-        await verify("operator", set(), 401)
+        await verify("operator", set(), 401, legacy_own_devices=True)
         await verify("admin", {view, control, manager}, 401)
 
         store_sql.activate_catalog_compat(path=self.path)
@@ -916,10 +920,18 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(mgr.devices), 2)
         op_mgr_row = next(d for d in mgr.devices if d.device_id == op_phone["token_id"])
         self.assertEqual((op_mgr_row.credential_ends_at, op_mgr_row.credential_ending), (soon, True))
-        # Legacy policy phase keeps non-admins refused.
+        # Legacy policy phase mirrors presence.report: operators see only their own phones, viewers stay refused.
         with self.sessions.begin() as session:
             session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_LEGACY
-        self.assertEqual((await self._list("operator", own_hdr)).status, 403)
+        self.assertIs((await (await self.client.get("/api/me/capabilities", headers=self._h("operator", own_hdr))).json())
+                      .get("alarm_own_devices"), True)
+        self.assertIs((await (await self.client.get("/api/me/capabilities", headers=self._h("viewer", own_hdr))).json())
+                      .get("alarm_own_devices"), False)
+        legacy_op = await self._list("operator", own_hdr)
+        self.assertEqual(legacy_op.status, 200)
+        self.assertTrue(api_contract.AlarmOwnDevicesPage.model_validate(await legacy_op.json()).own_only)
+        self.assertEqual((await self._list("operator", NEW)).status, 403)
+        self.assertEqual((await self._list("viewer", own_hdr)).status, 403)
 
     async def test_devices_route_refuses_unauthenticated_and_auth_off_at_0_127_0(self):
         own_hdr = {"X-Hestia-Contract-Version": api_contract.ALARM_OWN_DEVICES_VERSION_LABEL}

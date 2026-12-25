@@ -114,6 +114,9 @@ class NoticeTests(unittest.TestCase):
         with self.sessions.begin() as session:
             session.query(db.Audit).delete()
         self.engine.withdraw_presence("spouse-phone", "spouse")
+        self._assert_sent()
+        self.clock.advance(alarm.MEMBER_MISSING_DELAY_S)
+        self.engine.status()
         self._assert_sent(MISSING)
         self.clock.advance(600)
         self._report("away", "owner")
@@ -432,7 +435,7 @@ class NoticeTests(unittest.TestCase):
             self._count("spouse", "away")
 
         for prepare, changes in (
-            (self._missing_unsent, (counted, leave_out, mode("armed"), mode("disarmed"))),
+            (self._missing_unsent, (counted, leave_out, mode("disarmed"))),
             (self._blocked_unsent, (counted, leave_out, mode("armed"), mode("disarmed"),
                                     lambda: self._report("home", "owner"))),
             (self._stale_unsent, (counted, mode("armed"), mode("disarmed"),
@@ -448,6 +451,15 @@ class NoticeTests(unittest.TestCase):
                     self.notifier.offline = False
                     self._restart()
                     self.assertEqual(self.notifier.sent, before)
+        # Decision 5 (#555): manual arming keeps an already-queued member_missing notice alive.
+        self._missing_unsent()
+        self.assertEqual(self._pending(), [MISSING])
+        before = list(self.notifier.sent)
+        mode("armed")()
+        self.assertEqual(self._pending(), [MISSING])
+        self.notifier.offline = False
+        self._restart()
+        self.assertEqual(self.notifier.sent[len(before):], [MISSING])
 
     def test_a_blocked_notice_dropped_by_a_mode_is_told_when_auto_returns(self):
         self._blocked_unsent()
@@ -510,6 +522,10 @@ class NoticeTests(unittest.TestCase):
                     self.assertIsNone(session.get(db.AlarmPresence, "spouse-phone"))
                 self.assertEqual(self.notifier.sent, [])
                 self.engine.status()  # left to the next evaluation
+                if name == "withdrawn":
+                    self._assert_sent()
+                    self.clock.advance(alarm.MEMBER_MISSING_DELAY_S)
+                    self.engine.status()
                 self._assert_sent(MISSING)
 
     def test_reading_the_status_notes_nothing(self):
@@ -887,6 +903,9 @@ class NoticeTests(unittest.TestCase):
         self.assertTrue(self.engine.withdraw_presence("spouse-phone", "spouse")["withdrawn"])
         with self.sessions() as session:
             self.assertIsNotNone(session.get(db.BudgetReceiptDeviceToken, "spouse-phone").revoked_at)
+        self._assert_sent()
+        self.clock.advance(alarm.MEMBER_MISSING_DELAY_S)
+        self.engine.status()
         self._assert_sent(MISSING)
 
     def test_a_journal_failure_does_not_undo_a_revocation(self):

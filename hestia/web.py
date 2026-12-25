@@ -360,7 +360,7 @@ _ROUTE_MIN_ROLE = {
     ("POST", _PATH_ALARM_ACK_ALL): _ADMIN,
     ("POST", api_contract.ALARM_PUSH_PATH): _ADMIN,
     ("DELETE", api_contract.ALARM_PUSH_PATH): _ADMIN,
-    ("GET", api_contract.ALARM_DEVICES_PATH): _ADMIN,
+    ("GET", api_contract.ALARM_DEVICES_PATH): _OPERATOR,
     ("POST", api_contract.ALARM_DEVICES_UNENROLL_PATH): _ADMIN,
     ("POST", api_contract.ALARM_MEMBERS_LEAVE_OUT_PATH): _ADMIN,
     ("GET", api_contract.PRESENCE_HISTORY_PATH): _ADMIN,
@@ -1243,7 +1243,7 @@ def _capability_payload(actor: str, state: store_sql.AuthState) -> dict:
         if state.policy_phase == authz.POLICY_PHASE_LEGACY:
             installation = _legacy_role_permissions(state.role)
             legacy_owner = authoritative and state.role == _ADMIN
-            alarm_own_devices = state.role == _ADMIN
+            alarm_own_devices = state.role in (_ADMIN, _OPERATOR)
             own_permissions = store_sql._LEGACY_SELF_BUDGET_GRANTS if legacy_owner else frozenset()
             own = {
                 "permissions": sorted(own_permissions),
