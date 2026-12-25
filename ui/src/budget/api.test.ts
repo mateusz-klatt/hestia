@@ -131,13 +131,13 @@ describe("budget api", () => {
     expect(new Headers(init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
   });
 
-  it("passes an analytics page limit only when one is given", async () => {
+  it("asks for the largest page of transactions unless another limit is given", async () => {
     const fetchMock = respond(200, { period: "2026-11", transactions: [], filtered_total: 0, next_cursor: null });
     const filter = { currency: "PLN", category: "", kind: "", query: "" };
-    await budgetApi.analyticsTransactions("2026-11", filter, "opaque", 200);
-    expect(Object.fromEntries(sent(fetchMock).url.searchParams)).toEqual({ period: "2026-11", currency: "PLN", cursor: "opaque", limit: "200" });
+    await budgetApi.analyticsTransactions("2026-11", filter, "opaque", 20);
+    expect(Object.fromEntries(sent(fetchMock).url.searchParams)).toEqual({ period: "2026-11", currency: "PLN", cursor: "opaque", limit: "20" });
     await budgetApi.analyticsTransactions("2026-11", filter);
-    expect(Object.fromEntries(sent(fetchMock, 1).url.searchParams)).toEqual({ period: "2026-11", currency: "PLN" });
+    expect(Object.fromEntries(sent(fetchMock, 1).url.searchParams)).toEqual({ period: "2026-11", currency: "PLN", limit: "200" });
     await budgetApi.recurring();
     expect(sent(fetchMock, 2).url.pathname).toMatch(/\/api\/budget\/analytics\/recurring$/);
     expect(sent(fetchMock, 2).url.search).toBe("");
@@ -201,7 +201,7 @@ describe("budget api", () => {
     expect(url.search).toBe("");
     expect(init.method).toBe("POST");
     expect(Object.keys(init.headers as Record<string, string>)).not.toContain("Authorization");
-    expect(JSON.parse(init.body as string)).toEqual({ row_keys: ["acc-1/r1", "acc-2/r2"], currency: "PLN" });
+    expect(JSON.parse(init.body as string)).toEqual({ limit: 200, row_keys: ["acc-1/r1", "acc-2/r2"], currency: "PLN" });
   });
 
   it("requests uncategorised groups with contract opt-in and uses the existing rule batch operations", async () => {
@@ -694,7 +694,7 @@ describe("budget api", () => {
     fetchMock.mockImplementationOnce(rejectVersion).mockImplementationOnce(rejectVersion);
     expect(await budgetApi.analyticsTransactionsByKeys({ row_keys: ["acc-1/r1"] })).toEqual({ ok: true, data: payload });
     expect(versions(2, 3, 4)).toEqual(["0.116.0", "0.60.0", null]);
-    expect(sent(fetchMock, 4).init.body).toBe('{"row_keys":["acc-1/r1"]}');
+    expect(sent(fetchMock, 4).init.body).toBe('{"limit":200,"row_keys":["acc-1/r1"]}');
   });
 
   it("negotiates mortgage references and pace evidence with forecast fallbacks", async () => {

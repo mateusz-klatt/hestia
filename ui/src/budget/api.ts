@@ -88,6 +88,8 @@ const ACCOUNT_HOLDER_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: ACCOUNT_HOL
 const MONTH_FORECAST_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.111.0" } as const;
 const MONTH_RESULT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.113.0" } as const;
 /** Adds the month that an income counts towards, and lets somebody change it (#562). */
+/** The largest page the server gives. With its default of 50 a month needs four times as many requests, one after another. */
+const TRANSACTION_PAGE_LIMIT = 200;
 const INCOME_MONTH_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.116.0" } as const;
 /** Adds whether the check of the links between receipts and payments keeps failing (#620). */
 const RECEIPT_LINK_CHECK_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.121.0" } as const;
@@ -427,7 +429,7 @@ export function createBudgetApi(expectedActor: string | null = null) {
   overview: (period: string, currency?: string) =>
     call<AnalyticsOverview>(url("analytics/overview", { period, currency })),
   /** One server-bounded page of a period's entries; empty filter values are omitted. */
-  analyticsTransactions: (period: string, filter: TransactionFilter, cursor?: string, limit?: number) =>
+  analyticsTransactions: (period: string, filter: TransactionFilter, cursor?: string, limit = TRANSACTION_PAGE_LIMIT) =>
     readVersionedAnalytics<AnalyticsTransactions>(url("analytics/transactions", {
       period, currency: filter.currency, category_id: filter.category, kind: filter.kind, query: filter.query,
       cursor, limit,
@@ -435,7 +437,7 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** One server-bounded page matching 1..500 exact row keys across periods via JSON POST. */
   analyticsTransactionsByKeys: (request: AnalyticsTransactionsByKeysRequest) =>
     readVersionedAnalytics<AnalyticsTransactions>(url("analytics/transactions-by-keys"), INCOME_MONTH_CONTRACT_HEADERS,
-      request, LINK_INDICATORS_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
+      { limit: TRANSACTION_PAGE_LIMIT, ...request }, LINK_INDICATORS_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
   uncategorised: () => call<UncategorisedGroups>(
     url("analytics/uncategorised"), { headers: UNCATEGORISED_CONTRACT_HEADERS }),
   categories: () => call<{ categories: AnalyticsCategory[] }>(url("analytics/categories")),

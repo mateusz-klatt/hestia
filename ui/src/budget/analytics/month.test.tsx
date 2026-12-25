@@ -68,6 +68,7 @@ describe("month view", () => {
     await show(api);
     expect(host.querySelector("h3")?.textContent).toBe("November 2026");
     expect(api.overview).toHaveBeenCalledWith("2026-11");
+    expect(api.categories).toHaveBeenCalledTimes(1); // the totals and the entries share it
     expect(api.analyticsTransactions).toHaveBeenCalledWith("2026-11", expect.anything());
     const currency = [...host.querySelectorAll("label")].find((item) => item.textContent.startsWith("Currency"))?.querySelector("select");
     expect([...currency?.options ?? []].map((option) => option.value)).toEqual(["", "EUR", "PLN"]);
