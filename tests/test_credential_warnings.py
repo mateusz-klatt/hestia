@@ -176,6 +176,12 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         await self._pass()
         self.assertEqual(self.sent, [("first", OWN)])
 
+    async def test_silent_phone_falls_back_to_member_when_no_manager_has_push(self):
+        self._pair()
+        self._register("member", "first")
+        await self._left(20 * DAY, report=False)
+        self.assertEqual(self.sent, [("first", OWN)])
+
     async def test_unreached_final_stage_escalates_to_managers_after_one_day(self):
         self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
         self._pair()

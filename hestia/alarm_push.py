@@ -672,8 +672,15 @@ class PushAlarmNotifier:
         """Tell the member whose phone it is, or else the managers. A silent phone whose silence wasn't told goes
         straight to managers, and an unreached final-stage warning goes to managers too after a day (#555)."""
         own = (PushToken.username == warning.username,)
-        has_own = not warning.force_managers and bool(await self._run(_destinations, tuple(providers), *own))
         has_managers = bool(await self._run(_destinations, tuple(providers), managers_only=True))
+        if warning.force_managers and has_managers:
+            manager_warning = replace(warning, to_managers=True)
+            await self._try_notice(
+                manager_warning, push_providers.MEMBER_CREDENTIAL_ENDING, providers,
+                manager_warning.notice, key=warning.device_id,
+            )
+            return
+        has_own = bool(await self._run(_destinations, tuple(providers), *own))
         if has_own:
             member_warning = replace(warning, to_managers=False)
             delivered = await self._try_notice(
