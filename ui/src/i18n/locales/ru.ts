@@ -863,6 +863,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.autoAdvanceLabel": "Переходить к следующему после подтверждения",
   "budget.receipts.allConfirmed": "Всё подтверждено.",
   "budget.receipts.refreshing": "Обновление…",
+  "budget.receipts.dateAssumed": "Не удалось прочитать дату, поэтому подставлена сегодняшняя. Проверьте её.",
   "budget.consent.title": "Состояние согласий и обзор продлений",
   "budget.consent.intro": "Сводка сроков банковских согласий и сохранённых записей авторизации только для просмотра. Здесь не выполняются удалённое закрытие, удаление или запросы к банку.",
   "budget.consent.loading": "Загрузка обзора согласий…",

@@ -863,6 +863,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.autoAdvanceLabel": "Gå til neste etter bekreftelse",
   "budget.receipts.allConfirmed": "Alt er bekreftet.",
   "budget.receipts.refreshing": "Oppdaterer…",
+  "budget.receipts.dateAssumed": "Datoen kunne ikke leses, så dagens dato ble fylt inn. Sjekk den.",
   "budget.consent.title": "Samtykkestatus & fornyelsesoversikt",
   "budget.consent.intro": "Skrivebeskyttet oversikt over banksamtykkenes gyldighet og lagrede godkjenninger. Ingen fjernavslutning, sletting eller bankforespørsler utføres her.",
   "budget.consent.loading": "Laster samtykkeoversikt…",

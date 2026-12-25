@@ -3767,6 +3767,9 @@ function ReceiptDetailDrawer({
               {draftDeleted === null ? null : (
                 <p className="budget-muted">{t("budget.payslips.draftExpires", { when: draftDeleted })}</p>
               )}
+              {detail.status === "draft" && detail.date_assumed === true ? (
+                <p className="budget-notice">{t("budget.receipts.dateAssumed")}</p>
+              ) : null}
 
               {evidenceTarget == null || api.attachReceiptEvidence === undefined || candidates.length > 0 ? null : (
                 <div className="budget-notice budget-entries-action">

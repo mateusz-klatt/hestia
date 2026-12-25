@@ -9207,6 +9207,11 @@ export interface components {
             /** Currency */
             currency: string | null;
             /**
+             * Date Assumed
+             * @description True when parse-text could not read a date and filled in today's date in Warsaw. Cleared when the receipt is confirmed or another date is saved. Hint only. From 0.130.0.
+             */
+            date_assumed?: boolean;
+            /**
              * Display Shop Name
              * @description Canonical OCR issuer name when available. Emitted on list, search and detail from 0.61.0.
              */

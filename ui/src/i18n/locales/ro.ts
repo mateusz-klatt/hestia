@@ -863,6 +863,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.autoAdvanceLabel": "Treci la următorul după confirmare",
   "budget.receipts.allConfirmed": "Totul este confirmat.",
   "budget.receipts.refreshing": "Se reîmprospătează…",
+  "budget.receipts.dateAssumed": "Data nu a putut fi citită, așa că a fost completată data de azi. Verificați-o.",
   "budget.consent.title": "Starea consimțămintelor și reînnoirile",
   "budget.consent.intro": "Rezumat doar pentru citire al valabilității consimțămintelor bancare și al înregistrărilor de autorizare salvate. Aici nu se execută închideri la distanță, ștergeri sau cereri bancare.",
   "budget.consent.loading": "Se încarcă rezumatul consimțămintelor…",

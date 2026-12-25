@@ -232,6 +232,8 @@ def _response(operation, result, version):
         result.pop("payment_summary", None)
     if version < _GMAIL_REVIEW_REASON_VERSION and operation in ("detail", "confirm"):
         result["receipt"].pop("review_reason", None)
+    if version < api_contract.RECEIPT_DATE_ASSUMED_VERSION and operation in ("parse-text", "detail", "confirm"):
+        result[_RECEIPT_RESULT_KEY[operation]].pop("date_assumed", None)
     if version < _RECEIPT_MATCH_RULES_VERSION and operation == "confirm":
         result["receipt"].pop("rounding_delta", None)
     if version < _FX_VERSION and operation in _RECEIPT_RESULT_KEY:

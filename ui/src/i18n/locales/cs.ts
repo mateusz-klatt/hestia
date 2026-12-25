@@ -863,6 +863,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.autoAdvanceLabel": "Po potvrzení přejít na další",
   "budget.receipts.allConfirmed": "Vše je potvrzeno.",
   "budget.receipts.refreshing": "Obnovování…",
+  "budget.receipts.dateAssumed": "Datum se nepodařilo přečíst, proto bylo vyplněno dnešní datum. Zkontrolujte ho.",
   "budget.consent.title": "Přehled stavu a obnovy souhlasů",
   "budget.consent.intro": "Přehled platnosti bankovních souhlasů a uložených autorizačních záznamů pouze pro čtení. Neprovádí vzdálené ukončení, mazání ani požadavky na banku.",
   "budget.consent.loading": "Načítání přehledu souhlasů…",

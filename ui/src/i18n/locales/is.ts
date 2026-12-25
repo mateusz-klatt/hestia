@@ -863,6 +863,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.autoAdvanceLabel": "Fara á næsta eftir staðfestingu",
   "budget.receipts.allConfirmed": "Allt staðfest.",
   "budget.receipts.refreshing": "Endurhleður…",
+  "budget.receipts.dateAssumed": "Ekki tókst að lesa dagsetninguna, svo dagsetning dagsins var sett inn. Vinsamlegast athugaðu hana.",
   "budget.consent.title": "Yfirlit yfir stöðu & endurnýjun samþykkis",
   "budget.consent.intro": "Yfirlit til skoðunar yfir gildistíma bankasamþykkis og vistaðar heimildarskrár. Hér fer hvorki fram fjarlokun, eyðing né fyrirspurn til banka.",
   "budget.consent.loading": "Hleð samþykkisyfirliti…",
