@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 
 from . import analytics_core as core
 from .month_budget import MonthBudgetSettings
@@ -107,11 +108,33 @@ class OwnTransfers:
         named, singles = self._join(self._best_first(filter(self._is_named_pair, late)), singles)
         return [*pairs, *found, *named], singles
 
+    def _relevant_entries(self, sides: Sequence[Side]) -> list[TransferEntry]:
+        """Keep entries in time-connected runs (gaps <= _LATE_DAYS) that touch an unbudgeted row in ``_start.._end``."""
+        groups: dict[tuple[str, str], list[tuple[int, Side]]] = {}
+        for side in sides:
+            key = side.entry.currency, side.entry.amount
+            groups.setdefault(key, []).append((date.fromisoformat(side.entry.date).toordinal(), side))
+        entries: list[TransferEntry] = []
+        for items in groups.values():
+            items.sort(key=lambda item: item[0])
+            run: list[Side] = []
+            needed = False
+            prev_day: int | None = None
+            for ordinal, side in items:
+                if prev_day is not None and ordinal - prev_day > _LATE_DAYS:
+                    if needed:
+                        entries.extend(item.entry for item in run)
+                    run, needed = [], False
+                run.append(side)
+                needed = needed or (not side.in_budget and self._start <= side.day <= self._end)
+                prev_day = ordinal
+            if needed:
+                entries.extend(item.entry for item in run)
+        return entries
+
     def _candidates(self, sides: Sequence[Side], **options) -> Sequence[TransferCandidate]:
-        """The possible pairs of these payments. Amounts outside the target period (or budgeted) don't matter."""
-        keys = {(side.entry.currency, side.entry.amount) for side in sides
-                if not side.in_budget and self._start <= side.day <= self._end}
-        entries = [side.entry for side in sides if (side.entry.currency, side.entry.amount) in keys]
+        """The possible pairs of these payments, scoped to components touching the target period."""
+        entries = self._relevant_entries(sides)
         accounts = {entry.account_id: tuple(self._identities[entry.account_id]) for entry in entries}
         return match_transfers(self._owner, entries, accounts, reserved_entries=frozenset(self._partners), **options)
 
@@ -153,10 +176,11 @@ class OwnTransfers:
     def _is_in_budget(self, candidate) -> bool:
         return any(self._sides[key].in_budget for key in self._keys(candidate))
 
-    def _rank(self, candidate) -> tuple[bool, bool, bool, int]:
+    def _rank(self, candidate) -> tuple[bool, bool, bool, int, bool]:
         debit, credit = (self._sides[key] for key in self._keys(candidate))
+        backward = debit.entry.date > credit.entry.date
         return (not self._is_named(candidate), self._is_in_budget(candidate),
-                debit.entry.date > credit.entry.date, candidate.date_distance)
+                backward and candidate.date_distance > MAX_DAYS, candidate.date_distance, backward)
 
     def other_accounts(self, side: Side) -> list[str]:
         """The account that the owner paired the payment with, or else their accounts that it names."""

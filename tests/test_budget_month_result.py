@@ -411,6 +411,34 @@ class SavingsTransferTests(ResultCase):
         self.assert_moved(self.transfers(*chain, today="2027-01-10", period="2026-11"), to="700")
         self.assert_moved(self.transfers(*chain, today="2027-01-10", period="2026-12"), to="1400")
         self.assert_moved(self.transfers(*chain, today="2027-01-10", period="2027-01"))
+        # Weekly transfers whose arrival is booked a day earlier still match their own exit week.
+        weekly = (left("700", "2026-12-08", names="savings"), came("700", "2026-12-07", "savings", names="daily"),
+                  left("700", "2026-12-15", names="savings"), came("700", "2026-12-14", "savings", names="daily"),
+                  left("700", "2026-12-22", names="savings"), came("700", "2026-12-21", "savings", names="daily"),
+                  left("700", "2026-12-29", names="savings"), came("700", "2026-12-28", "savings", names="daily"),
+                  left("700", "2027-01-05", names="savings"), came("700", "2027-01-04", "savings", names="daily"))
+        self.assert_moved(self.transfers(*weekly, today="2027-01-10", period="2026-12"), to="2800")
+        self.assert_moved(self.transfers(*weekly, today="2027-01-10", period="2027-01"), to="700")
+
+    def test_unrelated_equal_payments_from_earlier_months_do_not_enter_matching(self):
+        old_burst = tuple(
+            item for index in range(10)
+            for day in (f"2026-10-{10 + (index % 2):02d}",)
+            for item in (row(f"old-d-{index}", "700", day, "daily", kind="excluded", names="savings"),
+                         row(f"old-c-{index}", "700", day, "savings", credit=True, names="daily"))
+        )
+        current = (left("700", "2026-12-10", names="savings"), came("700", "2026-12-12", "savings", names="daily"))
+        later = (left("700", "2027-02-01", names="savings"), came("700", "2027-02-02", "savings", names="daily"))
+        calls = []
+        real_match = own_transfers.match_transfers
+
+        def recording(*args, **kwargs):
+            calls.append(list(args[1]))
+            return real_match(*args, **kwargs)
+
+        with mock.patch.object(own_transfers, "match_transfers", side_effect=recording):
+            self.assert_moved(self.transfers(*old_burst, *current, *later, today="2027-02-10"), to="700")
+        self.assertEqual([len(entries) for entries in calls], [2, 0])
 
     def test_equal_amounts_are_told_apart(self):
         rows = [item for day in ("2026-12-10", "2026-12-11", "2026-12-17") for item in (
