@@ -307,7 +307,9 @@ class MemberClientTests(_Members, McpServiceBase):
                 self.assertIsNone(session.get(db.McpOAuthGrant, gone_grant))
                 self.assertIsNotNone(session.get(db.McpOAuthClient, kept))
                 self.assertIsNotNone(session.get(db.McpOAuthGrant, kept_grant))
-            self.assert_works(kept_tokens["access_token"])
+            kept_refreshed = self.exchange(kept, kept_secret, grant_type="refresh_token",
+                                           refresh_token=kept_tokens["refresh_token"])
+            self.assert_works(kept_refreshed["access_token"])
             self.refused(401, "invalid_client", self.exchange, gone, gone_secret,
                          grant_type="refresh_token", refresh_token=gone_tokens["refresh_token"])
 
