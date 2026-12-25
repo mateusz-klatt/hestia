@@ -81,6 +81,7 @@ const messages: Partial<Messages> = {
   "mcp.allowReceipts": "Benarkan aplikasi ini menambah resit sebagai draf",
   "mcp.allowAutomations": "Benarkan aplikasi ini mengubah automasi rumah",
   "mcp.allowDevices": "Benarkan aplikasi ini mengawal peranti yang dipilih untuk pembantu AI. Aplikasi ini kemudian tidak boleh membaca belanjawan atau resit.",
+  "mcp.allowDevicesWithBudget": "Benarkan juga belanjawan dan resit pada aplikasi kawalan peranti ini. Risiko: teks dalam pindahan bank atau resit boleh menyebabkan pembantu bertindak di rumah.",
   "mcp.authMethod": "Pengesahan di titik akhir token",
   "mcp.clientId": "ID klien",
   "mcp.clientLimit": "Anda tidak boleh mempunyai lebih banyak klien aktif. Tarik balik akses salah satu dahulu.",

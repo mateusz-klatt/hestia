@@ -7,9 +7,10 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from hestia import alarm, db, mcp_control, mcp_oauth, mcp_rpc, mcp_tools, proxy, store_sql
+from hestia import alarm, db, mcp_automations, mcp_control, mcp_oauth, mcp_rpc, mcp_tools, proxy, store_sql
+from hestia.automations import AutomationEngine, Rule
 from hestia.registry import KLIMA_KEY, Registry
-from tests.mcp_fixture import ALL_SCOPES, McpHttpBase, McpServiceBase
+from tests.mcp_fixture import ALL_SCOPES, RESOURCE, McpHttpBase, McpServiceBase
 from tests.test_mcp_rpc import _Rpc
 
 READ, WRITE = "hestia.devices.read", "hestia.devices.write"
@@ -40,13 +41,49 @@ class ScopeTests(McpServiceBase):
         expected = {mcp_oauth.SCOPE_HOME, READ, WRITE, mcp_oauth.SCOPE_AUTOMATIONS_READ, mcp_oauth.SCOPE_OFFLINE}
         granted = set(self.tokens(client_id, secret, scope=wide)[0]["scope"].split())
         self.assertEqual(granted, expected)
-        # Keep filtering on read too, so a row stored before this change still cannot grant budget or receipt scopes.
+        # Keep filtering on read too, so a row stored before this change still cannot grant budget or receipt scopes
+        # (on a new authorization or a token refresh).
         with self.sessions.begin() as session:
             session.get(db.McpOAuthClient, client_id).scopes = " ".join([*stored, *mcp_oauth.NOT_WITH_DEVICES])
-        self.assertEqual(set(self.tokens(client_id, secret, scope=wide)[0]["scope"].split()), expected)
+        body, _ = self.tokens(client_id, secret, scope=wide)
+        self.assertEqual(set(body["scope"].split()), expected)
+        refreshed = mcp_oauth.token({"grant_type": "refresh_token", "refresh_token": body["refresh_token"],
+                                     "resource": RESOURCE},
+                                    client_id=client_id, secret=secret, method="client_secret_post")
+        self.assertEqual(set(refreshed["scope"].split()), expected)
+        with self.assertRaises(mcp_oauth.OAuthError) as refused:
+            mcp_oauth.token({"grant_type": "refresh_token", "refresh_token": refreshed["refresh_token"],
+                             "resource": RESOURCE, "scope": mcp_oauth.SCOPE_BUDGET},
+                            client_id=client_id, secret=secret, method="client_secret_post")
+        self.assertEqual(refused.exception.code, "invalid_scope")
+        # A budget client mutated directly to include devices.write also loses budget/receipt scopes without opt-in.
+        budget_id, budget_secret = self.new_client(allow_receipts=True)
+        with self.sessions.begin() as session:
+            row = session.get(db.McpOAuthClient, budget_id)
+            row.scopes = f"{row.scopes} {WRITE}"
+        self.assertEqual(set(self.tokens(budget_id, budget_secret, scope=wide)[0]["scope"].split()), expected)
         with self.assertRaises(mcp_oauth.OAuthError) as refused:
             self.new_client(allow_devices=True, allow_receipts=True)
         self.assertEqual(refused.exception.code, "mcp_client_invalid")
+        with self.assertRaises(mcp_oauth.OAuthError) as refused:
+            self.new_client(allow_devices_with_budget=True)
+        self.assertEqual(refused.exception.code, "mcp_client_invalid")
+
+    def test_combined_client_opt_in_grants_all_scopes_and_clears_marker_on_revoke(self):
+        wide = " ".join(mcp_oauth.SCOPES_SUPPORTED)
+        read_plus, read_secret = self.new_client(allow_devices=True, allow_devices_with_budget=True)
+        expected_read_plus = set(mcp_oauth.SCOPES_SUPPORTED) - {mcp_oauth.SCOPE_RECEIPTS,
+                                                                mcp_oauth.SCOPE_AUTOMATIONS_WRITE}
+        self.assertEqual(set(self.tokens(read_plus, read_secret, scope=wide)[0]["scope"].split()), expected_read_plus)
+        all_id, all_secret = self.new_client(allow_receipts=True, allow_automations=True, allow_devices=True,
+                                             allow_devices_with_budget=True)
+        with self.sessions() as session:
+            self.assertIsNotNone(session.get(db.AppMeta, mcp_oauth._combined_key(all_id)))
+        granted = set(self.tokens(all_id, all_secret, scope=wide)[0]["scope"].split())
+        self.assertEqual(granted, set(mcp_oauth.SCOPES_SUPPORTED))
+        self.assertTrue(mcp_oauth.revoke_client(all_id))
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AppMeta, mcp_oauth._combined_key(all_id)))
 
 
 class OperationTests(unittest.TestCase):
@@ -364,3 +401,67 @@ class ControlTests(_Rpc, McpHttpBase):
             await self.refused("too_many_commands")
             other = self.sign_in()
             self.assertFalse((await self.call(DEVICE, {"node": LAMP, "switch": True}, token=other))["isError"])
+
+
+class CombinedClientHttpTests(_Rpc, McpHttpBase):
+    RULE_ID = "synthetic-lamp-rule"
+
+    def runtime(self):
+        store = store_sql.load_automations(self.engine, self.path, writer=store_sql.automations_db_writer(self.engine))
+        store.rules[self.RULE_ID] = Rule.from_dict({
+            "id": self.RULE_ID,
+            "enabled": True,
+            "trigger": {"type": "time", "at": "07:00"},
+            "actions": [{"op": "switch", "node": LAMP, "on": True}],
+        })
+        store.save()
+        return proxy.ProxyRuntime(engine=AutomationEngine(store),
+                                  registry=Registry(self.path.with_name("registry.json"), copy.deepcopy(NODES)))
+
+    async def asyncSetUp(self):
+        env_patch = mock.patch.dict(os.environ, {
+            "HESTIA_BUDGET_HTTP_ENABLED": "1",
+            "HESTIA_BUDGET_ANALYTICS_ENABLED": "1",
+            "HESTIA_BUDGET_RECEIPTS_ENABLED": "1",
+        })
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        await super().asyncSetUp()
+        self.addCleanup(alarm.reset_limits)
+        self.addCleanup(mcp_rpc.reset_limits)
+        self.client_id, self.secret = self.new_client(
+            allow_receipts=True, allow_automations=True, allow_devices=True, allow_devices_with_budget=True)
+        self.wide = " ".join(mcp_oauth.SCOPES_SUPPORTED)
+        self.access_token = self.tokens(self.client_id, self.secret, scope=self.wide)[0]["access_token"]
+        self.wire_audit()
+        self.rt.alarm_engine = None
+        self.rt.state.switches[LAMP] = False
+        self.sent = []
+        real = proxy.process_control_op
+
+        async def record(rt, op):
+            if op["op"] == "assistant_set":
+                return await real(rt, op)
+            self.sent.append(op)
+            return {"ok": True}
+
+        patch = mock.patch.object(proxy, "process_control_op", record)
+        patch.start()
+        self.addCleanup(patch.stop)
+        await proxy.process_control_op(self.rt, {"op": "assistant_set", "target": LAMP, "allowed": True})
+
+    async def test_combined_client_lists_and_calls_all_four_tool_groups(self):
+        listed = (await (await self.rpc("tools/list")).json())["result"]["tools"]
+        names = {tool["name"] for tool in listed}
+        self.assertTrue({"budget_accounts", "list_receipts", DEVICE, "automation_update"} <= names)
+        version = mcp_automations.version(self.rt.engine.store.rules[self.RULE_ID])
+        for tool, args in (
+                ("budget_accounts", {}),
+                ("list_receipts", {}),
+                (DEVICE, {"node": LAMP, "switch": True}),
+                ("automation_update", {"id": self.RULE_ID, "patch": {"enabled": False}, "expected_version": version})):
+            with self.subTest(tool=tool):
+                result = await self.call(tool, args)
+                self.assertFalse(result["isError"], result)
+        self.assertEqual(self.sent, [{"op": "switch", "node": LAMP, "on": True}])
+        self.assertFalse(self.rt.engine.store.rules[self.RULE_ID].enabled)

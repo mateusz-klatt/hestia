@@ -81,6 +81,7 @@ const messages: Partial<Messages> = {
   "mcp.allowReceipts": "Atļaut šai lietotnei pievienot čekus kā melnrakstus",
   "mcp.allowAutomations": "Atļaut šai lietotnei mainīt mājas automatizācijas",
   "mcp.allowDevices": "Atļaut šai lietotnei vadīt MI asistentiem izvēlētās ierīces. Tad tā nevar lasīt budžetu vai čekus.",
+  "mcp.allowDevicesWithBudget": "Atļaut šajā ierīču vadības lietotnē arī budžetu un čekus. Risks: bankas pārskaitījuma vai čeka teksts var likt asistentam darboties mājās.",
   "mcp.authMethod": "Autentifikācija marķieru galapunktā",
   "mcp.clientId": "Klienta ID",
   "mcp.clientLimit": "Vairāk aktīvu klientu nevar būt. Vispirms atsauciet kādu.",

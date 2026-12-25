@@ -125,16 +125,33 @@ class AdminHttpTests(_Base):
         for option, scope, since, before in (
                 ("allow_receipts", mcp_oauth.SCOPE_RECEIPTS, "0.97.0", "0.95.0"),
                 ("allow_automations", mcp_oauth.SCOPE_AUTOMATIONS_WRITE, "0.112.0", "0.110.0"),
-                ("allow_devices", mcp_oauth.SCOPE_DEVICES_WRITE, "0.125.0", "0.123.0")):
+                ("allow_devices", mcp_oauth.SCOPE_DEVICES_WRITE, "0.125.0", "0.123.0"),
+                ("allow_devices_with_budget", mcp_oauth.SCOPE_DEVICES_WRITE, "0.134.0", "0.132.0")):
             for allow in (False, True):
                 body = {"name": "Synthetic", "preset": "claude", "auth_method": "client_secret_post", option: allow}
+                if option == "allow_devices_with_budget":
+                    body["allow_devices"] = True
                 response = await self.post(mcp_admin_api.PATH_CLIENTS, body,
                                            headers={"X-Hestia-Contract-Version": since})
                 scopes = (await response.json())["client"]["scopes"]
-                self.assertEqual([name for name in scopes if name.endswith(".write")], [scope] if allow else [])
+                expected_writes = [scope] if (allow or option == "allow_devices_with_budget") else []
+                self.assertEqual([name for name in scopes if name.endswith(".write")], expected_writes)
+                if option == "allow_devices_with_budget":
+                    self.assertEqual(mcp_oauth.SCOPE_BUDGET in scopes, allow)
+                    self.assertEqual(mcp_oauth.SCOPE_RECEIPTS_READ in scopes, allow)
                 for version in ({}, {"X-Hestia-Contract-Version": before}, {"X-Hestia-Contract-Version": "x"}):
                     old = await self.post(mcp_admin_api.PATH_CLIENTS, body, headers=version)
                     self.assertEqual((old.status, (await old.json())["error"]), (400, "mcp_invalid_request"))
+        alone = await self.post(mcp_admin_api.PATH_CLIENTS, {
+            "name": "Synthetic", "preset": "claude", "auth_method": "client_secret_post",
+            "allow_devices_with_budget": True}, headers={"X-Hestia-Contract-Version": "0.134.0"})
+        self.assertEqual((alone.status, (await alone.json())["error"]), (400, "mcp_client_invalid"))
+        combined = await self.post(mcp_admin_api.PATH_CLIENTS, {
+            "name": "Synthetic All", "preset": "chatgpt", "auth_method": "client_secret_basic",
+            "allow_receipts": True, "allow_automations": True, "allow_devices": True,
+            "allow_devices_with_budget": True}, headers={"X-Hestia-Contract-Version": "0.134.0"})
+        self.assertEqual(combined.status, 200, await combined.text())
+        self.assertEqual(set((await combined.json())["client"]["scopes"]), set(mcp_oauth.SCOPES_SUPPORTED))
         invalid = await self.post(mcp_admin_api.PATH_CLIENTS, {"name": "x", "preset": "custom",
                                                                "auth_method": "client_secret_post"})
         self.assertEqual((invalid.status, await invalid.json()), (400, {"ok": False, "error": "mcp_client_invalid"}))

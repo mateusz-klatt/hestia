@@ -81,6 +81,7 @@ const messages: Partial<Messages> = {
   "mcp.allowReceipts": "Permite acestei aplicații să adauge bonuri ca ciorne",
   "mcp.allowAutomations": "Permite acestei aplicații să modifice automatizările casei",
   "mcp.allowDevices": "Permite acestei aplicații să controleze dispozitivele alese pentru asistenții IA. Atunci nu poate citi bugetul sau bonurile.",
+  "mcp.allowDevicesWithBudget": "Permite și accesul la buget și bonuri în această aplicație de control al dispozitivelor. Risc: textul dintr-un transfer bancar sau bon poate determina asistentul să acționeze în locuință.",
   "mcp.authMethod": "Autentificare la punctul de acces pentru tokenuri",
   "mcp.clientId": "ID client",
   "mcp.clientLimit": "Nu poți avea mai mulți clienți activi. Revocă mai întâi unul.",

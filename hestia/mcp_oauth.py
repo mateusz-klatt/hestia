@@ -37,8 +37,8 @@ from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from .alarm import _begin_immediate_or_fail
-from .db import (McpOAuthClient, McpOAuthCode, McpOAuthGrant, McpOAuthRequest, McpOAuthToken, McpReceiptSubmission,
-                 User, _is_sqlite_contention, init_db)
+from .db import (AppMeta, McpOAuthClient, McpOAuthCode, McpOAuthGrant, McpOAuthRequest, McpOAuthToken,
+                 McpReceiptSubmission, User, _is_sqlite_contention, init_db)
 
 FLAG = "HESTIA_MCP_ENABLED"
 MCP_PATH = "/api/mcp"
@@ -95,9 +95,11 @@ SCOPES_SUPPORTED = tuple(SCOPE_PERMISSIONS)
 # Read scopes that didn't exist when the first clients were registered. Any client may ask for them: the user sees each
 # one on the consent page, and an existing connection keeps the scopes its user approved.
 ADDED_READ_SCOPES = frozenset({SCOPE_RECEIPTS_READ, SCOPE_DEVICES_READ, SCOPE_AUTOMATIONS_READ})
-# What a client that controls devices may never have: these contain texts written by strangers, such as the title of a
-# bank transfer, and an assistant could follow an instruction in one.
+# What a client that controls devices may never have unless an administrator explicitly opts in to a combined client
+# (stored under COMBINED_CLIENT_PREFIX in app_meta): these contain texts written by strangers, such as the title of a
+# bank transfer or a receipt, and an assistant could follow an instruction in one.
 NOT_WITH_DEVICES = frozenset({SCOPE_BUDGET, SCOPE_RECEIPTS_READ, SCOPE_RECEIPTS})
+COMBINED_CLIENT_PREFIX = "mcp_client_combined:"
 AUTH_METHODS = ("client_secret_basic", "client_secret_post")
 PRESETS = {
     "claude": ("https://claude.ai/api/mcp/auth_callback",),
@@ -325,18 +327,26 @@ def valid_redirect_uri(uri) -> bool:
             and not parts.fragment and "#" not in uri and not reserved)
 
 
-def _client_scopes(client) -> list:
+def _combined_key(client_id: str) -> str:
+    return COMBINED_CLIENT_PREFIX + client_id
+
+
+def _is_combined(session, client_id: str) -> bool:
+    return session.get(AppMeta, _combined_key(client_id)) is not None
+
+
+def _client_scopes(session, client) -> list:
     """What a client may ask for: the scopes it was registered with, and the read scopes added since."""
     own = ADDED_READ_SCOPES.union(_scopes(client.scopes))
-    if SCOPE_DEVICES_WRITE in own:
+    if SCOPE_DEVICES_WRITE in own and not _is_combined(session, client.client_id):
         own -= NOT_WITH_DEVICES
     return [scope for scope in SCOPES_SUPPORTED if scope in own]
 
 
-def _client_view(row: McpOAuthClient) -> dict:
+def _client_view(session, row: McpOAuthClient) -> dict:
     return {
         "client_id": row.client_id, "name": row.name, "auth_method": row.auth_method,
-        "redirect_uris": json.loads(row.redirect_uris), "scopes": _client_scopes(row),
+        "redirect_uris": json.loads(row.redirect_uris), "scopes": _client_scopes(session, row),
         "created_by": row.created_by, "created_at": row.created_at, "revoked_at": row.revoked_at,
         "owner": row.owner,
     }
@@ -366,24 +376,27 @@ def _check_member_client(session, client, *, preset, redirect_uris, opt_in) -> N
 
 
 def create_client(*, name, preset, redirect_uris, auth_method, actor, allow_receipts=False, allow_automations=False,
-                  allow_devices=False, browser=None) -> tuple:
+                  allow_devices=False, allow_devices_with_budget=False, browser=None) -> tuple:
     """Register a client and return ``(client view, secret)``; the secret is never stored or shown again.
 
     Only a client registered with ``allow_receipts`` may be granted the scope that adds receipts, and only one
     registered with ``allow_automations`` the scope that changes automations. One registered with
-    ``allow_devices`` may be granted the scope that controls devices, but none in :data:`NOT_WITH_DEVICES`. What a member registers belongs to
+    ``allow_devices`` may be granted the scope that controls devices, and gets none in :data:`NOT_WITH_DEVICES`
+    unless an administrator also sets ``allow_devices_with_budget``. What a member registers belongs to
     that member; what an administrator registers is for everybody."""
     if _CONTROL.search(name) or not name.strip():
         raise OAuthError("mcp_client_invalid")
     uris = list(dict.fromkeys([*PRESETS[preset], *redirect_uris]))
     if not uris or len(uris) > MAX_REDIRECT_URIS or not all(valid_redirect_uri(uri) for uri in uris):
         raise OAuthError("mcp_client_invalid")
-    secret = _SECRET_PREFIX + secrets.token_urlsafe(32)
-    if allow_devices and allow_receipts:
+    if allow_devices_with_budget and not allow_devices:
         raise OAuthError("mcp_client_invalid")
+    if allow_devices and allow_receipts and not allow_devices_with_budget:
+        raise OAuthError("mcp_client_invalid")
+    secret = _SECRET_PREFIX + secrets.token_urlsafe(32)
     opt_in = {SCOPE_RECEIPTS: allow_receipts, SCOPE_AUTOMATIONS_WRITE: allow_automations,
               SCOPE_DEVICES_WRITE: allow_devices}
-    excluded = NOT_WITH_DEVICES if allow_devices else frozenset()
+    excluded = NOT_WITH_DEVICES if allow_devices and not allow_devices_with_budget else frozenset()
     now = _clock()
     row = McpOAuthClient(
         client_id=_CLIENT_PREFIX + secrets.token_urlsafe(16), name=name.strip()[:_MAX_NAME],
@@ -397,8 +410,10 @@ def create_client(*, name, preset, redirect_uris, auth_method, actor, allow_rece
             _check_member_client(session, row, preset=preset, redirect_uris=redirect_uris, opt_in=opt_in)
         _prune(session, now)
         session.add(row)
+        if allow_devices_with_budget:
+            session.add(AppMeta(key=_combined_key(row.client_id), value="1"))
         session.flush()
-        view = _client_view(row)
+        view = _client_view(session, row)
     return view, secret
 
 
@@ -409,7 +424,7 @@ def list_clients(*, browser=None) -> list:
         owner = _client_scope(session, browser)
         if owner is not None:
             query = query.where(McpOAuthClient.owner == owner)
-        return [_client_view(row) for row in session.scalars(query)]
+        return [_client_view(session, row) for row in session.scalars(query)]
 
 
 def _revoke_grants(session, condition, reason, now) -> list:
@@ -432,6 +447,7 @@ def revoke_client(client_id, *, browser=None) -> bool:
         if row is None or row.revoked_at is not None or (owner is not None and row.owner != owner):
             return False
         row.revoked_at = now
+        session.execute(delete(AppMeta).where(AppMeta.key == _combined_key(client_id)))
         _revoke_grants(session, McpOAuthGrant.client_id == client_id, REASON_CLIENT, now)
         _prune(session, now)
         return True
@@ -552,19 +568,19 @@ def _state_fits(state) -> bool:
     return len(quote_plus(state or "")) <= _MAX_STATE
 
 
-def _allowed_scopes(requested, client) -> list:
+def _allowed_scopes(session, requested, client) -> list:
     """The requested scopes this client may have. Assistants request every scope the discovery
     document lists, so one registered without the write scope gets its own set, never an error
     (RFC 6749 §3.3: the token response says which)."""
-    allowed = _client_scopes(client)
+    allowed = _client_scopes(session, client)
     return [scope for scope in requested if scope in allowed]
 
 
-def _authorize_error(params, client) -> "str | None":
+def _authorize_error(session, params, client) -> "str | None":
     if params.get("response_type") != "code":
         return "unsupported_response_type"
     requested = _scopes(params.get("scope"))
-    if not set(requested) <= set(SCOPES_SUPPORTED) or not _allowed_scopes(requested, client):
+    if not set(requested) <= set(SCOPES_SUPPORTED) or not _allowed_scopes(session, requested, client):
         return "invalid_scope"
     challenge = params.get("code_challenge", "")
     if (params.get("code_challenge_method") != "S256" or not _CHALLENGE.match(challenge)
@@ -592,7 +608,7 @@ def authorize(pairs) -> str:
         if client is None or redirect_uri not in json.loads(client.redirect_uris):
             raise OAuthError("invalid_request")
         state = params.get("state")
-        error = _authorize_error(params, client)
+        error = _authorize_error(session, params, client)
         if error is not None:
             # An oversized state is dropped: echoing it could make the redirect itself undeliverable.
             return _with_query(redirect_uri, {"error": error, "state": state if _state_fits(state) else None,
@@ -605,7 +621,7 @@ def authorize(pairs) -> str:
         raw = _REQUEST_PREFIX + secrets.token_urlsafe(32)
         session.add(McpOAuthRequest(
             id_hash=digest(raw), client_id=client.client_id, redirect_uri=redirect_uri, state=state,
-            scopes=" ".join(_allowed_scopes(_scopes(params["scope"]), client)), code_challenge=params["code_challenge"],
+            scopes=" ".join(_allowed_scopes(session, _scopes(params["scope"]), client)), code_challenge=params["code_challenge"],
             resource=params["resource"], created_at=now, expires_at=now + REQUEST_TTL, decided_at=None,
         ))
     return public_origin() + CONSENT_PAGE + "#" + urlencode({"request": raw})

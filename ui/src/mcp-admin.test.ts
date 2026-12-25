@@ -69,7 +69,7 @@ describe("MCP administration", () => {
     const bodies: unknown[] = [];
     vi.stubGlobal("fetch", vi.fn((url: URL, init?: RequestInit): Promise<Response> => {
       if (init?.method === "POST") {
-        expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.125.0");
+        expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.134.0");
         bodies.push(JSON.parse(init.body as string));
         return Promise.resolve(Response.json({ client: fixtureClient, client_secret: "fixture-secret" }));
       }
@@ -88,6 +88,52 @@ describe("MCP administration", () => {
       name: fixtureClient.name, preset: "claude", auth_method: "client_secret_post", [option]: true,
     }]);
     expect(box.checked).toBe(false);
+  });
+
+  it("keeps devices separated from receipts by default and allows explicit combined opt-in with a warning", async () => {
+    const bodies: unknown[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: URL, init?: RequestInit): Promise<Response> => {
+      if (init?.method === "POST") {
+        expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.134.0");
+        bodies.push(JSON.parse(init.body as string));
+        return Promise.resolve(Response.json({ client: fixtureClient, client_secret: "fixture-secret" }));
+      }
+      return Promise.resolve(Response.json(url.pathname === endpoint + "grants" ? { grants: [] } : { clients: [] }));
+    }));
+    mountMcpPanel(root, { admin: true });
+    const form = q<HTMLFormElement>(root, "form");
+    const receipts = nth<HTMLInputElement>(form, "input[type=checkbox]", 0);
+    const automations = nth<HTMLInputElement>(form, "input[type=checkbox]", 1);
+    const devices = nth<HTMLInputElement>(form, "input[type=checkbox]", 2);
+    const combined = nth<HTMLInputElement>(form, "input[type=checkbox]", 3);
+    expect(combined.closest("label")?.hidden).toBe(true);
+    expect(combined.disabled).toBe(true);
+    expect(combined.closest("label")?.textContent).toContain("Risk: text in a bank transfer or receipt");
+
+    receipts.checked = true;
+    devices.checked = true;
+    devices.dispatchEvent(new Event("change"));
+    expect(combined.closest("label")?.hidden).toBe(false);
+    expect(combined.disabled).toBe(false);
+    expect(combined.checked).toBe(false);
+    expect(receipts.disabled).toBe(true);
+    expect(receipts.checked).toBe(false);
+
+    combined.checked = true;
+    combined.dispatchEvent(new Event("change"));
+    expect(receipts.disabled).toBe(false);
+    receipts.checked = true;
+    automations.checked = true;
+    q<HTMLInputElement>(form, "input").value = fixtureClient.name;
+    form.requestSubmit();
+    await vi.waitFor(() => { expect(root.textContent).toContain("fixture-secret"); });
+    expect(bodies).toEqual([{
+      name: fixtureClient.name, preset: "claude", auth_method: "client_secret_post",
+      allow_receipts: true, allow_automations: true, allow_devices: true, allow_devices_with_budget: true,
+    }]);
+    expect(combined.closest("label")?.hidden).toBe(true);
+    expect(combined.checked).toBe(false);
+    expect(receipts.disabled).toBe(false);
   });
 
   it.each([

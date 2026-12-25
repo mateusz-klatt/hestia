@@ -81,6 +81,7 @@ const messages: Partial<Messages> = {
   "mcp.allowReceipts": "Permitir que esta aplicação adicione recibos como rascunhos",
   "mcp.allowAutomations": "Permitir que esta aplicação altere as automações da casa",
   "mcp.allowDevices": "Permitir que esta aplicação controle os dispositivos escolhidos para assistentes de IA. Nesse caso, ela não pode ler o orçamento nem os recibos.",
+  "mcp.allowDevicesWithBudget": "Permitir também o orçamento e os recibos nesta aplicação de controlo de dispositivos. Risco: o texto de uma transferência bancária ou recibo pode levar o assistente a agir na casa.",
   "mcp.authMethod": "Autenticação no ponto de acesso aos tokens",
   "mcp.clientId": "ID do cliente",
   "mcp.clientLimit": "Não pode ter mais clientes ativos. Revogue um primeiro.",

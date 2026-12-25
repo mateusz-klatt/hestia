@@ -1,8 +1,9 @@
 """The remote MCP tools that control the home: ``device_set`` and ``air_conditioning_set``.
 
-They have a scope of their own. Only a client that an administrator registered with ``allow_devices`` can be granted it,
-and such a client gets no scope for the budget or receipts: a title of a bank transfer or a line on a receipt is
-written by strangers and can hold an instruction that an assistant takes for one of the user's.
+They have a scope of their own. Only a client that an administrator registered with ``allow_devices`` can be granted it.
+By default such a client gets no scope for the budget or receipts: a title of a bank transfer or a line on a receipt is
+written by strangers and can hold an instruction that an assistant takes for one of the user's. An administrator may
+explicitly opt out of that separation with ``allow_devices_with_budget`` (#715).
 
 Every call asks again, before anything is sent:
 

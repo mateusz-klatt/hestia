@@ -97,12 +97,18 @@ function clientForm(
   const receipts = option(t("mcp.allowReceipts"));
   const automations = option(t("mcp.allowAutomations"));
   const devices = option(t("mcp.allowDevices"));
-  // The server refuses both: what controls the home doesn't read texts that strangers wrote.
+  const devicesWithBudget = option(t("mcp.allowDevicesWithBudget"));
+  // Separation stays the default: devices only share budget/receipts when an administrator explicitly opts in.
   const updateReceipts = (): void => {
-    receipts.box.disabled = devices.box.checked;
-    if (devices.box.checked) receipts.box.checked = false;
+    devicesWithBudget.label.hidden = !devices.box.checked;
+    devicesWithBudget.box.disabled = !devices.box.checked;
+    if (!devices.box.checked) devicesWithBudget.box.checked = false;
+    const separated = devices.box.checked && !devicesWithBudget.box.checked;
+    receipts.box.disabled = separated;
+    if (separated) receipts.box.checked = false;
   };
   devices.box.addEventListener("change", updateReceipts);
+  devicesWithBudget.box.addEventListener("change", updateReceipts);
 
   const submit = document.createElement("button");
   submit.type = "submit";
@@ -111,8 +117,9 @@ function clientForm(
   status.className = "status";
   status.setAttribute("role", "status");
   fields.append(field(t("mcp.clientName"), name), field(t("mcp.preset"), preset));
-  if (member === null) fields.append(custom, receipts.label, automations.label, devices.label);
+  if (member === null) fields.append(custom, receipts.label, automations.label, devices.label, devicesWithBudget.label);
   else if (member.receipts) fields.append(receipts.label);
+  updateReceipts();
   fields.append(submit);
   form.append(fields, status);
   form.addEventListener("submit", (event) => {
@@ -128,6 +135,7 @@ function clientForm(
         ...(receipts.box.checked ? { allow_receipts: true } : {}),
         ...(automations.box.checked ? { allow_automations: true } : {}),
         ...(devices.box.checked ? { allow_devices: true } : {}),
+        ...(devicesWithBudget.box.checked ? { allow_devices_with_budget: true } : {}),
       };
       fields.disabled = true;
       status.textContent = t("common.loading");

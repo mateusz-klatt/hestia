@@ -81,6 +81,7 @@ const messages: Partial<Messages> = {
   "mcp.allowReceipts": "Leisti šiai programai pridėti kvitus kaip juodraščius",
   "mcp.allowAutomations": "Leisti šiai programai keisti namų automatizacijas",
   "mcp.allowDevices": "Leisti šiai programai valdyti DI asistentams parinktus įrenginius. Tada ji negali skaityti biudžeto ir kvitų.",
+  "mcp.allowDevicesWithBudget": "Leisti šioje įrenginių valdymo programoje ir biudžetą bei čekius. Rizika: tekstas banko pavedime arba čekyje gali priversti asistentą atlikti veiksmus namuose.",
   "mcp.authMethod": "Autentifikavimas prieigos raktų galiniame taške",
   "mcp.clientId": "Kliento ID",
   "mcp.clientLimit": "Daugiau aktyvių klientų turėti negalite. Pirmiausia atšaukite vieno iš jų prieigą.",

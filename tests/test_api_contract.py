@@ -62,6 +62,14 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.134.0 (#715): explicit admin opt-in combining allow_devices with budget and receipt scopes.
+        created = schemas["McpClientCreateRequest"]
+        self.assertNotIn("allow_devices_with_budget", created["required"])
+        added = created["properties"].pop("allow_devices_with_budget")
+        self.assertNotIn("default", added)
+        self.assertIn(api_contract.MCP_COMBINED_CLIENT_VERSION_LABEL, added["description"])
+        for parameter in paths["/api/mcp-oauth/clients"]["post"]["parameters"]:
+            parameter["description"] = parameter["description"].replace(api_contract._MCP_COMBINED_NOTE, "")
         # 0.133.0 (vesta#185): self-bound presence.report-only device-token exchange without a budget target.
         presence_only_label = api_contract.PRESENCE_ONLY_EXCHANGE_VERSION_LABEL
         self.assertNotIn("device_token_presence_only", schemas["AuthFeatures"]["required"])

@@ -22767,6 +22767,11 @@
             "title": "Allow Devices",
             "type": "boolean"
           },
+          "allow_devices_with_budget": {
+            "description": "From 0.134.0: explicit administrator opt-in allowing a client with allow_devices to also receive budget and receipt scopes (and allow_receipts when set). Refused without allow_devices and for members. Needs X-Hestia-Contract-Version. Omitted means no.",
+            "title": "Allow Devices With Budget",
+            "type": "boolean"
+          },
           "allow_receipts": {
             "description": "From 0.97.0: whether the client may be granted hestia.receipts.write. Needs X-Hestia-Contract-Version. Omitted means no.",
             "title": "Allow Receipts",
@@ -24672,7 +24677,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.133.0"
+    "version": "0.134.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -41304,11 +41309,11 @@
         "x-required-role": "admin"
       },
       "post": {
-        "description": "Requires system.manage_users. From 0.117.0 also with mcp.connect, then only for the caller's own clients. Such a client has the preset claude or chatgpt, no redirect_uris, no allow_automations and no allow_devices, and allow_receipts needs budget.receipts.add. The secret is returned once. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.",
+        "description": "Requires system.manage_users. From 0.117.0 also with mcp.connect, then only for the caller's own clients. Such a client has the preset claude or chatgpt, no redirect_uris, no allow_automations, no allow_devices and no allow_devices_with_budget, and allow_receipts needs budget.receipts.add. The secret is returned once. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.",
         "operationId": "mcpClientCreate",
         "parameters": [
           {
-            "description": "Required for allow_receipts: 0.97.0 or later. Otherwise that field is refused with 400. Likewise for allow_automations: 0.112.0 or later. Likewise for allow_devices: 0.125.0 or later. 0.117.0 or later adds owner to a client.",
+            "description": "Required for allow_receipts: 0.97.0 or later. Otherwise that field is refused with 400. Likewise for allow_automations: 0.112.0 or later. Likewise for allow_devices: 0.125.0 or later. Likewise for allow_devices_with_budget: 0.134.0 or later. 0.117.0 or later adds owner to a client.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,

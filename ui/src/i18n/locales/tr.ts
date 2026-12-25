@@ -81,6 +81,7 @@ const messages: Partial<Messages> = {
   "mcp.allowReceipts": "Bu uygulamanın fişleri taslak olarak eklemesine izin ver",
   "mcp.allowAutomations": "Bu uygulamanın ev otomasyonlarını değiştirmesine izin ver",
   "mcp.allowDevices": "Bu uygulamanın yapay zekâ asistanları için seçilen cihazları kontrol etmesine izin ver. Bu durumda bütçeyi ve fişleri okuyamaz.",
+  "mcp.allowDevicesWithBudget": "Bu cihaz kontrol uygulamasında bütçeye ve fişlere de izin ver. Risk: bir banka transferindeki veya fişteki metin, asistanın evde işlem yapmasına yol açabilir.",
   "mcp.authMethod": "Belirteç uç noktasında kimlik doğrulama",
   "mcp.clientId": "İstemci kimliği",
   "mcp.clientLimit": "Daha fazla etkin istemciniz olamaz. Önce birinin yetkisini kaldırın.",

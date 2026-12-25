@@ -81,6 +81,7 @@ const messages: Partial<Messages> = {
   "mcp.allowReceipts": "Ruhusu programu hii kuongeza risiti kama rasimu",
   "mcp.allowAutomations": "Ruhusu programu hii kubadilisha otomatiki za nyumbani",
   "mcp.allowDevices": "Ruhusu programu hii kudhibiti vifaa vilivyochaguliwa kwa wasaidizi wa AI. Hapo haiwezi kusoma bajeti wala risiti.",
+  "mcp.allowDevicesWithBudget": "Ruhusu pia bajeti na risiti kwenye programu hii ya kudhibiti vifaa. Hatari: maandishi katika uhamisho wa benki au risiti yanaweza kumfanya msaidizi achukue hatua nyumbani.",
   "mcp.authMethod": "Uthibitishaji kwenye ncha ya tokeni",
   "mcp.clientId": "Kitambulisho cha kiteja",
   "mcp.clientLimit": "Huwezi kuwa na viteja zaidi vinavyotumika. Batilisha kimoja kwanza.",

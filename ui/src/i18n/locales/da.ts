@@ -81,6 +81,7 @@ const messages: Partial<Messages> = {
   "mcp.allowReceipts": "Tillad denne app at tilføje kvitteringer som kladder",
   "mcp.allowAutomations": "Tillad denne app at ændre hjemmets automatiseringer",
   "mcp.allowDevices": "Tillad denne app at styre de enheder, der er valgt til AI-assistenter. Den kan så ikke læse budgettet eller kvitteringerne.",
+  "mcp.allowDevicesWithBudget": "Tillad også budget og kvitteringer i denne enhedsstyringsapp. Risiko: tekst i en bankoverførsel eller kvittering kan få assistenten til at handle i hjemmet.",
   "mcp.authMethod": "Godkendelse ved tokenendepunktet",
   "mcp.clientId": "Klient-id",
   "mcp.clientLimit": "Du kan ikke have flere aktive klienter. Tilbagekald en først.",
