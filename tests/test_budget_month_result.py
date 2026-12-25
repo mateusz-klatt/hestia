@@ -438,7 +438,8 @@ class SavingsTransferTests(ResultCase):
 
         with mock.patch.object(own_transfers, "match_transfers", side_effect=recording):
             self.assert_moved(self.transfers(*old_burst, *current, *later, today="2027-02-10"), to="700")
-        self.assertEqual([len(entries) for entries in calls], [2, 0])
+        self.assertEqual([len(entries) for entries in calls], [2, 0, 2, 0])
+        self.assertEqual({entry.date[:7] for entries in calls for entry in entries}, {"2026-12"})
 
     def test_equal_amounts_are_told_apart(self):
         rows = [item for day in ("2026-12-10", "2026-12-11", "2026-12-17") for item in (
