@@ -782,29 +782,32 @@ class FXReceiptTests(fixture.AnalyticsCase):
             self.assertEqual(rates.cached_quote(session, "EUR", date.fromisoformat(_DAY)), _quote())
 
     def test_prefetch_reconciles_only_receipts_whose_quote_changed(self):
-        self.bank("fx-match", amount="408")
-        self.bank("fx-other", amount="408", day="2026-11-18")
+        self.bank("fx-eur", amount="408")
+        self.bank("fx-usd", amount="250")
         self.bank("pln-other", amount="50")
-        matched_id = self.receipt()
-        other_day_id = self.receipt(day="2026-11-18")
+        eur_id = self.receipt(currency="EUR", amount="100")
+        usd_id = self.receipt(currency="USD", amount="100")
         pln_id = self.receipt(currency="PLN", amount="50")
         with self.sessions.begin() as session:
             _cache(session, currency="EUR", day=_DAY, quote=_quote("4.00", "2026-11-19"))
-            _cache(session, currency="EUR", day="2026-11-18", quote=_quote("4.00", "2026-11-18"))
-        for receipt_id, ref in ((matched_id, "fx-match"), (other_day_id, "fx-other")):
+            _cache(session, currency="USD", day=_DAY, quote=_quote("2.50", "2026-11-19"))
+        for receipt_id, ref in ((eur_id, "fx-eur"), (usd_id, "fx-usd")):
             detail = self.detail(receipt_id)
-            candidate = next(item for item in detail["candidates"] if item["entry_reference"] == _digest(ref))
-            self.receipts.confirm("owner", _values(detail, candidate))
+            candidate = next(
+                item for item in detail["candidates"]
+                if item["entry_reference"] == fixture.reference_digest(ref)
+            )
+            self.receipts.confirm("owner", _values(detail, candidate), include_fx=True)
         pln_detail = self.detail(pln_id)
         pln_candidate, = pln_detail["candidates"]
         self.receipts.confirm("owner", _values(pln_detail, pln_candidate))
-        with mock.patch.object(rates, "fetch_nbp_quote", side_effect=[_quote("4.08", "2026-11-20"),
-                                                                       _quote("4.00", "2026-11-18")]), \
-                mock.patch("hestia.budget.receipt_reconcile.reconcile_receipt_links") as reconcile:
+        with mock.patch.object(rates, "fetch_nbp_quote", side_effect=lambda currency, _day: (
+            _quote("4.08", "2026-11-20") if currency == "EUR" else _quote("2.50", "2026-11-19")
+        )), mock.patch("hestia.budget.receipt_reconcile.reconcile_receipt_links") as reconcile:
             self.assertEqual(rates.prefetch_nbp_quotes(self.sessions, _NOW + 3601), 2)
         reconcile.assert_called_once()
         _, owner, _, only = reconcile.call_args.args
-        self.assertEqual((owner, only), ("owner", [matched_id]))
+        self.assertEqual((owner, only), ("owner", [eur_id]))
 
 
 class NBPEndpointTests(unittest.TestCase):
