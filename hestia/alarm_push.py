@@ -677,7 +677,7 @@ class PushAlarmNotifier:
             manager_warning = replace(warning, to_managers=True)
             await self._try_notice(
                 manager_warning, push_providers.MEMBER_CREDENTIAL_ENDING, providers,
-                manager_warning.notice, key=warning.device_id,
+                manager_warning.notice, key=f"{warning.device_id}.managers",
             )
             return
         has_own = bool(await self._run(_destinations, tuple(providers), *own))

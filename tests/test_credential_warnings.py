@@ -212,6 +212,35 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         await self._left(20 * DAY, report=False)
         self.assertEqual(self.sent, [("first", OWN)])
 
+    async def test_force_managers_uses_separate_retry_state_from_member_without_restart(self):
+        self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
+        self._pair()
+        self._register("member", "first")
+        self._register("manager", "mgr-1", THIRD)
+        self._register("manager", "mgr-2", FOURTH)
+        self.replies["mgr-2"] = 403
+        # Partial force_managers failure reaches mgr-1 and puts the manager retry state into 24h backoff.
+        for hours in (0, 12, 23, 25):
+            await self._left(20 * DAY - hours * 3600, report=False)
+        self.assertEqual(self.sent, [("mgr-1", MANAGERS)])
+        self.assertIn(f"{PHONE}.managers", self.notifier._notice_tries)
+        self.assertNotIn(PHONE, self.notifier._notice_tries)
+        # Without restarting, the phone reports in: the member must get warned at once with clean progress state.
+        self.sent.clear()
+        self.replies["first"] = 403
+        self.clock.advance(60)
+        self.engine.report_presence(PHONE, "member", "home")
+        await self._pass()
+        self.assertIn(PHONE, self.notifier._notice_tries)
+        self.assertEqual(len(self._stored()[PHONE]["managers_progress"][2]), 1)
+        self.assertEqual(self._stored()[PHONE]["progress"][2], [])
+        self.replies["first"] = 200
+        self.clock.advance(300)
+        await self._pass()
+        self.assertEqual(self.sent, [("first", OWN)])
+        self.assertEqual(self._stored()[PHONE]["told"], [21])
+        self.assertEqual(len(self._stored()[PHONE]["managers_progress"][2]), 1)
+
     async def test_unreached_final_stage_escalates_to_managers_after_one_day(self):
         self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
         self._pair()
