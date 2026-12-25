@@ -243,6 +243,33 @@ def update_issued_permissions(session, row, permissions: frozenset[str], *, by_p
         alarm.unenroll_device(session, row.id, by_phone=by_phone)
 
 
+def _drop_presence(session, row, moment, *, by_phone: bool) -> None:
+    """Withdraw presence from ``row`` and revoke it if no permission remains."""
+    remaining = _issued_mask(row) - {alarm.PERMISSION_REPORT}
+    update_issued_permissions(session, row, remaining, by_phone=by_phone)
+    if not remaining:
+        row.revoked_at = moment
+
+
+def _unused_renewal_successor(session, ended, owner, actor, moment):
+    """Return the live, unused, still-enrolled successor of ``ended``, if safe to rotate on retry (#643)."""
+    if ended.revoked_at is not None or ended.renewed_to_id is None:
+        return None
+    successor = session.get(DeviceToken, ended.renewed_to_id)
+    if (
+        successor is None
+        or successor.owner != owner
+        or (successor.actor or successor.owner) != actor
+        or not alarm.device_token_live(successor, moment)
+        or successor.last_used_at is not None
+        or successor.presence_replaced_at is not None
+        or alarm.PERMISSION_REPORT not in _issued_mask(successor)
+        or not alarm.is_enrolled(session, successor.id)
+    ):
+        return None
+    return successor
+
+
 def _others_presence_only(row, owner):
     return (row.actor or row.owner) != owner and presence_only(row)
 
@@ -817,7 +844,7 @@ class DeviceTokenStore:
         return {"token": issued["token"], "token_id": row.id, "scope": "receipts", "expires_at": expires_at}
 
     def exchange(self, actor, name, prior_token=None, *, generation, jti=None, session_expires_at=None,
-                 delegated=False, edit=False, presence_opt_in=False, renew=False):
+                 delegated=False, edit=False, presence_opt_in=False, renew=False, retry_renewal=False):
         """Issue or rotate a device token for a native session.
 
         ``delegated`` is set only when the exchange request negotiated 0.87.0 (#413). Without it a
@@ -838,7 +865,39 @@ class DeviceTokenStore:
         withdrawn or the token revoked, the new one doesn't report presence. It never gives more than the session alone.
         Only the first renewal can carry ``presence.report`` over, because the ended token loses it then. Without
         ``presence_opt_in`` the phone ends its reporting, as in a rotation.
+
+        ``retry_renewal`` is set only when the request negotiated 0.126.0 (#643). When an ended, unrevoked
+        ``prior_token`` is sent again and its ``renewed_to_id`` successor is still live, unused, and enrolled, the
+        successor is rotated in place instead of issuing a second device without ``presence.report``. A direct live
+        rotation of the successor clears ``renewed_to_id``. An ended presence-only phone calling without
+        ``presence_opt_in`` also drops its enrollment before answering 403 ``budget_forbidden``.
         """
+        result = self._exchange(
+            actor, name, prior_token, generation=generation, jti=jti, session_expires_at=session_expires_at,
+            delegated=delegated, edit=edit, presence_opt_in=presence_opt_in, renew=renew, retry_renewal=retry_renewal,
+        )
+        if result is None:
+            raise DeviceTokenError(403, "budget_forbidden")
+        return result
+
+    def _end_prior_presence(self, session, prior_token, owner, actor, moment):
+        """Drop presence from an ended credential (or its unused successor) when opting out with no budget scope."""
+        try:
+            previous = self._prior_device(session, prior_token, owner, actor)
+        except DeviceTokenError:
+            return
+        if alarm.device_token_live(previous, moment) or previous.revoked_at is not None:
+            return
+        successor = _unused_renewal_successor(session, previous, owner, actor, moment)
+        target = successor if successor is not None else previous
+        if alarm.PERMISSION_REPORT in _issued_mask(target) or alarm.is_enrolled(session, target.id):
+            _drop_presence(session, target, moment, by_phone=True)
+            if successor is not None:
+                previous.renewed_to_id = None
+
+    def _exchange(self, actor, name, prior_token=None, *, generation, jti=None, session_expires_at=None,
+                  delegated=False, edit=False, presence_opt_in=False, renew=False, retry_renewal=False):
+        retry_renewal = renew and retry_renewal
         edit = edit and jti is not None
         self_only = frozenset() if delegated else authz.DELEGABLE_FROM_0_87
         if not edit:
@@ -869,10 +928,13 @@ class DeviceTokenStore:
                 issued -= authz.DELEGABLE_FROM_0_95  # the owner's own token keeps the pre-0.95.0 ceiling too
             if presence_opt_in and alarm.PERMISSION_REPORT in installation:
                 issued |= frozenset({alarm.PERMISSION_REPORT})
-            if not issued:
-                raise DeviceTokenError(403, "budget_forbidden")
-            previous = ended = None
             barred = self._signed_in_before_revoke(session, owner, actor, session_expires_at)
+            if not issued:
+                if retry_renewal and not presence_opt_in and prior_token is not None and not barred:
+                    self._end_prior_presence(session, prior_token, owner, actor, moment)
+                    return None
+                raise DeviceTokenError(403, "budget_forbidden")
+            previous = ended = ended_retry = None
             if prior_token is not None:
                 previous = self._prior_device(session, prior_token, owner, actor)
                 if not alarm.device_token_live(previous, moment):
@@ -880,9 +942,17 @@ class DeviceTokenStore:
                         raise DeviceTokenError(409, _PRIOR_INVALID)
                     if previous.revoked_at is None and alarm.PERMISSION_REPORT in _issued_mask(previous):
                         ended = previous
+                        previous = None
+                    elif (
+                        retry_renewal
+                        and (successor := _unused_renewal_successor(session, previous, owner, actor, moment))
+                        is not None
+                    ):
+                        ended_retry = previous
+                        previous = successor
                     else:
                         issued -= {alarm.PERMISSION_REPORT}
-                    previous = None
+                        previous = None
             # Migrating a token from before stored scopes can widen it, so it counts as a new one.
             if barred and (previous is None or previous.issued_permissions is None):
                 raise DeviceTokenError(401, "native_session_required")
@@ -893,6 +963,10 @@ class DeviceTokenStore:
                 # Nor presence: only a new device opts in (#476).
                 issued -= authz.DELEGABLE_FROM_0_95 | {alarm.PERMISSION_REPORT}
             if not issued:
+                if ended_retry is not None and not presence_opt_in:
+                    _drop_presence(session, previous, moment, by_phone=True)
+                    ended_retry.renewed_to_id = None
+                    return None
                 raise DeviceTokenError(403, "budget_forbidden")
 
             devices = session.scalars(select(DeviceToken).where(
@@ -913,10 +987,18 @@ class DeviceTokenStore:
             digest = _session_mac(self.session_secret, _DEVICE_TOKEN_DOMAIN, token)
             encoded_permissions = json.dumps(sorted(issued))
             if previous is not None:
+                if ended_retry is None:
+                    session.execute(
+                        update(DeviceToken).where(DeviceToken.renewed_to_id == previous.id).values(renewed_to_id=None)
+                    )
+                elif not presence_opt_in:
+                    ended_retry.renewed_to_id = None
                 previous.actor = actor
                 previous.device_name = name
                 previous.token_hmac = digest
-                update_issued_permissions(session, previous, issued, by_phone=True)
+                update_issued_permissions(
+                    session, previous, issued, by_phone=not (ended_retry is not None and presence_opt_in),
+                )
                 previous.expires_at = min(moment + SLIDE_TTL, previous.hard_expires_at)
                 previous.sliding_written_at = moment
                 previous.last_used_at = None
@@ -937,6 +1019,8 @@ class DeviceTokenStore:
             if alarm.PERMISSION_REPORT in issued:
                 alarm.enroll_device(session, row.actor or row.owner, row.id)
             if ended is not None:
+                if alarm.PERMISSION_REPORT in issued:
+                    ended.renewed_to_id = row.id
                 # From now on the ended token must not bring this phone back, because it may be removed any time.
                 update_issued_permissions(
                     session, ended, _issued_mask(ended) - {alarm.PERMISSION_REPORT}, by_phone=not presence_opt_in,
