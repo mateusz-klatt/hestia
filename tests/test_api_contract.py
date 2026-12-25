@@ -62,6 +62,19 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.129.0 (#552): rotating a live device token resets its 180-day hard limit.
+        hard_label = api_contract.CREDENTIAL_RENEW_LIMIT_VERSION_LABEL
+        self.assertNotIn("device_token_hard_ttl_renewal", schemas["AuthFeatures"]["required"])
+        added = schemas["AuthFeatures"]["properties"].pop("device_token_hard_ttl_renewal")
+        self.assertNotIn("default", added)
+        self.assertIn(hard_label, added["description"])
+        for path, method, note in (
+            ("/api/auth/device-token", "post", api_contract._CREDENTIAL_RENEW_LIMIT_NOTE),
+            ("/api/auth/features", "get", api_contract._CREDENTIAL_RENEW_LIMIT_FEATURE_NOTE),
+        ):
+            header = paths[path][method]["parameters"][0]
+            self.assertTrue(header["description"].endswith(note))
+            header["description"] = header["description"].removesuffix(note)
         # 0.128.0 (#555): members without system.manage_users read their own phones from GET /api/alarm/devices.
         self.assertEqual(paths[api_contract.ALARM_DEVICES_PATH]["get"]["x-required-role"], "operator")
         paths[api_contract.ALARM_DEVICES_PATH]["get"]["x-required-role"] = "admin"
