@@ -9,6 +9,7 @@ import json
 import os
 import threading
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -17,7 +18,7 @@ from sqlalchemy import select
 from hestia import (alarm, auth, automations, db, mcp_automations, mcp_oauth, mcp_rpc, mcp_tools, proxy, store_sql,
                     web)
 from hestia.automations import AutomationEngine, Rule
-from hestia.registry import Registry
+from hestia.registry import KLIMA_KEY, Registry
 from tests.mcp_fixture import (ALL_SCOPES, RESOURCE, SECRET, McpHttpBase, McpServiceBase, authorize_params,
                                fragment_request, query_value)
 from tests.test_mcp_rpc import _Rpc
@@ -43,9 +44,10 @@ RULES = (
     # Saved before control characters in infrared names were refused.
     {"id": REMOTE, "trigger": {"type": "cron", "expr": "0 7 * * 1-5"}, "actions": [{**INFRARED, "button": "Power\x07"}]},
 )
-NODES = {"7": {"type": "door"}, "11": {"type": "cover"}, "12": {"type": "dimmer"}, "13": {"type": "dimmer"},
-         "20": {"type": "switch", "endpoint_names": {"1": "Synthetic left", "2": "Synthetic right"}},
-         "30": {"type": "scene"}, "40": {"type": "thermostat"}, "41": {"type": "thermostat", "inactive": True}}
+NODES = {"7": {"type": "door"}, "11": {"type": "blind"}, "12": {"type": "light"}, "13": {"type": "light"},
+         "20": {"type": "plug", "endpoint_names": {"1": "Synthetic left", "2": "Synthetic right"}},
+         "30": {"type": "unknown"}, "40": {"type": "thermostat"}, "41": {"type": "thermostat", "inactive": True}}
+KLIMA = {"file": "/ext/infrared/synthetic-klima.ir", "modes": {}, "power_on": {"cool": [22]}, "presets": ["off"]}
 
 
 class ScopeTests(McpServiceBase):
@@ -157,6 +159,12 @@ class _Automations(_Rpc, McpHttpBase):
         self.client_id, self.secret = self.new_client(allow_automations=True)
         self.access_token = self.sign_in()
         self.wire_audit()
+        for node in (11, 12, 13, 20, 40):
+            await self.allow(node)
+
+    async def allow(self, target, allowed=True):
+        answer = await proxy.process_control_op(self.rt, {"op": "assistant_set", "target": target, "allowed": allowed})
+        self.assertTrue(answer["ok"], answer)
 
     def sign_in(self, user="admin", scope=SCOPES):
         return self.tokens(self.client_id, self.secret, user=user, scope=scope)[0]["access_token"]
@@ -241,8 +249,8 @@ class ReadTests(_Automations):
         devices = (await self.result("automations_list"))["devices"]
         self.assertEqual([device["node"] for device in devices], [7, 11, 12, 13, 20, 30, 40])  # 41 is marked inactive
         self.assertEqual(devices[0], {"node": 7, "type": "door"})
-        self.assertEqual(devices[1], {"node": 11, "name": "Synthetic blinds", "room": "Synthetic bedroom", "type": "cover"})
-        self.assertEqual(devices[4], {"node": 20, "type": "switch", "channels": {"1": "Synthetic left", "2": "Synthetic right"}})
+        self.assertEqual(devices[1], {"node": 11, "name": "Synthetic blinds", "room": "Synthetic bedroom", "type": "blind"})
+        self.assertEqual(devices[4], {"node": 20, "type": "plug", "channels": {"1": "Synthetic left", "2": "Synthetic right"}})
 
     async def test_one_rule_in_full(self):
         got = await self.get(EVENING)
@@ -298,16 +306,22 @@ class ReadTests(_Automations):
         self.put(id="synthetic-long", trigger=SWITCH, debounce=2.0**60, actions=[{**COVER, "note": "x" * 5000}])
         self.put(id="synthetic-raw", trigger=SWITCH, actions=[COVER, RAW])
         everything = [name for name in mcp_automations.FIELDS if name != "enabled"]
-        for rule_id, fields, actions in ((REMOTE, everything, [INFRARED]), ("synthetic-raw", everything, [COVER, RAW]),
-                                         ("synthetic-long", ["debounce", "actions"], [{**COVER, "note": "x" * 4096}])):
+        for rule_id, fields, actions, blocked in ((REMOTE, everything, [INFRARED], "actions[0]"),
+                                                  ("synthetic-raw", everything, [COVER, RAW], "actions[1]"),
+                                                  ("synthetic-long", ["debounce", "actions"],
+                                                   [{**COVER, "note": "x" * 4096}], None)):
             got = await self.get(rule_id)
             self.assertEqual((got["read_only_fields"], got["automation"]["actions"]), (fields, actions))
             for name in fields:
                 await self.refused("field_not_editable", rule_id, {"enabled": False, name: got["automation"][name]}, name)
             before = self.rules[rule_id].to_dict()
-            for enabled in (False, True):
-                self.assertEqual((await self.saved(rule_id, {"enabled": enabled}))["changed"], ["enabled"])
-                self.assertEqual(self.rules[rule_id].to_dict(), {**before, "enabled": enabled})
+            self.assertEqual((await self.saved(rule_id, {"enabled": False}))["changed"], ["enabled"])
+            self.assertEqual(self.rules[rule_id].to_dict(), {**before, "enabled": False})
+            if blocked is None:
+                self.assertEqual((await self.saved(rule_id, {"enabled": True}))["changed"], ["enabled"])
+                self.assertEqual(self.rules[rule_id].to_dict(), {**before, "enabled": True})
+            else:
+                await self.refused("device_not_allowed", rule_id, {"enabled": True}, blocked)
 
 
 class PermissionTests(_Automations):
@@ -559,13 +573,21 @@ class UpdateTests(_Automations):
         self.rt.state.gang[50] = {1: True}
         gang = {"op": "switch", "node": 50, "on": True, "endpoint": 1}
         await self.refused("unknown_device", EVENING, {"actions": [gang]}, "actions[0]")
-        seen = {50: {"type": "switch", "confidence": "high", "power": "mains", "battery": None}}
+        seen = {50: {"type": "light", "confidence": "high", "power": "mains", "battery": None}}
         with mock.patch.object(self.rt.classifier, "report", return_value=seen):
+            await self.saved(EVENING, {"trigger": {**SWITCH, "node": 50, "endpoint": 1}})
+            await self.refused("device_not_allowed", EVENING, {"actions": [COVER, gang]}, "actions[1]")
+            await self.allow(50)
             await self.saved(EVENING, {"actions": [COVER, gang]})
-        # What the rule already has may stay, even if its device is gone.
+        # A condition whose device is gone may stay; an action whose device is gone can only be switched off.
+        del self.rt.registry.nodes["7"]
+        await self.saved(EVENING, {"conditions": [CLOSED, LEVEL], "actions": [COVER]})
+        await self.refused("unknown_device", EVENING, {"conditions": [CLOSED, CLOSED]}, "conditions[1]")
         del self.rt.registry.nodes["11"]
-        await self.saved(EVENING, {"actions": [gang, COVER, {"op": "level", "node": 13, "value": 1}]})
+        await self.refused("device_not_allowed", EVENING, {"actions": [COVER, {"op": "level", "node": 13, "value": 1}]},
+                           "actions[0]")
         await self.refused("unknown_device", EVENING, {"actions": [COVER, COVER]}, "actions[1]")
+        await self.saved(EVENING, {"enabled": False})
 
     async def test_raw_and_infrared_actions_cannot_be_added(self):
         for action in (RAW, INFRARED):
@@ -681,6 +703,109 @@ class UpdateTests(_Automations):
             await self.refused("invalid_arguments", EVENING, {"conditions": [{**CLOSED, "field": name}]}, "conditions[0].field")
         await self.saved(EVENING, {"enabled": False, "actions": [{**COVER, "value": 99}]})
         self.assertEqual(self.alarm_rows(), before)
+
+
+class AssistantTargetTests(_Automations):
+    async def test_changing_or_enabling_requires_every_target_device_to_be_allowed(self):
+        for node in (11, 12, 13, 20, 40):
+            await self.allow(node, False)
+        # Replacing actions with an unticked device, or keeping an unticked action while changing another field.
+        await self.refused("device_not_allowed", EVENING, {"actions": [{"op": "level", "node": 12, "value": 50}]}, "actions[0]")
+        await self.refused("device_not_allowed", EVENING, {"debounce": 10}, "actions[0]")
+        await self.refused("device_not_allowed", EVENING, {"trigger": {"type": "time", "at": "22:00"}}, "actions[0]")
+        await self.refused("device_not_allowed", EVENING, {"conditions": []}, "actions[0]")
+        await self.refused("device_not_allowed", EVENING, {"modes": ["standalone"]}, "actions[0]")
+        await self.refused("device_not_allowed", EVENING, {"enabled": True}, "actions[0]")
+        # Multi-channel lights sweep: every channel in the action must be ticked.
+        await self.allow(12)
+        await self.refused("device_not_allowed", ARRIVAL, {"modes": ["proxy"]}, "actions[0]")
+        await self.refused("device_not_allowed", EVENING,
+                           {"actions": [{"op": "lights", "channels": [[12, 0], [13, 0]]}]}, "actions[0]")
+        await self.allow(13)
+        await self.saved(ARRIVAL, {"modes": ["proxy"]})
+        await self.saved(EVENING, {"actions": [{"op": "lights", "channels": [[12, 0], [13, 0]]}]})
+
+    async def test_switching_off_always_works_but_cannot_smuggle_another_change(self):
+        for node in (11, 12):
+            await self.allow(node, False)
+        # Cannot smuggle a new action, trigger or debounce by also disabling the rule.
+        await self.refused("device_not_allowed", EVENING,
+                           {"enabled": False, "actions": [{"op": "level", "node": 12, "value": 50}]}, "actions[0]")
+        await self.refused("device_not_allowed", EVENING, {"enabled": False, "debounce": 10}, "actions[0]")
+        # Pure switch-off succeeds even with unticked devices, raw frames, IR remotes, or broken alarm/registry checks.
+        with (mock.patch.object(proxy, "assistant_targets", side_effect=RuntimeError("synthetic")),
+              mock.patch.object(self.rt, "alarm_engine", None)):
+            self.assertEqual((await self.saved(EVENING, {"enabled": False}))["changed"], ["enabled"])
+            self.assertEqual((await self.saved(EVENING, {"enabled": False}))["changed"], [])
+            self.assertEqual((await self.saved(REMOTE, {"enabled": False}))["changed"], ["enabled"])
+        await self.refused("device_not_allowed", EVENING, {"enabled": True}, "actions[0]")
+        await self.refused("device_not_allowed", EVENING, {"debounce": 5}, "actions[0]")  # already off, not switching off
+        await self.allow(11)
+        self.assertEqual((await self.saved(EVENING, {"enabled": True}))["changed"], ["enabled"])
+
+    async def test_air_conditioning_ir_and_malformed_stored_actions(self):
+        klima_action = {"op": "ir", "file": KLIMA["file"], "button": "on_cool_22"}
+        self.put(id="synthetic-klima", enabled=False, trigger=SWITCH, actions=[klima_action])
+        with mock.patch.object(proxy, "KLIMA", KLIMA):
+            await self.refused("device_not_allowed", "synthetic-klima", {"enabled": True}, "actions[0]")
+            await self.allow(KLIMA_KEY)
+            self.assertEqual((await self.saved("synthetic-klima", {"enabled": True}))["changed"], ["enabled"])
+            self.assertEqual((await self.saved("synthetic-klima", {"enabled": False}))["changed"], ["enabled"])
+        # Malformed actions already stored on disk cannot bypass target extraction, but can still be switched off.
+        for index, bad in enumerate(({"op": "lights", "channels": []}, {"op": "lights", "channels": [["12", 50]]},
+                                     {"op": "cover", "node": True, "value": 0}, {"op": "cover", "value": 0})):
+            rule_id = f"synthetic-bad-{index}"
+            self.rules[rule_id] = Rule(rule_id, SWITCH, [bad], enabled=True)
+            self.rt.engine.store.save()
+            await self.refused("device_not_allowed", rule_id, {"debounce": 1}, "actions[0]")
+            await self.saved(rule_id, {"enabled": False})
+
+    async def test_alarm_and_mark_failures_refuse_and_preserve_version_conflict_and_audit(self):
+        # Stale expected_version still answers version_conflict before checking marks or the alarm.
+        await self.allow(11, False)
+        await self.refused("version_conflict", EVENING, {"debounce": 9}, version="0")
+        await self.refused("device_not_allowed", EVENING, {"debounce": 9}, "actions[0]")
+        last = [row[1:] for row in self.audit_rows() if row[0] == "mcp-client:" + self.client_id][-2:]
+        self.assertEqual(last, [
+            (store_sql.AUDIT_TOOL_CALL, EVENING, "tool=automation_update fields=debounce", "version_conflict"),
+            (store_sql.AUDIT_TOOL_CALL, EVENING, "tool=automation_update fields=debounce", "device_not_allowed")])
+        await self.allow(11)
+        # Alarm watching the target -> device_not_allowed with the offending action path.
+        with mock.patch.object(self.rt, "alarm_engine", SimpleNamespace(uses_sensor=lambda node: node == 11)):
+            await self.refused("device_not_allowed", EVENING, {"debounce": 9}, "actions[0]")
+        # Alarm cannot be asked (missing, unrecovered, or raising) -> unavailable.
+        with mock.patch.object(self.rt, "alarm_engine", None):
+            await self.refused("unavailable", EVENING, {"debounce": 9})
+        with mock.patch.object(self.rt.alarm_engine, "_recovered", False):
+            await self.refused("unavailable", EVENING, {"debounce": 9})
+        broken = SimpleNamespace(uses_sensor=mock.Mock(side_effect=RuntimeError("synthetic")))
+        with self.assertLogs("hestia.proxy", "ERROR"), mock.patch.object(self.rt, "alarm_engine", broken):
+            await self.refused("unavailable", EVENING, {"debounce": 9})
+        # Marks cannot be asked -> unavailable.
+        with self.assertLogs("hestia.mcp_automations", "WARNING"), mock.patch.object(
+                proxy, "assistant_targets", side_effect=RuntimeError("synthetic")):
+            await self.refused("unavailable", EVENING, {"debounce": 9})
+
+    async def test_a_mark_taken_away_while_waiting_or_asking_the_alarm_refuses_the_save(self):
+        # Taken away while waiting for save_lock.
+        async with self.rt.save_lock:
+            waiting = asyncio.create_task(self.update(EVENING, {"debounce": 12}))
+            while not self.rt.save_lock._waiters and not waiting.done():
+                await asyncio.sleep(0.01)
+            self.rt.registry.set_assistant(11, False)
+        self.assert_error(await waiting, "device_not_allowed", "actions[0]")
+        self.assertEqual(self.rules[EVENING].debounce, 5)
+        await self.allow(11)
+        # Taken away while _alarm_objection is running under save_lock.
+        async def untick_during_alarm(rt, target):
+            rt.registry.set_assistant(target, False)
+
+        with mock.patch.object(proxy, "_alarm_objection", untick_during_alarm):
+            await self.refused("device_not_allowed", EVENING, {"debounce": 12}, "actions[0]")
+        # Web automation_set continues to allow unticked devices for administrators on the web page.
+        rule = {**self.rules[EVENING].to_dict(), "debounce": 15}
+        self.assertTrue((await proxy.process_control_op(self.rt, {"op": "automation_set", "rule": rule}))["ok"])
+        self.assertEqual(self.rules[EVENING].debounce, 15)
 
 
 class AuditTests(_Automations):
