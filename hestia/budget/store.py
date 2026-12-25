@@ -15,7 +15,7 @@ from contextlib import contextmanager, suppress
 from sqlalchemy import delete, func, select, text, update
 
 from .. import authz, store_sql
-from ..db import BudgetAccount as Account, BudgetConnection as Connection
+from ..db import BudgetAccount as Account, BudgetConnection as Connection, BudgetConsent as Consent
 from ..db import BudgetTransaction as Transaction, BudgetUnresolved as Unresolved, User
 from ..db import BudgetImportBatch as ImportBatch, BudgetImportUnresolved as ImportUnresolved
 from ..db import BudgetAccountAudit as AccountAudit
@@ -505,11 +505,20 @@ class BudgetStore:
                 account.control_version += 1
             return {**self._account_dict(account, connection, session=session), "changed": changed}
 
+    @staticmethod
+    def _in_consent(session, account, connection) -> bool:
+        """Whether the bank's consent contains the account. A session outside Hestia doesn't say, so it counts as yes."""
+        if connection.active_consent_id is None:
+            return True
+        consent = session.get(Consent, connection.active_consent_id)
+        return consent is None or account.identification_hash in json.loads(consent.metadata_json)["account_hashes"]
+
     def set_account_closed(self, owner, account_id, closed, *, actor, origin="operator"):
         """Mark an account that no longer exists at the bank.
 
         A closed account keeps its selection, so its history stays in the reports. It is never fetched, never stale,
-        and owes nothing.
+        and owes nothing. It can't be opened again while the bank's consent leaves it out: reading it would fail, and
+        that pauses the whole connection.
         """
         self._actor(actor, origin, owner=owner)
         if type(closed) is not bool:
@@ -517,6 +526,9 @@ class BudgetStore:
         with self.transaction() as session:
             account, connection = self._owned_account(session, owner, account_id)
             changed = account.closed != closed
+            if changed and not closed and not self._in_consent(session, account, connection):
+                raise BudgetStoreError("The bank's consent doesn't contain this account. Renew the consent with this "
+                                       "account first, then open it again")
             if changed:
                 self._audit(session, account, actor, origin, "closed", account.closed, closed)
                 account.closed = closed
