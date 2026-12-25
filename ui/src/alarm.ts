@@ -52,7 +52,7 @@ export interface AlarmApi {
   fetchEvents: (limit?: number, cursor?: string) => Promise<AlarmEventsPage | null>;
   ackEvent: (id: string) => Promise<AlarmAckResult | AlarmRateLimit | null>;
   ackAllEvents: (through: string) => Promise<AlarmAckAllResult | AlarmRateLimit | null>;
-  /** Contract 0.94.0 presence-device management; from 0.127.0 also read-only own phones for members. */
+  /** Contract 0.94.0 presence-device management; from 0.128.0 also read-only own phones for members. */
   fetchDevices?: () => Promise<AlarmDevicesResponse | null>;
   unenrollDevice?: (deviceId: string) => Promise<AlarmDeviceUnenrollResult | null>;
   /** Contract 0.104.0: let Auto arm without a member who is no longer counted, or take that back. */

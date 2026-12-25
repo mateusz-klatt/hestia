@@ -63,6 +63,8 @@ class OpenApiArtifactTests(unittest.TestCase):
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
         # 0.128.0 (#555): members without system.manage_users read their own phones from GET /api/alarm/devices.
+        self.assertEqual(paths[api_contract.ALARM_DEVICES_PATH]["get"]["x-required-role"], "operator")
+        paths[api_contract.ALARM_DEVICES_PATH]["get"]["x-required-role"] = "admin"
         own_label = api_contract.ALARM_OWN_DEVICES_VERSION_LABEL
         self.assertNotIn("alarm_own_devices", schemas["MeCapabilities"]["required"])
         added = schemas["MeCapabilities"]["properties"].pop("alarm_own_devices")

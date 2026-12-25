@@ -22,7 +22,7 @@ from tests.test_alarm_push import registration, until
 
 DAY = 86400
 LIFE = device_token.HARD_TTL
-PHONE, SECOND, THIRD = (f"{digit * 8}-{digit * 4}-4{digit * 3}-8{digit * 3}-{digit * 12}" for digit in "abc")
+PHONE, SECOND, THIRD, FOURTH = (f"{digit * 8}-{digit * 4}-4{digit * 3}-8{digit * 3}-{digit * 12}" for digit in "abcd")
 SCOPE = json.dumps([alarm.PERMISSION_REPORT])
 OWN, MANAGERS = push_providers.CREDENTIAL_ENDING, push_providers.MEMBER_CREDENTIAL_ENDING
 
@@ -166,15 +166,45 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         await self._left(20 * DAY, report=False)
         self.assertEqual(self.sent, [("manager-phone", MANAGERS)])
         self.sent.clear()
-        # Simulate auto_stale already told to managers -> last stage is skipped while silent.
+        # Simulate auto_stale already delivered to at least one manager -> last stage is skipped while silent.
         with self.sessions.begin() as session:
             session.merge(db.AppMeta(key=alarm._STALE_NOTED_KEY, value=json.dumps([{"member": "stale-1"}, None])))
+            session.merge(db.AppMeta(key=alarm._STALE_REACHED_KEY, value=json.dumps(["stale-1"])))
         await self._left(2 * DAY, report=False)
         self.assertEqual(self.sent, [])
         # Once the phone reports again, the member gets the warning.
         self.engine.report_presence(PHONE, "member", "home")
         await self._pass()
         self.assertEqual(self.sent, [("first", OWN)])
+
+    async def test_silent_phone_is_not_suppressed_when_auto_stale_reached_nobody(self):
+        self._pair()
+        self._register("member", "first")
+        # Queue an auto_stale notice with no manager phones reachable, then settle it via idle_notice_sent(reached=False).
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=alarm._NOTICE_KEYS[alarm.PUSH_AUTO_STALE], value="stale-0"))
+            session.merge(db.AppMeta(key=alarm._STALE_NOTED_KEY, value=json.dumps([{"member": "stale-0"}, None])))
+        self.engine.idle_notice_sent("stale-0", alarm.PUSH_AUTO_STALE, reached=False)
+        # Because nobody received auto_stale, the silent-phone warning still goes out (to member fallback here).
+        await self._left(20 * DAY, report=False)
+        self.assertEqual(self.sent, [("first", OWN)])
+        # Now simulate a real delivery reaching a manager phone, and verify _STALE_REACHED_KEY prunes cleanly.
+        self.sent.clear()
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=alarm._NOTICE_KEYS[alarm.PUSH_AUTO_STALE], value="stale-2"))
+            session.merge(db.AppMeta(key=alarm._STALE_NOTED_KEY, value=json.dumps([{"member": "stale-2"}, None])))
+        self.engine.idle_notice_sent("stale-2", alarm.PUSH_AUTO_STALE, reached=True)
+        with self.sessions() as session:
+            self.assertEqual(json.loads(session.get(db.AppMeta, alarm._STALE_REACHED_KEY).value), ["stale-2"])
+        await self._left(2 * DAY, report=False)
+        self.assertEqual(self.sent, [])
+        # When stale-2 is no longer live and another auto_stale notice finishes, stale-2 is pruned.
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=alarm._NOTICE_KEYS[alarm.PUSH_AUTO_STALE], value="stale-3"))
+            session.merge(db.AppMeta(key=alarm._STALE_NOTED_KEY, value=json.dumps([{}, None])))
+        self.engine.idle_notice_sent("stale-3", alarm.PUSH_AUTO_STALE, reached=True)
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AppMeta, alarm._STALE_REACHED_KEY))
 
     async def test_silent_phone_falls_back_to_member_when_no_manager_has_push(self):
         self._pair()
@@ -192,11 +222,54 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         await self._left(3 * DAY)
         await self._left(3 * DAY - 23 * 3600)
         self.assertEqual(self.sent, [])
-        # After 24h with member still failing (also across restart), managers are told too.
+        # After 24h with member still failing (also across restart), managers are told too,
+        # without marking the stage as told to the member.
         self._restart()
         await self._left(3 * DAY - 25 * 3600)
         self.assertEqual(self.sent, [("manager-phone", MANAGERS)])
+        self.assertEqual(self._stored()[PHONE]["told"], [])
+        self.assertEqual(self._stored()[PHONE]["managers_told"], [3])
+        # Once the member's phone works again, it still receives the warning (and managers are not spammed again).
+        self.sent.clear()
+        self.replies.clear()
+        self.clock.advance(25 * 3600)
+        self.engine.report_presence(PHONE, "member", "home")
+        await self._pass()
+        self.assertEqual(self.sent, [("first", OWN)])
         self.assertEqual(self._stored()[PHONE]["told"], [3])
+        self.assertEqual(self._stored()[PHONE]["managers_told"], [3])
+
+    async def test_manager_and_member_progress_are_separate_across_restart(self):
+        self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
+        self._pair()
+        self._register("member", "first")
+        self._register("manager", "mgr-1", THIRD)
+        self._register("manager", "mgr-2", FOURTH)
+        self.replies["first"] = 403
+        self.replies["mgr-2"] = 403
+        await self._left(3 * DAY)
+        # First escalation reaches mgr-1 only; mgr-2 fails. Member progress stays separate.
+        await self._left(3 * DAY - 25 * 3600)
+        self.assertEqual(self.sent, [("mgr-1", MANAGERS)])
+        entry = self._stored()[PHONE]
+        self.assertEqual(entry["progress"][2], [])
+        self.assertEqual(len(entry["managers_progress"][2]), 1)
+        # After restart, only mgr-2 is retried (mgr-1 is spared) before the daily wait elapses.
+        self.sent.clear()
+        self.replies["mgr-2"] = 200
+        self._restart()
+        await self._left(3 * DAY - 25 * 3600 - 300)
+        self.assertEqual(self.sent, [("mgr-2", MANAGERS)])
+        entry = self._stored()[PHONE]
+        self.assertEqual(entry["managers_told"], [3])
+        self.assertNotIn("managers_progress", entry)
+        self.assertEqual(entry["told"], [])
+        self.assertIsNotNone(entry["progress"])
+        # Clock jump back past 3 days prunes managers_told and stale managers_progress as well.
+        self.clock.advance(-60 * DAY)
+        warning_list = self.engine.credential_warnings()
+        self.assertEqual(warning_list, [])
+        self.assertNotIn("managers_told", self._stored()[PHONE])
 
     async def test_unreached_final_stage_keeps_escalating_if_manager_send_fails_too(self):
         self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
@@ -238,6 +311,7 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
     async def test_idle_notice_sent_is_idempotent_and_pruning_clears_stale_progress(self):
         self._pair()
         self.clock.value = self.start + LIFE - 2 * DAY
+        self.engine.report_presence(PHONE, "member", "home")
         warning, = self.engine.credential_warnings()
         warning.store_notice_progress("", warning.notice, self.clock(), [])
         warning.idle_notice_sent(warning.notice, "")
@@ -326,7 +400,7 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self._register("member", "first")
         await self._pass()
         await self._left(3 * DAY)
-        self.assertEqual(self.sent, [("manager-phone", MANAGERS), ("first", OWN)])
+        self.assertEqual(self.sent, [("manager-phone", MANAGERS), ("first", OWN), ("first", OWN)])
 
     async def test_the_managers_are_told_if_the_only_phone_is_rejected(self):
         self._pair()
@@ -379,7 +453,8 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
                     self.clock.advance(300)
                     await self._pass()
                     self.assertEqual(self.sent, [told])
-                    self.assertEqual(self._stored()[PHONE]["told"], [21])
+                    field = "managers_told" if told[1] == MANAGERS else "told"
+                    self.assertEqual(self._stored()[PHONE][field], [21])
 
     async def test_the_managers_get_the_warning_at_once_when_the_failing_phone_is_gone(self):
         self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))

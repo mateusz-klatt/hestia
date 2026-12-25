@@ -114,6 +114,8 @@ _AUTO_WAS_ARMED_KEY = "alarm_auto_was_armed"
 # due (epoch seconds) so a quick re-pair cancels the notice (#555).
 MEMBER_MISSING_DELAY_S = 900.0
 _MISSING_DELAY_KEY = "alarm_member_missing_delay"
+_MISSING_ARMED_NOTICE_KEY = "alarm_member_missing_armed_notice"
+_STALE_REACHED_KEY = "alarm_auto_stale_reached"
 _ARMED_AT_KEY = "alarm_armed_at"
 _ARMING_ORDER_KEY = "alarm_arming_order"
 _EVENT_TIMING_PREFIX = "alarm_event_timing:"
@@ -1296,6 +1298,9 @@ class AlarmEngine:
                         continue
                 new.append(username)
         unsent = session.get(AppMeta, _NOTICE_KEYS[PUSH_MEMBER_MISSING])
+        armed_notice_row = session.get(AppMeta, _MISSING_ARMED_NOTICE_KEY)
+        armed_notice = None if armed_notice_row is None else armed_notice_row.value
+        armed_notice_set = False
         if not auto and not armed_delayed:
             noted.update(dict.fromkeys(new, ""))
         elif blocked is not None:
@@ -1305,12 +1310,23 @@ class AlarmEngine:
             waiting = [] if unsent is None else [name for name, notice in noted.items() if notice == unsent.value]
             notice = self._queue_notice(session, PUSH_MEMBER_MISSING)
             noted.update(dict.fromkeys([*new, *waiting], notice))
-        if unsent is not None and (not (auto or armed) or unsent.value not in noted.values()):
+            if armed_delayed:
+                session.merge(AppMeta(key=_MISSING_ARMED_NOTICE_KEY, value=notice))
+                armed_notice = notice
+                armed_notice_set = True
+        keep_unsent = (
+            unsent is not None
+            and (auto or (armed and unsent.value == armed_notice))
+            and unsent.value in noted.values()
+        )
+        if unsent is not None and not keep_unsent:
             session.delete(unsent)
+        if not armed_notice_set and armed_notice_row is not None and not keep_unsent:
+            session.delete(armed_notice_row)
         if delayed != delayed_before:
             if delayed:
                 session.merge(AppMeta(key=_MISSING_DELAY_KEY, value=json.dumps(delayed)))
-            elif delay_row is not None:
+            else:
                 session.delete(delay_row)
         if noted != before:
             session.merge(AppMeta(key=_UNCOUNTED_KEY, value=json.dumps(noted)))
@@ -1376,9 +1392,21 @@ class AlarmEngine:
         with self._factory()() as session:
             return session.scalar(select(AppMeta.value).where(AppMeta.key == _NOTICE_KEYS[target]))
 
-    def idle_notice_sent(self, notice: str, target: str = PUSH_AUTO_IDLE) -> None:
+    def idle_notice_sent(self, notice: str, target: str = PUSH_AUTO_IDLE, *, reached: bool = True) -> None:
         with self._factory().begin() as session:
-            session.execute(delete(AppMeta).where(AppMeta.key == _NOTICE_KEYS[target], AppMeta.value == notice))
+            deleted = session.execute(
+                delete(AppMeta).where(AppMeta.key == _NOTICE_KEYS[target], AppMeta.value == notice)
+            ).rowcount
+            if target == PUSH_AUTO_STALE and reached and deleted:
+                noted_row = session.get(AppMeta, _STALE_NOTED_KEY)
+                live = set(json.loads(noted_row.value)[0].values()) if noted_row is not None else set()
+                reached_row = session.get(AppMeta, _STALE_REACHED_KEY)
+                prior = set(json.loads(reached_row.value)) if reached_row is not None else set()
+                kept = sorted((prior | {notice}) & live)
+                if kept:
+                    session.merge(AppMeta(key=_STALE_REACHED_KEY, value=json.dumps(kept)))
+                elif reached_row is not None:
+                    session.delete(reached_row)
 
     def notice_progress(self, target: str) -> "tuple[str, float, list[str]] | None":
         """What :meth:`store_notice_progress` stored last, perhaps for an older notice."""

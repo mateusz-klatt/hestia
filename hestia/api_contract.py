@@ -377,8 +377,8 @@ _PHONE_RENEWAL_RETRY_FEATURE_NOTE = (
 _ALARM_OWN_DEVICES_CAPABILITY_NOTE = (
     f" Request alarm_own_devices from {ALARM_OWN_DEVICES_VERSION_LABEL} in the same way.")
 _ALARM_OWN_DEVICES_NOTE = (
-    f" From {ALARM_OWN_DEVICES_VERSION_LABEL}, a member with alarm.view or presence.report (outside the legacy "
-    "policy phase) receives only their own phones as AlarmOwnDevicesPage.")
+    f" From {ALARM_OWN_DEVICES_VERSION_LABEL}, a member with alarm.view or presence.report "
+    "receives only their own phones as AlarmOwnDevicesPage.")
 _MONTH_FORECAST_NOTE = (
     f" From {MONTH_FORECAST_VERSION_LABEL}, X-Hestia-Contract-Version adds forecast to the current month: what will be "
     "left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.")
@@ -1376,7 +1376,7 @@ class AlarmDevicesPage(BaseModel):
 
 
 class AlarmOwnPresenceDevice(BaseModel):
-    """One of the signed-in member's own enrolled presence devices (contract 0.127.0)."""
+    """One of the signed-in member's own enrolled presence devices (contract 0.128.0)."""
 
     model_config = _READ
     device_name: str
@@ -6223,7 +6223,7 @@ _PATH_ROLES = {
     ("POST", _P_ALARM_ACK_ALL): "admin",
     ("POST", ALARM_PUSH_PATH): "admin",
     ("DELETE", ALARM_PUSH_PATH): "admin",
-    ("GET", ALARM_DEVICES_PATH): "admin",
+    ("GET", ALARM_DEVICES_PATH): "operator",
     ("POST", ALARM_DEVICES_UNENROLL_PATH): "admin",
     ("POST", ALARM_MEMBERS_LEAVE_OUT_PATH): "admin",
     ("GET", PRESENCE_HISTORY_PATH): "admin",

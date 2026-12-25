@@ -117,6 +117,29 @@ class MemberMissingDelayTests(unittest.TestCase):
         self.engine.withdraw_presence("spouse-phone", "spouse")
         self.assertEqual(self._delayed(), {})
 
+    def test_manual_arm_while_delayed_keeps_notice_until_disarmed_or_delivered(self):
+        self.engine.withdraw_presence("spouse-phone", "spouse")
+        self.assertIn("spouse", self._delayed())
+        self.engine.set_mode("armed", "owner")
+        notice = self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING)
+        self.assertIsNotNone(notice)
+        self.assertEqual(self._delayed(), {})
+        # Subsequent status evaluations while manually armed keep this delayed notice alive.
+        self.engine.status()
+        self.assertEqual(self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING), notice)
+        # Disarming drops it and cleans up the armed-notice marker.
+        self.engine.set_mode("disarmed", "owner")
+        self.assertIsNone(self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING))
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AppMeta, alarm._MISSING_ARMED_NOTICE_KEY))
+        # By contrast, an ordinary unsent member_missing from Auto mode is dropped when armed by hand.
+        self.engine.set_mode("auto", "owner")
+        self._count("spouse", "home")
+        self.engine.remove_device("spouse-phone", "owner")
+        self.assertIsNotNone(self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING))
+        self.engine.set_mode("armed", "owner")
+        self.assertIsNone(self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING))
+
 
 if __name__ == "__main__":
     unittest.main()

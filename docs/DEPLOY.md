@@ -144,7 +144,10 @@ if the audit log still shows when that was. Otherwise a new account that reuses 
 manager can then leave the person out.
 
 The same managers get three more notices, also without names, sent and retried like the one above:
-- `member_missing`, when a member starts to keep Auto mode from arming.
+- `member_missing`, when a member starts to keep Auto mode from arming. If a member ends their own reporting while the
+  alarm is disarmed and no other phone counts for them, this notice waits 15 minutes so a quick re-pair cancels it. If
+  the alarm is armed by hand during that wait, the notice is sent at once and stays queued until delivered or disarmed.
+  An ordinary unsent `member_missing` notice from Auto mode is dropped when the alarm is armed by hand or disarmed.
 - `auto_blocked`, when everyone counted is away and a missing member keeps Auto mode from being armed. That includes
   an armed alarm that goes idle because an account was enabled again, a role or permission was given back, or leaving
   a member out was taken back. One each time, until the alarm is armed again or a counted member is home. If a counted
@@ -157,14 +160,18 @@ The same managers get three more notices, also without names, sent and retried l
   told one by one. It is not sent while `auto_blocked` has already told of the same unarmed home. The alarm stays idle,
   so arm it by hand if nobody is home.
 
-A phone's credential ends 180 days after pairing, however often it is used or rotated. `credential_ending` warns of that
+A phone's credential ends 180 days after pairing (or 90 days after its last use, whichever comes first). `credential_ending` warns of that
 21 days before and again 3 days before, in every mode: the phone must be unpaired in the app and paired again. Pairing
 again without unpairing only rotates the credential, which keeps the date. Both warnings use the same text, which asks for that
 at once and names no period. The warning goes to the phones of the member
-whose phone it is. If none of them gets alerts, it goes to the alarm managers, without a name. With nobody to tell, it
-waits. If it goes to the managers after all, or back to the member, the tries start anew.
-Each is sent once for a credential, and retried like the other notices. There is none if the member has since
-paired a phone of the same name and the old one has not reported since. The alarm screen shows the date for each phone.
+whose phone it is. If none of them gets alerts, it goes to the alarm managers, without a name. If the phone is silent
+and managers were not reached by `auto_stale`, it goes straight to the managers (falling back to the member if no
+manager gets alerts). On the final stage (3 days), if the member's phones cannot be reached for 24 hours, the warning is
+sent to the managers too while keeping the member retries alive (with separate progress and told records for member and
+managers). With nobody to tell, it waits. If it goes to the managers after all, or back to the member, the tries start
+anew. Each is sent once per stage for a credential, and retried like the other notices. There is none if the member has
+since paired a phone of the same name and the old one has not reported since. The alarm screen shows the earlier end
+date for each phone, and from contract 0.128.0 members with `alarm.view` or `presence.report` can read their own phones.
 An app that knows contract 0.115.0 can pair again by itself after that date (#606), as long as the member is signed in
 on the phone and may use a budget. A sign-in lasts 30 days; after that, the app asks for a new one first. The phone then
 counts for the alarm again, unless it had been taken out of it or its credential was revoked. If the answer of the

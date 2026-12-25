@@ -693,11 +693,11 @@ class PushAlarmNotifier:
                     manager_warning, push_providers.MEMBER_CREDENTIAL_ENDING, providers,
                     manager_warning.notice, key=f"{warning.device_id}.managers",
                 )
-        elif has_managers:
+        elif has_managers and not warning.managers_told:
             manager_warning = replace(warning, to_managers=True)
             await self._try_notice(
                 manager_warning, push_providers.MEMBER_CREDENTIAL_ENDING, providers,
-                manager_warning.notice, key=warning.device_id,
+                manager_warning.notice, key=f"{warning.device_id}.managers",
             )
 
     async def _try_notice(self, engine, alert, providers, notice, *, key=None, recipients=()) -> bool:
@@ -729,8 +729,9 @@ class PushAlarmNotifier:
             if not delivered:
                 await self._store_notice_progress(engine, key, state)
         if delivered:
-            # A warning that has reached nobody, as when the only phone left meanwhile, stays due.
-            if state.reached or key == alert.kind:
+            if key == alert.kind:
+                await asyncio.to_thread(engine.idle_notice_sent, notice, key, reached=bool(state.reached))
+            elif state.reached:
                 await asyncio.to_thread(engine.idle_notice_sent, notice, key)
             del self._notice_tries[key]
         return delivered

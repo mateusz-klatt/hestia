@@ -598,7 +598,7 @@
         "type": "object"
       },
       "AlarmOwnPresenceDevice": {
-        "description": "One of the signed-in member's own enrolled presence devices (contract 0.127.0).",
+        "description": "One of the signed-in member's own enrolled presence devices (contract 0.128.0).",
         "properties": {
           "counted": {
             "title": "Counted",
@@ -23013,7 +23013,7 @@
             "title": "Actor Tag"
           },
           "alarm_own_devices": {
-            "description": "Whether GET /api/alarm/devices answers this session with at least its own enrolled presence devices. Sent only from 0.127.0.",
+            "description": "Whether GET /api/alarm/devices answers this session with at least its own enrolled presence devices. Sent only from 0.128.0.",
             "title": "Alarm Own Devices",
             "type": "boolean"
           },
@@ -24637,13 +24637,13 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.127.0"
+    "version": "0.128.0"
   },
   "openapi": "3.1.0",
   "paths": {
     "/api/alarm/devices": {
       "get": {
-        "description": "Requires a session with alarm.control and system.manage_users. Includes silent enrollments. Available from 0.94.0. From 0.127.0, a member with alarm.view or presence.report (outside the legacy policy phase) receives only their own phones as AlarmOwnDevicesPage.",
+        "description": "Requires a session with alarm.control and system.manage_users. Includes silent enrollments. Available from 0.94.0. From 0.128.0, a member with alarm.view or presence.report receives only their own phones as AlarmOwnDevicesPage.",
         "operationId": "listAlarmPresenceDevices",
         "parameters": [
           {
@@ -24725,7 +24725,7 @@
         },
         "summary": "Enrolled presence devices with last report and silent flag",
         "x-required-permission": "alarm.control + system.manage_users or alarm.view or presence.report",
-        "x-required-role": "admin"
+        "x-required-role": "operator"
       }
     },
     "/api/alarm/devices/unenroll": {
@@ -41710,7 +41710,7 @@
         "operationId": "meCapabilities",
         "parameters": [
           {
-            "description": "Request delegated_budget from 0.87.0. An omitted, invalid, or unsupported version omits the field. From 0.95.0, delegated_budget adds can_edit and may list budget.edit. Request alarm_own_devices from 0.127.0 in the same way.",
+            "description": "Request delegated_budget from 0.87.0. An omitted, invalid, or unsupported version omits the field. From 0.95.0, delegated_budget adds can_edit and may list budget.edit. Request alarm_own_devices from 0.128.0 in the same way.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,

@@ -872,7 +872,7 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
         )
         # Another phone belonging to admin must not leak anywhere in operator's response.
         self.assertNotEqual(op_phone["token_id"], admin_phone["token_id"])
-        # Capabilities advertise alarm_own_devices only from 0.127.0.
+        # Capabilities advertise alarm_own_devices only from 0.128.0.
         old_cap = await (await self.client.get("/api/me/capabilities", headers=self._h("operator", NEW))).json()
         self.assertNotIn("alarm_own_devices", old_cap)
         for user, expected in (("operator", True), ("other", True), ("viewer", False)):
@@ -915,7 +915,7 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
         body = await (await self._list("operator", own_hdr)).json()
         row, = api_contract.AlarmOwnDevicesPage.model_validate(body).devices
         self.assertEqual((row.credential_ends_at, row.credential_ending), (soon, True))
-        # Manager still gets full AlarmDevicesPage at 0.127.0 with min(expires_at, hard_expires_at).
+        # Manager still gets full AlarmDevicesPage at 0.128.0 with min(expires_at, hard_expires_at).
         mgr = api_contract.AlarmDevicesPage.model_validate(await (await self._list("admin", own_hdr)).json())
         self.assertEqual(len(mgr.devices), 2)
         op_mgr_row = next(d for d in mgr.devices if d.device_id == op_phone["token_id"])

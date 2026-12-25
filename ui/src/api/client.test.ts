@@ -658,7 +658,7 @@ describe("alarm API", () => {
     expect(await unenrollAlarmDevice("test-phone")).not.toBeNull();
     expect(await leaveAlarmMemberOut("partner", true)).not.toBeNull();
     expect(calls.map((call) => call.version)).toEqual([
-      "0.104.0", "0.90.0", "0.94.0", "0.94.0", "0.103.0", "0.90.0", "0.127.0", "0.94.0", "0.104.0",
+      "0.104.0", "0.90.0", "0.94.0", "0.94.0", "0.103.0", "0.90.0", "0.128.0", "0.94.0", "0.104.0",
     ]);
     expect(calls[4]?.url).toContain("limit=2");
     expect(calls[4]?.url).toContain("cursor=1.5");

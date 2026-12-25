@@ -195,7 +195,7 @@ it("loads own alarm devices when capabilities advertise alarm_own_devices", asyn
       return Promise.resolve(Response.json({
         user: "alex", actor_tag: "a".repeat(43), installation_permissions: ["alarm.view"],
         own_budget: null, delegated_receipts: null, household_available: false,
-        ...(version === "0.127.0" ? { alarm_own_devices: true } : {}),
+        ...(version === "0.128.0" ? { alarm_own_devices: true } : {}),
       }));
     }
     if (url.pathname.endsWith("/alarm/status")) {

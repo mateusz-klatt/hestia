@@ -435,7 +435,7 @@ class NoticeTests(unittest.TestCase):
             self._count("spouse", "away")
 
         for prepare, changes in (
-            (self._missing_unsent, (counted, leave_out, mode("disarmed"))),
+            (self._missing_unsent, (counted, leave_out, mode("armed"), mode("disarmed"))),
             (self._blocked_unsent, (counted, leave_out, mode("armed"), mode("disarmed"),
                                     lambda: self._report("home", "owner"))),
             (self._stale_unsent, (counted, mode("armed"), mode("disarmed"),
@@ -451,15 +451,6 @@ class NoticeTests(unittest.TestCase):
                     self.notifier.offline = False
                     self._restart()
                     self.assertEqual(self.notifier.sent, before)
-        # Decision 5 (#555): manual arming keeps an already-queued member_missing notice alive.
-        self._missing_unsent()
-        self.assertEqual(self._pending(), [MISSING])
-        before = list(self.notifier.sent)
-        mode("armed")()
-        self.assertEqual(self._pending(), [MISSING])
-        self.notifier.offline = False
-        self._restart()
-        self.assertEqual(self.notifier.sent[len(before):], [MISSING])
 
     def test_a_blocked_notice_dropped_by_a_mode_is_told_when_auto_returns(self):
         self._blocked_unsent()

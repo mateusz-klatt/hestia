@@ -13,7 +13,7 @@ export interface paths {
         };
         /**
          * Enrolled presence devices with last report and silent flag
-         * @description Requires a session with alarm.control and system.manage_users. Includes silent enrollments. Available from 0.94.0. From 0.127.0, a member with alarm.view or presence.report (outside the legacy policy phase) receives only their own phones as AlarmOwnDevicesPage.
+         * @description Requires a session with alarm.control and system.manage_users. Includes silent enrollments. Available from 0.94.0. From 0.128.0, a member with alarm.view or presence.report receives only their own phones as AlarmOwnDevicesPage.
          */
         get: operations["listAlarmPresenceDevices"];
         put?: never;
@@ -3590,7 +3590,7 @@ export interface components {
         };
         /**
          * AlarmOwnPresenceDevice
-         * @description One of the signed-in member's own enrolled presence devices (contract 0.127.0).
+         * @description One of the signed-in member's own enrolled presence devices (contract 0.128.0).
          */
         AlarmOwnPresenceDevice: {
             /** Counted */
@@ -11475,7 +11475,7 @@ export interface components {
             actor_tag: string | null;
             /**
              * Alarm Own Devices
-             * @description Whether GET /api/alarm/devices answers this session with at least its own enrolled presence devices. Sent only from 0.127.0.
+             * @description Whether GET /api/alarm/devices answers this session with at least its own enrolled presence devices. Sent only from 0.128.0.
              */
             alarm_own_devices?: boolean;
             /** @description Delegated budget.* grants on the actor's sole target ledger, or null. Sent only when X-Hestia-Contract-Version is 0.87.0 or later; older or absent versions omit the key. */
@@ -25797,7 +25797,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Request delegated_budget from 0.87.0. An omitted, invalid, or unsupported version omits the field. From 0.95.0, delegated_budget adds can_edit and may list budget.edit. Request alarm_own_devices from 0.127.0 in the same way. */
+                /** @description Request delegated_budget from 0.87.0. An omitted, invalid, or unsupported version omits the field. From 0.95.0, delegated_budget adds can_edit and may list budget.edit. Request alarm_own_devices from 0.128.0 in the same way. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

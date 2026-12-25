@@ -66,7 +66,7 @@ const PRESENCE_HISTORY_CONTRACT_VERSION = "0.106.0";
 /** When each presence device's credential ends, and the journal rows of the warnings about it. */
 const ALARM_CREDENTIAL_CONTRACT_VERSION = "0.107.0";
 /** Members without system.manage_users may read their own phones from GET /api/alarm/devices (#555). */
-export const ALARM_OWN_DEVICES_CONTRACT_VERSION = "0.127.0";
+export const ALARM_OWN_DEVICES_CONTRACT_VERSION = "0.128.0";
 /** Optional klima.aliases on GET /api/inactive-devices when HESTIA_KLIMA_IR_ALIASES is configured. */
 const INACTIVE_KLIMA_ALIASES_CONTRACT_VERSION = "0.108.0";
 
@@ -602,7 +602,7 @@ export function saveAlarmSettings(body: AlarmSettingsRequest): Promise<AlarmSett
   return alarmMutate<AlarmSettingsResult>("alarm/settings", "PUT", body, ALARM_DEVICES_CONTRACT_VERSION);
 }
 
-/** GET `/api/alarm/devices` — full list for managers, own phones only for members from 0.127.0. */
+/** GET `/api/alarm/devices` — full list for managers, own phones only for members from 0.128.0. */
 export function fetchAlarmDevices(): Promise<AlarmDevicesPage | AlarmOwnDevicesPage | null> {
   return alarmGet<AlarmDevicesPage | AlarmOwnDevicesPage>("alarm/devices", ALARM_OWN_DEVICES_CONTRACT_VERSION);
 }
