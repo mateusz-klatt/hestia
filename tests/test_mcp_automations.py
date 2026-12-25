@@ -252,7 +252,8 @@ class ReadTests(_Automations):
         self.assertEqual([device["node"] for device in devices], [7, 11, 12, 13, 20, 30, 40])  # 41 is marked inactive
         self.assertEqual(devices[0], {"node": 7, "type": "door"})
         self.assertEqual(devices[1], {"node": 11, "name": "Synthetic blinds", "room": "Synthetic bedroom", "type": "blind"})
-        self.assertEqual(devices[4], {"node": 20, "type": "plug", "channels": {"1": "Synthetic left", "2": "Synthetic right"}})
+        self.assertEqual(devices[4], {"node": 20, "type": "plug", "multi_channel": True,
+                                      "channels": {"1": "Synthetic left", "2": "Synthetic right"}})
 
     async def test_one_rule_in_full(self):
         got = await self.get(EVENING)
@@ -592,11 +593,20 @@ class UpdateTests(_Automations):
             await self.refused("invalid_arguments", EVENING,
                                {"actions": [{"op": "switch", "node": 50, "on": True}]}, "actions[0]")
             await self.saved(EVENING, {"actions": [COVER, gang]})
-        # A channel known only from a saved whole-home opt-out also blocks whole-device actions; an own state opens
-        # single-gang switching, and an earlier whole-switch action saved by a person can still be switched on.
+        # A double switch with only whole-device switch state and a stored multi_channel mark still refuses whole-node actions.
+        self.rt.registry.set_multi_channel(12, True)
+        await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "switch", "node": 12, "on": True}]}, "actions[0]")
+        await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "level", "node": 12, "value": 50}]}, "actions[0]")
+        await self.saved(EVENING, {"actions": [COVER, {"op": "switch", "node": 12, "on": True, "endpoint": 1}]})
+        listed_12 = next(item for item in (await self.result("automations_list"))["devices"] if item["node"] == 12)
+        self.assertTrue(listed_12["multi_channel"])
+        self.rt.registry.set_multi_channel(12, False)
+        # A channel known only from a saved whole-home opt-out also blocks whole-device actions (and latches multi_channel);
+        # clearing multi_channel then lets node 13 be tested as a single-channel plug below.
         self.rt.registry.set_user(13, exclude_from_all=True, ep=2)
         await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "level", "node": 13, "value": 50}]}, "actions[0]")
         del self.rt.registry.nodes["13"]["endpoint_exclude"]
+        self.rt.registry.set_multi_channel(13, False)
         # A single-channel plug that reported power_w or energy_kwh also counts as heard for whole-device actions.
         self.rt.registry.set_user(13, dtype="plug")
         await self.allow(13)

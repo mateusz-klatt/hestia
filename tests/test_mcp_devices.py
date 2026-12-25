@@ -93,7 +93,8 @@ class DeviceTests(_Rpc, McpHttpBase):
             7: {"node": 7, "name": "Synthetic door", "room": "Synthetic hall", "type": "door", "battery": 0,
                 "state": {"door": "closed"}},
             11: {"node": 11, "type": "blind", "last_seen": SEEN, "state": {"level": 0}},
-            20: {"node": 20, "type": "light", "channel_names": {"1": "Synthetic left", "2": "Synthetic right"},
+            20: {"node": 20, "type": "light", "multi_channel": True,
+                 "channel_names": {"1": "Synthetic left", "2": "Synthetic right"},
                  "state": {"channels": {"1": True, "2": False}}},
             21: {"node": 21, "name": "Synthetic plug", "type": "plug",
                  "state": {"switch": False, "power_w": 0.0, "energy_kwh": 1.5}},
@@ -102,6 +103,13 @@ class DeviceTests(_Rpc, McpHttpBase):
             40: {"node": 40, "type": "thermostat", "last_seen": SEEN,
                  "state": {"setpoint": 21.5, "thermostat_on": True, "temperature": 20.0}},
         })
+
+    async def test_a_stored_multi_channel_mark_is_shown_before_any_channel_reports(self):
+        self.rt.registry.nodes["21"]["multi_channel"] = True
+        self.rt.state.switches[21] = True
+        devices = {device["node"]: device for device in (await self.status())["devices"]}
+        self.assertEqual(devices[21], {"node": 21, "name": "Synthetic plug", "type": "plug",
+                                       "multi_channel": True, "state": {"switch": True}})
 
     async def test_motion_changes_nothing_in_the_result(self):
         self.rt.state.temperature[31] = 19.0

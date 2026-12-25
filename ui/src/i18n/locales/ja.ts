@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "アラームがこのセンサーを使用しています。先にアラーム設定から外してください。",
   "assistant.title": "AI アシスタント用のデバイス",
   "assistant.desc": "デバイスの制御を許可されたアシスタントが制御できるのは、ここで選んだデバイスだけです。門、ドア、錠を開けるデバイスは決して選ばないでください。Hestia は照明と区別できません。",
+  "assistant.multiChannel": "2チャンネルスイッチ",
   "users.title": "ユーザー",
   "users.add": "ユーザーを追加",
   "users.username": "ユーザー名",

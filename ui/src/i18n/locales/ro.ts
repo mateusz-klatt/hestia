@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Alarma folosește acest senzor. Elimină-l întâi din setările alarmei.",
   "assistant.title": "Dispozitive pentru asistenții IA",
   "assistant.desc": "Un asistent care poate controla dispozitive le controlează doar pe cele bifate aici. Nu bifa niciodată un dispozitiv care deschide o poartă, o ușă sau o încuietoare: Hestia nu îl poate deosebi de o lampă.",
+  "assistant.multiChannel": "Întrerupător cu 2 canale",
   "users.title": "Utilizatori",
   "users.add": "Adaugă utilizator",
   "users.username": "Nume de utilizator",

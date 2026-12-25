@@ -35,12 +35,13 @@ def _known(**fields) -> dict:
     return {name: _shown(value) for name, value in fields.items() if value is not None}
 
 
-def _device(node, entry, allowed) -> dict:
+def _device(node, entry, allowed, *, multi_channel: bool = False) -> dict:
     state = {name: entry[name] for name in _STATE}
     channels = {str(channel): on for channel, on in (entry["endpoints"] or {}).items()}
     timed = entry["type"] in _TIMED and entry[_MOTION] is None  # a user may have given a motion sensor another type
     return {"node": int(node), **_known(
         name=entry.get("name"), room=entry.get("room"), type=entry["type"], battery=entry["battery"],
+        multi_channel=True if multi_channel else None,
         channel_names=entry.get("endpoint_names") or None, last_seen=entry["last_seen"] if timed else None,
         state=_known(**state, channels=channels or None), can_control=allowed or None)}
 
@@ -87,7 +88,7 @@ async def _blocked_targets(rt, allowed: dict) -> set[int]:
 
 
 def _status(rt, blocked: "set[int] | None" = None) -> dict:
-    from .proxy import KLIMA_KEY, _merged_discovery, assistant_targets, globals_snapshot
+    from .proxy import KLIMA_KEY, _known_endpoints, _merged_discovery, assistant_targets, globals_snapshot
 
     _require_current_accounts()
     allowed = assistant_targets(rt)
@@ -96,7 +97,10 @@ def _status(rt, blocked: "set[int] | None" = None) -> dict:
     readings = globals_snapshot(rt.state)
     sensors = {name: _known(temperature=readings[temperature], humidity=readings[humidity], measured_at=readings[at])
                for name, (temperature, humidity, at) in _SENSORS.items()}
-    return {"devices": [_device(node, entry, allowed.get(int(node), False)) for node, entry in _merged_discovery(rt).items()],
+    reg = rt.registry.nodes
+    return {"devices": [_device(node, entry, allowed.get(int(node), False),
+                                multi_channel=bool(_known_endpoints(rt, int(node), reg.get(node, {}))))
+                        for node, entry in _merged_discovery(rt).items()],
             "sensors": {name: reading for name, reading in sensors.items() if reading},
             "air_conditioning": _air_conditioning(rt, allowed.get(KLIMA_KEY, False))}
 
@@ -124,7 +128,9 @@ def tools(tool) -> tuple:
              description="The devices of the home with their name, room, type, battery (percent) and state. state is "
                          "what Hestia last heard from the device, which can be a while ago. A field it does not know "
                          "is missing: never guess it. level: 0 is closed or off, 99 is fully open or full brightness. "
-                         "switch and thermostat_on: true is on. door: open or closed. channels: whether each channel "
+                         "switch and thermostat_on: true is on. door: open or closed. multi_channel: true when a "
+                         "switch has numbered channels (1, 2), even before their states or names are known. "
+                         "channels: whether each channel "
                          "of a double switch is on, channel_names has their names. setpoint and temperature are in "
                          "degrees Celsius, power_w in watts, energy_kwh is the total so far. last_seen (UTC) is when "
                          "the gateway last mentioned the device, so it does not prove that the device works. Sensors "

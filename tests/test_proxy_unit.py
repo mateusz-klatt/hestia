@@ -2955,12 +2955,40 @@ class AutosaveTests(unittest.IsolatedAsyncioTestCase):
 
     def test_seed_device_state_loads_cached_blob_when_present(self):
         rt = proxy.ProxyRuntime()
+        rt.registry.nodes = {
+            "8": {"endpoint_names": {"1": "Hall"}},
+            "9": {"endpoint_exclude": {"2": True}},
+            "10": {"name": "Single"},
+            "klima": {"assistant": True},
+            "bad": {"endpoint_names": {"1": "Skip"}},
+        }
+        rt.state.gang[11] = {}  # empty gang map is ignored
         with mock.patch("hestia.store_sql.load_device_state",
                         return_value={"switches": {"14": True}, "gang": {"7": {"1": False}}}):
             proxy.seed_device_state(rt)
         self.assertEqual(rt.state.switches, {14: True})
-        self.assertEqual(rt.state.gang, {7: {1: False}})
+        self.assertEqual(rt.state.gang, {7: {1: False}, 11: {}})
+        self.assertTrue(rt.registry.nodes["7"]["multi_channel"])
+        self.assertTrue(rt.registry.nodes["8"]["multi_channel"])
+        self.assertTrue(rt.registry.nodes["9"]["multi_channel"])
+        self.assertNotIn("multi_channel", rt.registry.nodes["10"])
+        self.assertNotIn("11", rt.registry.nodes)
         self.assertFalse(rt.state.dirty)
+
+    def test_gang_frame_and_command_echo_latch_multi_channel(self):
+        from hestia.protocol import Frame, build_frame, tlv
+        rt = proxy.ProxyRuntime()
+        rt.registry.nodes["7"] = {"type": "light", "confidence": "confirmed", "type_confirmed": True, "power": "mains"}
+        raw = build_frame(0x1E, 0x09, tlv(0x0047, b"\x07") + tlv(0x0046, b"\x60\x0d\x01\x00\x25\x03\xff"))
+        frame = Frame(raw[1:-1])
+        rt.state.apply(frame)
+        self.assertTrue(proxy._feed_discovery(rt, frame))
+        self.assertTrue(rt.registry.nodes["7"]["multi_channel"])
+        # Second identical gang report does not re-trigger identity_changed once latched.
+        self.assertFalse(proxy._feed_discovery(rt, frame))
+        # Command echo for an endpoint switch also latches multi_channel.
+        proxy._publish_command_state(rt, {"op": "switch", "node": 8, "endpoint": 2, "on": True})
+        self.assertTrue(rt.registry.nodes["8"]["multi_channel"])
 
     def test_seed_device_state_clears_crib_humidity_when_rtl433_crib_inactive(self):
         rt = proxy.ProxyRuntime()

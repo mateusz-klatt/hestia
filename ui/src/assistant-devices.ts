@@ -1,10 +1,14 @@
+import { setAssistantMultiChannel } from "./api/client";
 import type { AssistantDevices, DeviceInfo } from "./api/types";
 import { t } from "./i18n";
 import { labelsOf, type InactiveOutcome, type InactiveTarget } from "./inactive";
 
+export type AssistantTargetItem = AssistantDevices["targets"][number];
+
 export interface AssistantDevicesDeps {
-  fetchAllowed: () => Promise<AssistantDevices | null>;
+  fetchAllowed: () => Promise<{ targets: AssistantTargetItem[] } | null>;
   setAllowed: (target: InactiveTarget, allowed: boolean) => Promise<InactiveOutcome>;
+  setMultiChannel?: (target: number, multiChannel: boolean) => Promise<InactiveOutcome>;
 }
 
 export interface AssistantDevicesPanel {
@@ -13,11 +17,15 @@ export interface AssistantDevicesPanel {
   refresh: () => Promise<void>;
 }
 
+type RowTuple = [string, InactiveTarget, boolean, boolean | undefined];
+
 /** The "Devices for AI assistants" panel of the Advanced view: a box for each device that an assistant may control. */
 export function renderAssistantDevices(container: HTMLElement, deps: AssistantDevicesDeps): AssistantDevicesPanel {
+  const saveMulti = deps.setMultiChannel ?? setAssistantMultiChannel;
   let devices: Record<string, DeviceInfo> = {};
-  let targets: AssistantDevices["targets"] = [];
+  let targets: AssistantTargetItem[] = [];
   const boxes = new Map<InactiveTarget, HTMLInputElement>();
+  const multiBoxes = new Map<number, HTMLInputElement>();
   let busy = false;
 
   const heading = document.createElement("h2");
@@ -40,26 +48,38 @@ export function renderAssistantDevices(container: HTMLElement, deps: AssistantDe
   /** The boxes stay in the page, so a refresh doesn't take the focus away. */
   function draw(): void {
     const labels = new Map(labelsOf(devices));
-    const rows = targets.map(({ target, allowed }): [string, InactiveTarget, boolean] =>
-      [target === "klima" ? t("inactive.klima") : labels.get(String(target)) ?? `#${String(target)}`, target, allowed]);
+    const rows = targets.map(({ target, allowed, multi_channel }): RowTuple => [
+      target === "klima" ? t("inactive.klima") : labels.get(String(target)) ?? `#${String(target)}`,
+      target,
+      allowed,
+      multi_channel,
+    ]);
     rows.sort((a, b) => a[0].localeCompare(b[0]));
     const same = rows.length === list.children.length
-      && rows.every(([label, target], index) => {
+      && rows.every(([label, target, , multi], index) => {
         const box = boxes.get(target);
-        return box !== undefined && list.children[index]?.contains(box) === true
+        const multiBox = typeof target === "number" ? multiBoxes.get(target) : undefined;
+        return box !== undefined
+          && (multi !== undefined) === (multiBox !== undefined)
+          && list.children[index]?.contains(box) === true
           && box.closest("label")?.textContent === ` ${label}`;
       });
     if (!same) {
       boxes.clear();
-      list.replaceChildren(...rows.map(([label, target]) => row(label, target)));
+      multiBoxes.clear();
+      list.replaceChildren(...rows.map(([label, target, , multi]) => row(label, target, multi !== undefined)));
     }
-    for (const [, target, allowed] of rows) {
+    for (const [, target, allowed, multi] of rows) {
       const box = boxes.get(target);
       if (box !== undefined) box.checked = allowed;
+      if (typeof target === "number" && multi !== undefined) {
+        const multiBox = multiBoxes.get(target);
+        if (multiBox !== undefined) multiBox.checked = multi;
+      }
     }
   }
 
-  function row(text: string, target: InactiveTarget): HTMLLIElement {
+  function row(text: string, target: InactiveTarget, hasMulti: boolean): HTMLLIElement {
     const box = document.createElement("input");
     box.type = "checkbox";
     box.addEventListener("change", () => { void change(target, box); });
@@ -68,6 +88,18 @@ export function renderAssistantDevices(container: HTMLElement, deps: AssistantDe
     label.append(box, " ", text);
     const item = document.createElement("li");
     item.append(label);
+    if (hasMulti && typeof target === "number") {
+      const multiText = t("assistant.multiChannel");
+      const multiBox = document.createElement("input");
+      multiBox.type = "checkbox";
+      multiBox.setAttribute("aria-label", `${text} — ${multiText}`);
+      multiBox.addEventListener("change", () => { void changeMulti(target, multiBox); });
+      multiBoxes.set(target, multiBox);
+      const multiLabel = document.createElement("label");
+      multiLabel.className = "assistant-multi";
+      multiLabel.append(" · ", multiBox, " ", multiText);
+      item.append(multiLabel);
+    }
     return item;
   }
 
@@ -81,13 +113,32 @@ export function renderAssistantDevices(container: HTMLElement, deps: AssistantDe
     say("…");
     const outcome = await deps.setAllowed(target, allowed);
     if (outcome === "ok") {
-      targets = targets.map((item) => (item.target === target ? { target, allowed } : item));
+      targets = targets.map((item) => (item.target === target ? { ...item, allowed } : item));
     }
     busy = false;
     const loaded = await load();
     if (!loaded && outcome !== "ok") box.checked = !allowed;
     if (outcome === "ok") say(t("wholeHome.saved"), "ok");
     else say(outcome === "alarm" ? t("inactive.alarm") : t("wholeHome.saveError"), "err");
+  }
+
+  async function changeMulti(target: number, multiBox: HTMLInputElement): Promise<void> {
+    const multiChannel = multiBox.checked;
+    if (busy) {
+      multiBox.checked = !multiChannel;
+      return;
+    }
+    busy = true;
+    say("…");
+    const outcome = await saveMulti(target, multiChannel);
+    if (outcome === "ok") {
+      targets = targets.map((item) => (item.target === target ? { ...item, multi_channel: multiChannel } : item));
+    }
+    busy = false;
+    const loaded = await load();
+    if (!loaded && outcome !== "ok") multiBox.checked = !multiChannel;
+    if (outcome === "ok") say(t("wholeHome.saved"), "ok");
+    else say(t("wholeHome.saveError"), "err");
   }
 
   async function load(): Promise<boolean> {

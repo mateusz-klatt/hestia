@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "경보가 이 센서를 사용합니다. 먼저 경보 설정에서 제거하세요.",
   "assistant.title": "AI 어시스턴트용 기기",
   "assistant.desc": "기기 제어가 허용된 어시스턴트는 여기에서 선택한 기기만 제어할 수 있습니다. 대문, 문 또는 잠금장치를 여는 기기는 절대 선택하지 마세요. Hestia는 이를 조명과 구분할 수 없습니다.",
+  "assistant.multiChannel": "2채널 스위치",
   "users.title": "사용자",
   "users.add": "사용자 추가",
   "users.username": "사용자 이름",

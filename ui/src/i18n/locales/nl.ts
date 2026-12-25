@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Het alarm gebruikt deze sensor. Verwijder die eerst in de alarminstellingen.",
   "assistant.title": "Apparaten voor AI-assistenten",
   "assistant.desc": "Een assistent die apparaten mag bedienen, kan alleen de apparaten bedienen die je hier aanvinkt. Vink nooit een apparaat aan dat een poort, een deur of een slot opent: Hestia kan het niet van een lamp onderscheiden.",
+  "assistant.multiChannel": "2-kanaals schakelaar",
   "users.title": "Gebruikers",
   "users.add": "Gebruiker toevoegen",
   "users.username": "Gebruikersnaam",

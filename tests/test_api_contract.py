@@ -62,6 +62,18 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.132.0 (#597): persisted multi_channel flag on switch-capable targets of GET/POST /api/assistant-devices.
+        multi_label = api_contract.ASSISTANT_MULTI_CHANNEL_VERSION_LABEL
+        for model_name in ("AssistantDeviceRequest", "AssistantTarget"):
+            self.assertNotIn("multi_channel", schemas[model_name]["required"])
+            added = schemas[model_name]["properties"].pop("multi_channel")
+            self.assertNotIn("default", added)
+            self.assertIn(multi_label, added["description"])
+            self.assertEqual(added["type"], "boolean")
+        self.assertEqual(schemas["AssistantDeviceRequest"]["required"], ["target"])
+        for operation in paths["/api/assistant-devices"].values():
+            self.assertIn(multi_label, operation.pop("parameters")[0]["description"])
+        paths["/api/assistant-devices"]["get"]["responses"].pop("400")
         # 0.131.0 (#565): date_assumed on BudgetReceiptDetail when parse-text filled in today's date.
         assumed_label = api_contract.RECEIPT_DATE_ASSUMED_VERSION_LABEL
         self.assertNotIn("date_assumed", schemas["BudgetReceiptDetail"]["required"])
@@ -2052,6 +2064,34 @@ class RoleAndBindingContractTests(unittest.TestCase):
                     {"excluded_nodes": [2], "excluded_endpoints": {}, "extra": 1}):
             with self.assertRaises(ValueError):
                 api_contract.WholeHomeConfig.model_validate(bad)
+
+    def test_assistant_device_request_agrees_with_validator(self):
+        from hestia.web import _assistant_set_error
+        cases = (
+            {"target": 5, "allowed": True},
+            {"target": "klima", "allowed": False},
+            {"target": 5, "multi_channel": True},
+            {"target": 5, "allowed": False, "multi_channel": False},
+            {"target": 5},
+            {"target": "klima", "multi_channel": True},
+            {"target": "klima", "multi_channel": False},
+            {"target": 5, "allowed": None},
+            {"target": 5, "multi_channel": None},
+            {"target": 5, "allowed": None, "multi_channel": True},
+            {"target": 5, "allowed": 1},
+            {"target": 5, "multi_channel": 1},
+            {"target": 256, "allowed": True},
+            {"target": "tv", "allowed": True},
+            {"target": 5, "allowed": True, "extra": 1},
+        )
+        for body in cases:
+            backend_ok = _assistant_set_error(body, allow_multi_channel=True) is None
+            try:
+                api_contract.AssistantDeviceRequest.model_validate(body)
+                dto_ok = True
+            except ValueError:
+                dto_ok = False
+            self.assertEqual(backend_ok, dto_ok, f"assistant-devices disagree on {body}")
 
 
 class TolerantResponseContractTests(unittest.TestCase):

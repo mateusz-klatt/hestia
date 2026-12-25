@@ -294,7 +294,7 @@ export interface paths {
         get: operations["getAssistantDevices"];
         put?: never;
         /**
-         * Allow assistants to control a device or the air conditioning, or not
+         * Allow assistants to control a device or the air conditioning, or mark a 2-channel switch
          * @description Requires the admin role. Nothing is allowed at first. It never switches the device itself. Available from 0.125.0.
          */
         post: operations["setAssistantDevice"];
@@ -3919,11 +3919,19 @@ export interface components {
         /**
          * AssistantDeviceRequest
          * @description POST /api/assistant-devices — allow assistants to control a device (a node id) or the air conditioning
-         *     (``klima``), or not.
+         *     (``klima``), or mark a switch-capable device node as having multiple channels.
          */
         AssistantDeviceRequest: {
-            /** Allowed */
-            allowed: boolean;
+            /**
+             * Allowed
+             * @description Whether assistants may control this target. Required before 0.132.0 unless multi_channel is set.
+             */
+            allowed?: boolean;
+            /**
+             * Multi Channel
+             * @description From 0.132.0: mark or unmark a switch-capable device node as having multiple channels so whole-device commands are refused. Needs X-Hestia-Contract-Version.
+             */
+            multi_channel?: boolean;
             /** Target */
             target: number | "klima";
         };
@@ -3943,6 +3951,11 @@ export interface components {
         AssistantTarget: {
             /** Allowed */
             allowed: boolean;
+            /**
+             * Multi Channel
+             * @description Whether Hestia treats this switch-capable device as having multiple channels. Omitted on non-switch targets and before 0.132.0 in X-Hestia-Contract-Version.
+             */
+            multi_channel?: boolean;
             /** Target */
             target: number | "klima";
         };
@@ -13151,7 +13164,10 @@ export interface operations {
     getAssistantDevices: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description From 0.132.0, adds multi_channel on switch-capable device targets. Earlier versions or an omitted header omit it. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -13166,12 +13182,24 @@ export interface operations {
                     "application/json": components["schemas"]["AssistantDevices"];
                 };
             };
+            /** @description invalid contract version */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
         };
     };
     setAssistantDevice: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description From 0.132.0, allows setting or clearing multi_channel on a switch-capable device target. */
+                "X-Hestia-Contract-Version"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -13190,7 +13218,7 @@ export interface operations {
                     "application/json": components["schemas"]["OkResult"];
                 };
             };
-            /** @description malformed, assistant_target_not_allowed: not in the list of the GET, or alarm_sensor_in_use: the alarm settings name this device */
+            /** @description malformed, assistant_target_not_allowed: not in the list of the GET, multi_channel_not_supported, multi_channel_configured, or alarm_sensor_in_use: the alarm settings name this device */
             400: {
                 headers: {
                     [name: string]: unknown;

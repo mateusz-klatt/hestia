@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "La alarma usa este sensor. Quítalo primero en los ajustes de la alarma.",
   "assistant.title": "Dispositivos para asistentes de IA",
   "assistant.desc": "Un asistente que puede controlar dispositivos solo controla los que marques aquí. No marques nunca un dispositivo que abra un portón, una puerta o una cerradura: Hestia no puede distinguirlo de una lámpara.",
+  "assistant.multiChannel": "Interruptor de 2 canales",
   "users.title": "Usuarios",
   "users.add": "Añadir usuario",
   "users.username": "Nombre de usuario",

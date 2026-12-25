@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Penggera menggunakan penderia ini. Alih keluar dahulu dalam tetapan penggera.",
   "assistant.title": "Peranti untuk pembantu AI",
   "assistant.desc": "Pembantu yang dibenarkan mengawal peranti hanya boleh mengawal peranti yang anda tandakan di sini. Jangan sekali-kali tandakan peranti yang membuka pagar, pintu atau kunci: Hestia tidak dapat membezakannya daripada lampu.",
+  "assistant.multiChannel": "Suis 2 saluran",
   "users.title": "Pengguna",
   "users.add": "Tambah pengguna",
   "users.username": "Nama pengguna",

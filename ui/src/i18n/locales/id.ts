@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Alarm memakai sensor ini. Hapus dulu di pengaturan alarm.",
   "assistant.title": "Perangkat untuk asisten AI",
   "assistant.desc": "Asisten yang boleh mengendalikan perangkat hanya dapat mengendalikan yang Anda centang di sini. Jangan pernah mencentang perangkat yang membuka gerbang, pintu, atau kunci: Hestia tidak dapat membedakannya dari lampu.",
+  "assistant.multiChannel": "Sakelar 2 kanal",
   "users.title": "Pengguna",
   "users.add": "Tambah pengguna",
   "users.username": "Nama pengguna",

@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Signalizācija izmanto šo sensoru. Vispirms noņemiet to signalizācijas iestatījumos.",
   "assistant.title": "Ierīces MI asistentiem",
   "assistant.desc": "Asistents, kurš drīkst vadīt ierīces, var vadīt tikai šeit atzīmētās. Nekad neatzīmējiet ierīci, kas atver vārtus, durvis vai slēdzeni: Hestia to nevar atšķirt no lampas.",
+  "assistant.multiChannel": "2 kanālu slēdzis",
   "users.title": "Lietotāji",
   "users.add": "Pievienot lietotāju",
   "users.username": "Lietotājvārds",

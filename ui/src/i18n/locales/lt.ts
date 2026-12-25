@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Signalizacija naudoja šį jutiklį. Pirmiausia pašalinkite jį signalizacijos nustatymuose.",
   "assistant.title": "Įrenginiai DI asistentams",
   "assistant.desc": "Asistentas, kuriam leista valdyti įrenginius, gali valdyti tik čia pažymėtus. Niekada nepažymėkite įrenginio, kuris atidaro vartus, duris ar spyną: „Hestia“ negali jo atskirti nuo lempos.",
+  "assistant.multiChannel": "2 kanalų jungiklis",
   "users.title": "Naudotojai",
   "users.add": "Pridėti naudotoją",
   "users.username": "Naudotojo vardas",

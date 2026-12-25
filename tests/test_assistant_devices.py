@@ -8,7 +8,7 @@ from unittest import mock
 
 from hestia import api_contract, proxy
 from hestia.classifier import DeviceType
-from hestia.registry import ASSISTANT_TYPES, KLIMA_KEY, Registry, assistant_allowed
+from hestia.registry import ASSISTANT_TYPES, KLIMA_KEY, Registry, assistant_allowed, is_multi_channel
 from tests.test_web import _WebTestBase, _get, _post
 
 PATH = "/api/assistant-devices"
@@ -62,6 +62,33 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual({kind.value for kind in DeviceType} - ASSISTANT_TYPES,
                          {"door", "motion", "smoke", "water", "unknown"})
 
+    def test_multi_channel_latches_and_clears_without_touching_other_fields(self):
+        registry = Registry("unused.json", {"5": {"name": "Synthetic lamp"}})
+        self.assertFalse(is_multi_channel(registry, 5))
+        self.assertFalse(is_multi_channel(registry, KLIMA_KEY))
+        self.assertFalse(is_multi_channel(None, 5))
+        with self.assertRaisesRegex(ValueError, "klima"):
+            registry.set_multi_channel(KLIMA_KEY, True)
+        self.assertFalse(registry.set_multi_channel(6, False))
+        self.assertFalse(registry.dirty)
+        self.assertTrue(registry.set_multi_channel(5, True))
+        self.assertTrue(registry.dirty)
+        self.assertTrue(is_multi_channel(registry, 5))
+        registry.dirty = False
+        self.assertFalse(registry.set_multi_channel(5, True))
+        self.assertFalse(registry.dirty)
+        self.assertTrue(registry.set_multi_channel(5, False))
+        self.assertTrue(registry.dirty)
+        self.assertFalse(is_multi_channel(registry, 5))
+        registry.dirty = False
+        self.assertFalse(registry.set_multi_channel(5, False))
+        self.assertFalse(registry.dirty)
+        # Per-endpoint user edits auto-latch multi_channel for ep >= 1, while ep == 0 does not.
+        registry.set_user(5, name="Synthetic ep0", ep=0)
+        self.assertFalse(is_multi_channel(registry, 5))
+        registry.set_user(5, name="Synthetic gang", ep=1)
+        self.assertTrue(is_multi_channel(registry, 5))
+
 
 class MarkTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -97,7 +124,69 @@ class MarkTests(unittest.IsolatedAsyncioTestCase):
         for target, allowed in (("x", True), (True, True), (None, True), (5, "yes"), (5, None)):
             with self.subTest(target=target, allowed=allowed), self.assertRaisesRegex(ValueError, "requires"):
                 await self.mark(target, allowed)
+        for bad_op in ({"op": "assistant_set", "target": 5},
+                       {"op": "assistant_set", "target": KLIMA_KEY, "multi_channel": True},
+                       {"op": "assistant_set", "target": 5, "multi_channel": "yes"}):
+            with self.subTest(bad_op=bad_op), self.assertRaisesRegex(ValueError, "requires"):
+                await proxy.process_control_op(self.rt, bad_op)
         self.assertEqual(self.rt.registry.nodes, NODES)
+
+    async def test_multi_channel_mark_targets_validation_and_rollback(self):
+        self.rt.registry.nodes["10"] = {"type": "light"}
+        self.rt.state.levels[10] = 50  # dimmer without channels -> omitted from multi_channel targets
+        self.assertEqual(proxy.assistant_multi_channel_targets(self.rt), {5: False, 6: False})
+        for bad_target in (7, 8, 9, 10, 99):
+            with self.subTest(target=bad_target), self.assertRaisesRegex(ValueError, "multi_channel_not_supported"):
+                await proxy.process_control_op(self.rt, {"op": "assistant_set", "target": bad_target, "multi_channel": True})
+        self.assertEqual(await proxy.process_control_op(
+            self.rt, {"op": "assistant_set", "target": 5, "multi_channel": True}), {"ok": True})
+        self.assertEqual(proxy.assistant_multi_channel_targets(self.rt), {5: True, 6: False})
+        self.assertTrue(is_multi_channel(Registry.load(self.tmp / "r.json"), 5))
+        # Active channel labels or whole-home gang exclusions block clearing multi_channel.
+        self.rt.registry.nodes["5"]["endpoint_names"] = {"1": "Synthetic left"}
+        with self.assertRaisesRegex(ValueError, "multi_channel_configured"):
+            await proxy.process_control_op(self.rt, {"op": "assistant_set", "target": 5, "multi_channel": False})
+        self.rt.registry.nodes["5"]["endpoint_names"] = {"1": ""}
+        self.rt.registry.nodes["5"]["endpoint_exclude"] = {"2": True}
+        with self.assertRaisesRegex(ValueError, "multi_channel_configured"):
+            await proxy.process_control_op(self.rt, {"op": "assistant_set", "target": 5, "multi_channel": False})
+        # Empty/false leftovers and cached gang state are rolled back on save failure, and cleared once saved.
+        self.rt.registry.nodes["5"]["endpoint_exclude"] = {"2": False}
+        self.rt.state.gang[5] = {1: True}
+        with mock.patch.object(proxy, "_persist", side_effect=OSError("synthetic")):
+            failed = await proxy.process_control_op(self.rt, {"op": "assistant_set", "target": 5, "multi_channel": False})
+            self.assertFalse(failed["ok"])
+        self.assertTrue(is_multi_channel(self.rt.registry, 5))
+        self.assertEqual(self.rt.registry.nodes["5"]["endpoint_names"], {"1": ""})
+        self.assertEqual(self.rt.registry.nodes["5"]["endpoint_exclude"], {"2": False})
+        self.assertEqual(self.rt.state.gang[5], {1: True})
+        # Also test clearing a non-existent node, then clearing cached gang state + publishing discovery_changed.
+        self.assertEqual(await proxy.process_control_op(
+            self.rt, {"op": "assistant_set", "target": 77, "multi_channel": False}), {"ok": True})
+        sub = await self.rt.event_bus.try_subscribe()
+        self.assertEqual(await proxy.process_control_op(
+            self.rt, {"op": "assistant_set", "target": 5, "multi_channel": False}), {"ok": True})
+        self.assertEqual(sub.queue.get_nowait(), {"type": "discovery_changed"})
+        self.assertFalse(is_multi_channel(Registry.load(self.tmp / "r.json"), 5))
+        self.assertNotIn("endpoint_names", self.rt.registry.nodes["5"])
+        self.assertNotIn("endpoint_exclude", self.rt.registry.nodes["5"])
+        self.assertNotIn(5, self.rt.state.gang)
+        self.assertTrue(self.rt.state.dirty)
+        # Clearing again when no gang state or dicts remain is idempotent and handles save failure when prior_multi=False.
+        with mock.patch.object(proxy, "_persist", side_effect=OSError("synthetic")):
+            failed2 = await proxy.process_control_op(
+                self.rt, {"op": "assistant_set", "target": 6, "allowed": True, "multi_channel": False})
+            self.assertFalse(failed2["ok"])
+        self.assertFalse(assistant_allowed(self.rt.registry, 6))
+        self.assertFalse(is_multi_channel(self.rt.registry, 6))
+        # Already-stored allowed=True stays True if a subsequent multi_channel=True save fails.
+        self.assertEqual(await self.mark(6, True), {"ok": True})
+        with mock.patch.object(proxy, "_persist", side_effect=OSError("synthetic")):
+            failed3 = await proxy.process_control_op(
+                self.rt, {"op": "assistant_set", "target": 6, "allowed": True, "multi_channel": True})
+            self.assertFalse(failed3["ok"])
+        self.assertTrue(assistant_allowed(self.rt.registry, 6))
+        self.assertTrue(is_multi_channel(self.rt.registry, 6))
 
     async def test_a_mark_does_not_count_once_the_device_has_another_type_or_is_inactive(self):
         await self.mark(5)
@@ -146,6 +235,33 @@ class EndpointTests(_WebTestBase):
         self.assertEqual(status, 200)
         shown = api_contract.AssistantDevices.model_validate_json(body)
         self.assertEqual({item.target: item.allowed for item in shown.targets}, {5: True, 6: False})
+
+    def test_multi_channel_negotiated_at_0_132_0(self):
+        import json
+        hdr = {"X-Hestia-Contract-Version": "0.132.0"}
+        bad_hdr = {"X-Hestia-Contract-Version": "bogus"}
+        self.assertEqual(_get(self.web.address, PATH, headers=bad_hdr)[0], 400)
+        self.assertEqual(_post(self.web.address, PATH, {"target": 5, "allowed": True}, headers=bad_hdr)[0], 400)
+        # Pre-0.132.0 omits multi_channel on GET and rejects multi_channel on POST.
+        self.assertEqual(_post(self.web.address, PATH, {"target": 5, "multi_channel": True})[0], 400)
+        _, _, old_body = _get(self.web.address, PATH)
+        self.assertTrue(all("multi_channel" not in item for item in json.loads(old_body)["targets"]))
+        # At 0.132.0, switch lights and plugs expose multi_channel while air conditioning omits it.
+        with mock.patch.object(proxy, "KLIMA", KLIMA):
+            status, _, body = _get(self.web.address, PATH, headers=hdr)
+            self.assertEqual(status, 200)
+            by_target = {item["target"]: item for item in json.loads(body)["targets"]}
+            self.assertEqual(by_target[5]["multi_channel"], False)
+            self.assertEqual(by_target[6]["multi_channel"], False)
+            self.assertNotIn("multi_channel", by_target[KLIMA_KEY])
+            self.assertEqual(_post(self.web.address, PATH, {"target": 5, "multi_channel": True}, headers=hdr)[0], 200)
+            _, _, body2 = _get(self.web.address, PATH, headers=hdr)
+            self.assertTrue({item["target"]: item for item in json.loads(body2)["targets"]}[5]["multi_channel"])
+            for bad in ([], {"target": 5}, {"target": 5, "extra": 1}, {"target": 256, "multi_channel": True},
+                        {"target": 5, "allowed": 1}, {"target": 5, "multi_channel": "yes"},
+                        {"target": KLIMA_KEY, "multi_channel": True}):
+                with self.subTest(bad=bad):
+                    self.assertEqual(_post(self.web.address, PATH, bad, headers=hdr)[0], 400)
 
     def test_bad_requests(self):
         for body in ({"target": 5}, {"target": "tv", "allowed": True}, {"target": 256, "allowed": True},

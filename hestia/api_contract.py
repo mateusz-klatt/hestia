@@ -372,7 +372,11 @@ ACCOUNT_CLOSED_VERSION = tuple(int(part) for part in ACCOUNT_CLOSED_VERSION_LABE
 #          date in Warsaw was filled in (#565). Negotiated via X-Hestia-Contract-Version. (Migration 0065.)
 RECEIPT_DATE_ASSUMED_VERSION_LABEL = "0.131.0"
 RECEIPT_DATE_ASSUMED_VERSION = tuple(int(part) for part in RECEIPT_DATE_ASSUMED_VERSION_LABEL.split("."))
-CONTRACT_VERSION = RECEIPT_DATE_ASSUMED_VERSION_LABEL
+# 0.132.0: ``multi_channel`` on switch-capable targets of GET/POST /api/assistant-devices (#597), negotiated via
+#          X-Hestia-Contract-Version. No migration.
+ASSISTANT_MULTI_CHANNEL_VERSION_LABEL = "0.132.0"
+ASSISTANT_MULTI_CHANNEL_VERSION = tuple(int(part) for part in ASSISTANT_MULTI_CHANNEL_VERSION_LABEL.split("."))
+CONTRACT_VERSION = ASSISTANT_MULTI_CHANNEL_VERSION_LABEL
 _AUTOMATION_VERSION_DESC = (
     "An opaque digest of the rule, for expected_version. Omitted before "
     f"{AUTOMATION_VERSION_VERSION_LABEL} in X-Hestia-Contract-Version.")
@@ -693,11 +697,36 @@ class InactiveRequest(BaseModel):
 
 class AssistantDeviceRequest(BaseModel):
     """POST /api/assistant-devices — allow assistants to control a device (a node id) or the air conditioning
-    (``klima``), or not."""
+    (``klima``), or mark a switch-capable device node as having multiple channels."""
 
     model_config = ConfigDict(extra="forbid", strict=True)
     target: NodeId | Literal["klima"]
-    allowed: bool
+    allowed: Annotated[
+        bool,
+        Field(
+            default=None,
+            json_schema_extra=_OMIT,
+            description="Whether assistants may control this target. Required before "
+                        f"{ASSISTANT_MULTI_CHANNEL_VERSION_LABEL} unless multi_channel is set.",
+        ),
+    ] = None
+    multi_channel: Annotated[
+        bool,
+        Field(
+            default=None,
+            json_schema_extra=_OMIT,
+            description=f"From {ASSISTANT_MULTI_CHANNEL_VERSION_LABEL}: mark or unmark a switch-capable device node "
+                        "as having multiple channels so whole-device commands are refused. Needs X-Hestia-Contract-Version.",
+        ),
+    ] = None
+
+    @model_validator(mode="after")
+    def _require_change(self) -> "AssistantDeviceRequest":
+        if self.allowed is None and self.multi_channel is None:
+            raise ValueError("allowed and/or multi_channel is required")
+        if self.multi_channel is not None and self.target == "klima":
+            raise ValueError("klima has no channels")
+        return self
 
 
 _COMMAND_MODELS = (IrRequest, SceneRequest, SceneResult, NameRequest, Settings, SettingsUpdate,
@@ -1035,6 +1064,16 @@ class AssistantTarget(BaseModel):
     model_config = _READ
     target: int | Literal["klima"]
     allowed: bool
+    multi_channel: Annotated[
+        bool,
+        Field(
+            default=False,
+            json_schema_extra=_OMIT,
+            description="Whether Hestia treats this switch-capable device as having multiple channels. "
+                        f"Omitted on non-switch targets and before {ASSISTANT_MULTI_CHANNEL_VERSION_LABEL} in "
+                        "X-Hestia-Contract-Version.",
+        ),
+    ] = False
 
 
 class AssistantDevices(BaseModel):
@@ -6553,22 +6592,36 @@ def build_openapi() -> dict:
                     "summary": "What an administrator may allow assistants to control, and what is allowed",
                     "description": f"{_ADMIN_ROLE_DESC} Active lights, blinds, thermostats and plugs, and the air "
                                    f"conditioning. Available from {ASSISTANT_DEVICES_VERSION_LABEL}.",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
+                        "schema": contract_version_schema,
+                        "description": f"From {ASSISTANT_MULTI_CHANNEL_VERSION_LABEL}, adds multi_channel on "
+                                       "switch-capable device targets. Earlier versions or an omitted header omit it.",
+                    }],
                     "responses": {
                         "200": {"description": "the devices, each with whether it is allowed",
                                 "content": {_APP_JSON: {"schema": _ref("AssistantDevices")}}},
+                        "400": invalid_contract_err,
                     },
                 },
                 "post": {
                     "operationId": "setAssistantDevice",
-                    "summary": "Allow assistants to control a device or the air conditioning, or not",
+                    "summary": "Allow assistants to control a device or the air conditioning, or mark a 2-channel switch",
                     "description": f"{_ADMIN_ROLE_DESC} Nothing is allowed at first. It never switches the device "
                                    f"itself. Available from {ASSISTANT_DEVICES_VERSION_LABEL}.",
+                    "parameters": [{
+                        "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
+                        "schema": contract_version_schema,
+                        "description": f"From {ASSISTANT_MULTI_CHANNEL_VERSION_LABEL}, allows setting or clearing "
+                                       "multi_channel on a switch-capable device target.",
+                    }],
                     "requestBody": {"required": True,
                                     "content": {_APP_JSON: {"schema": _ref("AssistantDeviceRequest")}}},
                     "responses": {
                         "200": {"description": "saved",
                                 "content": {_APP_JSON: {"schema": _ref("OkResult")}}},
                         "400": {"description": "malformed, assistant_target_not_allowed: not in the list of the GET, "
+                                               "multi_channel_not_supported, multi_channel_configured, "
                                                "or alarm_sensor_in_use: the alarm settings name this device", **err},
                         "500": {"description": "registry save failed, or alarm_unavailable: the alarm settings could "
                                                "not be read. Nothing is allowed. A device no longer allowed stays so, "

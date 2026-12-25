@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Alarm koristi ovaj senzor. Prvo ga uklonite u postavkama alarma.",
   "assistant.title": "Uređaji za AI asistente",
   "assistant.desc": "Asistent koji smije upravljati uređajima upravlja samo onima koje ovdje označiš. Nikad ne označavaj uređaj koji otvara kapiju, vrata ili bravu: Hestia ga ne može razlikovati od lampe.",
+  "assistant.multiChannel": "Dvokanalni prekidač",
   "users.title": "Korisnici",
   "users.add": "Dodaj korisnika",
   "users.username": "Korisničko ime",

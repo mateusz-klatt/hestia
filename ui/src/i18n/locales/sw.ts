@@ -54,6 +54,7 @@ const messages: Partial<Messages> = {
   "inactive.alarm": "Kengele inatumia kitambuzi hiki. Kiondoe kwanza kwenye mipangilio ya kengele.",
   "assistant.title": "Vifaa vya wasaidizi wa AI",
   "assistant.desc": "Msaidizi anayeruhusiwa kudhibiti vifaa anaweza kudhibiti vile tu ulivyotia alama hapa. Usitie alama kamwe kifaa kinachofungua geti, mlango au kufuli: Hestia haiwezi kukitofautisha na taa.",
+  "assistant.multiChannel": "Swichi ya vituo 2",
   "users.title": "Watumiaji",
   "users.add": "Ongeza mtumiaji",
   "users.username": "Jina la mtumiaji",
