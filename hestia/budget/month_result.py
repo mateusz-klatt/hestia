@@ -84,7 +84,7 @@ class MonthResult:
     def observe(self, row: Mapping, *, direction: str, kind: str, category_id: str | None, amount: str,
                 report_date: str) -> None:
         """Note one booked row, with the kind, category and date the month evaluation uses for it."""
-        if core.compare_money(amount, _ZERO) != 0:
+        if amount != _ZERO:
             self._transfers.add(row, direction=direction, kind=kind, category_id=category_id, amount=amount,
                                 day=report_date)
 

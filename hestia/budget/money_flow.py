@@ -197,9 +197,11 @@ class MoneyFlow:
             direction = payload["credit_debit_indicator"]
             amounts[row["account_id"], payload["currency"]][day].append(
                 amount if direction == "CRDT" else core.negate_money(amount))
-            self._sides.append(self._transfers.add(
+            side = self._transfers.add(
                 row, direction=direction, kind=effective["kind"], category_id=effective["category_id"],
-                amount=amount, day=day))
+                amount=amount, day=day)
+            if side is not None:
+                self._sides.append(side)
         return amounts
 
     def _accounts(self, amounts, balances) -> list[_Account]:
@@ -325,7 +327,7 @@ class MoneyFlow:
         """The response. ``balances`` are the booked balances of each day since ``balances_since``."""
         accounts = self._accounts(self._payments(transactions), balances)
         by_key = {(account.row["id"], account.currency): account for account in accounts}
-        for side in filter(self._in_month, self._sides):
+        for side in self._sides:
             by_key[side.entry.account_id, side.entry.currency].sides.append(side)
         matched = self._match()
         named = {self._line(side)[3] for account in accounts for side in account.sides}

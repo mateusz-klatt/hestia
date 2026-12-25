@@ -441,6 +441,37 @@ class SavingsTransferTests(ResultCase):
         self.assertEqual([len(entries) for entries in calls], [2, 0, 2, 0])
         self.assertEqual({entry.date[:7] for entries in calls for entry in entries}, {"2026-12"})
 
+    def test_mutual_names_win_and_one_sided_budget_stays_within_seven_days(self):
+        self.assert_moved(self.transfers(
+            spend("700", "2026-12-05"), came("700", "2026-12-15", "savings", names="daily")), to="700")
+        self.assert_moved(self.transfers(
+            left("700", "2026-12-05", "daily", names="savings"), salary("700", "2026-12-15")), to="700")
+        self.assert_moved(self.transfers(
+            spend("700", "2026-12-05"), came("700", "2026-12-12", "savings", names="daily")))
+        self.assert_moved(self.transfers(
+            spend("700", "2026-12-05", names="savings"), came("700", "2026-12-15", "savings", names="daily")))
+        self.assert_moved(self.transfers(
+            left("700", "2026-12-10", "daily", names="savings"), came("700", "2026-12-10", "savings"),
+            came("700", "2026-12-12", "savings", names="daily"), left("700", "2026-12-10", "joint")),
+            to="1400")
+
+    def test_out_of_month_amounts_not_needed_by_the_month_do_not_build_sides(self):
+        history = (spend("555", "2026-08-10"), left("888", "2026-08-11", names="savings"),
+                   came("888", "2026-08-12", "savings", names="daily"), spend("333", "2026-08-12"))
+        current = (spend("333", "2026-12-10"), left("700", "2026-11-28", names="savings"),
+                   came("700", "2026-12-03", "savings", names="daily"))
+        built = []
+        real_build = own_transfers.OwnTransfers._build
+
+        def spy(transfers_self, row_item, **kwargs):
+            built.append((kwargs["day"], kwargs["amount"]))
+            return real_build(transfers_self, row_item, **kwargs)
+
+        with mock.patch.object(own_transfers.OwnTransfers, "_build", spy):
+            self.assert_moved(self.transfers(*history, *current, today="2027-01-10"))
+        self.assertEqual(set(built), {("2026-12-10", "333"), ("2026-11-28", "700"), ("2026-12-03", "700")})
+        self.assert_moved(self.transfers(*history, *current, today="2027-01-10", period="2026-11"), to="700")
+
     def test_equal_amounts_are_told_apart(self):
         rows = [item for day in ("2026-12-10", "2026-12-11", "2026-12-17") for item in (
             left("700", day, names="savings", rule_id=day), came("700", day, "savings"))]

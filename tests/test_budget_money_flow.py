@@ -270,6 +270,24 @@ class LineTests(FlowCase):
         self.assertEqual(lines(self.account(january, "savings")),
                          [line("in", "own_transfer", "700", account="daily", account_kind="current")])
 
+    def test_mutual_names_and_unbudgeted_deferrals_in_money_flow(self):
+        rows = (spend("555", "2026-08-10"), left("888", "2026-08-11", names="savings"),
+                came("888", "2026-08-12", "savings", names="daily"),
+                left("700", "2026-12-10", "daily", names="savings"), came("700", "2026-12-10", "savings"),
+                came("700", "2026-12-12", "savings", names="daily"), left("700", "2026-12-10", "joint"))
+        built = []
+        real_build = own_transfers.OwnTransfers._build
+
+        def spy(transfers_self, row_item, **kwargs):
+            built.append((kwargs["day"], kwargs["amount"]))
+            return real_build(transfers_self, row_item, **kwargs)
+
+        with mock.patch.object(own_transfers.OwnTransfers, "_build", spy):
+            found = self.flow(*rows)
+        self.assertEqual(lines(self.account(found, "joint")),
+                         [line("out", "own_transfer", "700", account="savings", account_kind="savings")])
+        self.assertEqual({day[:7] for day, _ in built}, {"2026-12"})
+
 
 class HolderTests(FlowCase):
     HOLDERS = {"daily": ANN, "savings": ANN, "card": ANN, "deposit": BOB, "joint": JOINT}

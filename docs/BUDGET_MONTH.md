@@ -188,7 +188,11 @@ The result is `final` once `waiting_for` is empty:
 - Only payments that the budget leaves out count, so nothing is both spending and a transfer. A payment that is still counted as spending appears here after the owner has accepted its pair or excluded it.
 - A transfer counts if exactly one of its two accounts is a savings account. Transfers between two savings accounts don't count.
 - A transfer counts once, in the month in which the money left.
-- Its two sides are found in this order: the pairs that the owner accepted, then unrejected pairs in which at least one side names the other's account (and neither names a different account) up to 14 days after it left or up to seven days before it (matching shorter distances first once past any credit four to seven days earlier than the debit, and breaking ties in favour of exits before arrivals), then equal amounts at most three days apart, if the budget counts neither of them. At last, rejected pairs that are left and agree on at least one side's named account (within those same days) are joined as well. A credit that is more than seven days older than the debit isn't joined. Otherwise one transfer would count twice.
+- Its two sides are found in this order:
+    1. The pairs that the owner accepted.
+    2. Unrejected pairs in which at least one side names the other's account (and neither names a different account), with mutual names ranked ahead of one-sided pairs. Both sides may be booked up to 14 days after the money left or up to seven days before it, except when the budget counts one of the sides and only one side names the account (at most seven days either way). Within those bounds, pairs within three days or booked exit-before-arrival come before arrivals booked four to seven days before the exit, shorter distances come first, and ties prefer exits before arrivals.
+    3. Equal amounts at most three days apart, when the budget counts neither of them.
+    4. Rejected pairs that are left and agree on at least one side's named account under those same day bounds. A credit that is more than seven days older than the debit isn't joined, or one transfer would count twice.
 - If only one side is in the ledger, the account that it names decides.
 - `unknown` holds what may have been savings: payments of a current account that are marked as a transfer or as excluded and whose other account isn't in Hestia, and transfers from or to an account without a confirmed kind. If there are any, `status` is `partial`. A credit that nobody has classified yet isn't counted.
 - `status` is `unavailable`, with null amounts, if Hestia knows no savings account in this currency. That is unknown, not zero.
@@ -197,6 +201,8 @@ The result is `final` once `waiting_for` is empty:
 **Known limits**
 
 - If several transfers have the same amount within a few days and none names an account, their sides can be paired wrongly. The totals change only if the accounts are of different kinds.
+- Two late transfers of the same amount whose date windows overlap (for example 1 → 12 December and 10 → 21 December) are still paired closest-first and can count one transfer twice.
+- Equal transfers repeated across the history without a 14-day gap can reach the transfer matcher's pair limit and leave the month with `status: "unavailable"` (no savings transfer totals, or `transfer_scan_limited` in money flow).
 - A transfer whose two sides are more than 14 days apart, or whose credit is booked more than seven days before its debit, isn't joined unless the owner accepted the pair.
 - A transfer between two currencies has two amounts, so its sides are never paired. Each one is counted only in its own currency.
 - The mark belongs to one currency, like the budget itself.
