@@ -361,7 +361,11 @@ RECEIPTS_BY_ROW_KEYS_VERSION = tuple(int(part) for part in RECEIPTS_BY_ROW_KEYS_
 #          GET /api/me/capabilities adds alarm_own_devices. Negotiated. No migration.
 ALARM_OWN_DEVICES_VERSION_LABEL = "0.128.0"
 ALARM_OWN_DEVICES_VERSION = tuple(int(part) for part in ALARM_OWN_DEVICES_VERSION_LABEL.split("."))
-CONTRACT_VERSION = ALARM_OWN_DEVICES_VERSION_LABEL
+# 0.129.0: rotating a live device token with a native session starts its 180-day hard limit anew (#552).
+#          GET /api/auth/features adds device_token_hard_ttl_renewal. Negotiated. No migration.
+CREDENTIAL_RENEW_LIMIT_VERSION_LABEL = "0.129.0"
+CREDENTIAL_RENEW_LIMIT_VERSION = tuple(int(part) for part in CREDENTIAL_RENEW_LIMIT_VERSION_LABEL.split("."))
+CONTRACT_VERSION = CREDENTIAL_RENEW_LIMIT_VERSION_LABEL
 _AUTOMATION_VERSION_DESC = (
     "An opaque digest of the rule, for expected_version. Omitted before "
     f"{AUTOMATION_VERSION_VERSION_LABEL} in X-Hestia-Contract-Version.")
@@ -379,6 +383,11 @@ _ALARM_OWN_DEVICES_CAPABILITY_NOTE = (
 _ALARM_OWN_DEVICES_NOTE = (
     f" From {ALARM_OWN_DEVICES_VERSION_LABEL}, a member with alarm.view or presence.report "
     "receives only their own phones as AlarmOwnDevicesPage.")
+_CREDENTIAL_RENEW_LIMIT_NOTE = (
+    f" From {CREDENTIAL_RENEW_LIMIT_VERSION_LABEL}, rotating a live prior_token resets its 180-day hard limit from "
+    "the renewal time.")
+_CREDENTIAL_RENEW_LIMIT_FEATURE_NOTE = (
+    f" Request device_token_hard_ttl_renewal from {CREDENTIAL_RENEW_LIMIT_VERSION_LABEL} in the same way.")
 _MONTH_FORECAST_NOTE = (
     f" From {MONTH_FORECAST_VERSION_LABEL}, X-Hestia-Contract-Version adds forecast to the current month: what will be "
     "left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.")
@@ -1744,6 +1753,11 @@ class AuthFeatures(BaseModel):
         description="Whether retrying a lost renewal answer for an ended prior_token rotates its unused successor in "
                     f"place instead of issuing a second device without presence.report. Available from "
                     f"{PHONE_RENEWAL_RETRY_VERSION_LABEL}.",
+    )] = False
+    device_token_hard_ttl_renewal: Annotated[bool, Field(
+        default=False, json_schema_extra=_OMIT,
+        description="Whether rotating a live prior_token with a native session starts its 180-day hard limit anew "
+                    f"from the renewal time. Available from {CREDENTIAL_RENEW_LIMIT_VERSION_LABEL}.",
     )] = False
 
 
@@ -7032,7 +7046,7 @@ def build_openapi() -> dict:
                                        "Request receipt_device_group_detail from 0.81.0 with the same negotiation. "
                                        "Request budget_delegated_read from 0.87.0 with the same negotiation."
                                        + _DELEGATED_EDIT_NOTES["features"] + _PHONE_RENEWAL_FEATURE_NOTE
-                                       + _PHONE_RENEWAL_RETRY_FEATURE_NOTE,
+                                       + _PHONE_RENEWAL_RETRY_FEATURE_NOTE + _CREDENTIAL_RENEW_LIMIT_FEATURE_NOTE,
                         "schema": contract_version_schema,
                     }],
                     "responses": {
@@ -7098,7 +7112,7 @@ def build_openapi() -> dict:
                                        "budget.receipts.match. An omitted, invalid, or older version issues the "
                                        "pre-0.87.0 permissions, and rotation never widens."
                                        + _DELEGATED_EDIT_NOTES["exchange"] + _PHONE_RENEWAL_NOTE
-                                       + _PHONE_RENEWAL_RETRY_NOTE,
+                                       + _PHONE_RENEWAL_RETRY_NOTE + _CREDENTIAL_RENEW_LIMIT_NOTE,
                         "schema": contract_version_schema,
                     }],
                     "requestBody": {"required": True,

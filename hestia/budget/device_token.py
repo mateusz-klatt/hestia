@@ -495,14 +495,18 @@ def disabled_response():
     return json_error({"status": 404, "code": "budget_receipts_disabled"})
 
 
-def write_device_audit(session, owner, token_id, action, moment, *, actor=None, device_name=None):
+def write_device_audit(session, owner, token_id, action, moment, *, actor=None, device_name=None,
+                       before=None, extra=None):
     """Record device activity in the owner's budget audit."""
     details = {"actor": "device:" + token_id} if actor is None else {
         "actor": actor, "device_name": device_name, "token_id": token_id,
     }
+    if extra:
+        details.update(extra)
     session.add(BudgetAnalyticsAudit(
         owner=owner, subject_type="receipt_device_token", subject_id=token_id, action=action,
-        before_json="null", after_json=json.dumps(details), changed_at=moment,
+        before_json="null" if before is None else json.dumps(before),
+        after_json=json.dumps(details), changed_at=moment,
     ))
 
 
@@ -844,7 +848,8 @@ class DeviceTokenStore:
         return {"token": issued["token"], "token_id": row.id, "scope": "receipts", "expires_at": expires_at}
 
     def exchange(self, actor, name, prior_token=None, *, generation, jti=None, session_expires_at=None,
-                 delegated=False, edit=False, presence_opt_in=False, renew=False, retry_renewal=False):
+                 delegated=False, edit=False, presence_opt_in=False, renew=False, retry_renewal=False,
+                 extend_hard_ttl=False):
         """Issue or rotate a device token for a native session.
 
         ``delegated`` is set only when the exchange request negotiated 0.87.0 (#413). Without it a
@@ -871,10 +876,15 @@ class DeviceTokenStore:
         successor is rotated in place instead of issuing a second device without ``presence.report``. A direct live
         rotation of the successor clears ``renewed_to_id``. An ended presence-only phone calling without
         ``presence_opt_in`` also drops its enrollment before answering 403 ``budget_forbidden``.
+
+        ``extend_hard_ttl`` is set only when the request negotiated 0.128.0 (#552). Rotating a live credential
+        together with a verified native session starts its 180-day hard limit anew from the renewal time (nothing
+        of the old term is added) and records the old and new end dates in the device audit.
         """
         result = self._exchange(
             actor, name, prior_token, generation=generation, jti=jti, session_expires_at=session_expires_at,
             delegated=delegated, edit=edit, presence_opt_in=presence_opt_in, renew=renew, retry_renewal=retry_renewal,
+            extend_hard_ttl=extend_hard_ttl,
         )
         if result is None:
             raise DeviceTokenError(403, "budget_forbidden")
@@ -896,7 +906,8 @@ class DeviceTokenStore:
                 previous.renewed_to_id = None
 
     def _exchange(self, actor, name, prior_token=None, *, generation, jti=None, session_expires_at=None,
-                  delegated=False, edit=False, presence_opt_in=False, renew=False, retry_renewal=False):
+                  delegated=False, edit=False, presence_opt_in=False, renew=False, retry_renewal=False,
+                  extend_hard_ttl=False):
         retry_renewal = renew and retry_renewal
         edit = edit and jti is not None
         self_only = frozenset() if delegated else authz.DELEGABLE_FROM_0_87
@@ -1000,9 +1011,23 @@ class DeviceTokenStore:
                 update_issued_permissions(
                     session, previous, issued, by_phone=not (ended_retry is not None and presence_opt_in),
                 )
+                old_hard_expires_at = previous.hard_expires_at
+                if extend_hard_ttl:
+                    previous.hard_expires_at = moment + HARD_TTL
                 previous.expires_at = min(moment + SLIDE_TTL, previous.hard_expires_at)
                 previous.sliding_written_at = moment
                 previous.last_used_at = None
+                if extend_hard_ttl:
+                    write_device_audit(
+                        session, owner, previous.id, DEVICE_ROTATE, moment,
+                        actor=actor, device_name=name,
+                        before={"hard_expires_at": old_hard_expires_at},
+                        extra={
+                            "hard_expires_at": previous.hard_expires_at,
+                            "expires_at": previous.expires_at,
+                            "renewed": True,
+                        },
+                    )
                 row = previous
             else:
                 def factory():
