@@ -530,6 +530,15 @@ class FactoryTests(unittest.TestCase):
 
 
 class SelectMainTests(unittest.TestCase):
+    def test_the_server_starts_with_short_thread_switches(self):
+        calls = mock.Mock()
+        with mock.patch.object(entry.sys, "setswitchinterval", calls.switch), \
+                mock.patch.object(entry, "resolve_mode", return_value="proxy"), \
+                mock.patch.object(entry, "select_main"), mock.patch.object(entry.asyncio, "run", calls.run):
+            entry.main()
+        self.assertEqual([call[0] for call in calls.method_calls], ["switch", "run"])
+        calls.switch.assert_called_once_with(0.0005)
+
     def test_standalone(self):
         self.assertIs(entry.select_main("standalone"), server.main)
 

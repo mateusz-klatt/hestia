@@ -9,6 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sys
+
+# How long a busy thread keeps the interpreter when another one waits for it. Every database call gives the interpreter
+# up and waits again, so with Python's 5 ms a budget page with dozens of them crawls while something calculates.
+THREAD_SWITCH_SECONDS = 0.0005
 
 
 def select_main(mode: str):
@@ -44,6 +49,7 @@ def resolve_mode(env_mode, registry_path) -> str:
 
 def main() -> None:  # pragma: no cover
     from .proxy import ProxyConfig
+    sys.setswitchinterval(THREAD_SWITCH_SECONDS)
     mode = resolve_mode(os.environ.get("HESTIA_MODE"), ProxyConfig().registry_path)
     try:
         asyncio.run(select_main(mode)())
