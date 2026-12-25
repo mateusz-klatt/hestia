@@ -40,7 +40,7 @@ By default the income window is exactly the calendar month. With per-owner `inco
 
 The window decides by the date alone, so a salary that comes a few days early or late counts towards the wrong month. One month then seems to have twice the money and the next one none, and both the result and the suggested transfer to savings are wrong by a whole salary. From contract `0.116.0` (#562) a person can choose the month. `hestia/budget/month_budget.py` (`IncomeMonths`)
 
-**The choice.** `budget_period` belongs to the entry's annotation, next to its category and label. An income can count towards the month of its date or one of the two next to it. Null returns to the month of its date. An omitted field changes nothing, as with the label. As with every annotation, the choice doesn't apply any more once the bank has changed the amount, the currency, the direction, the status or the date of the entry. If somebody then saves the entry without `budget_period`, the choice applies again if it is still one of the three months, and is cleared if not. Migration `0062` adds the column `budget_annotations.budget_period`. A downgrade drops it, and every income counts by its date again.
+**The choice.** `budget_period` belongs to the entry's annotation, next to its category and label. An income can count towards the month of its date or one of the two next to it. Null returns to the month of its date. An omitted field changes nothing, as with the label. As with every annotation, the choice doesn't apply any more once the bank has changed the amount, the currency, the direction, the status or the date of the entry. If somebody then saves the entry without `budget_period`, the choice applies again if it is still one of the three months, and is cleared if not (including when the month budget is unconfigured or its configuration is broken). Migration `0062` adds the column `budget_annotations.budget_period`. A downgrade drops it, and every income counts by its date again.
 
 **What follows it.** One function decides the month, so everything that asks "which month is this income for" gives the same answer:
 
@@ -57,7 +57,7 @@ Rent isn't part of this: it is set against the mortgage of its calendar month. T
 - not at all for the next one and once for the one before. Then the later of the two payments may have come early.
 - or not at all for the month before and once for the one before that. Then the earlier of the two may have come late.
 
-It has to be at least half of the payer's usual payment, because a smaller one is more likely a bonus. The suggestion appears in both months that it concerns. Any choice ends it, also the choice of the month in which the payment already is. A payment with a stale annotation has to be reviewed first and is never listed. A late payment can only be listed once the next one has come, but its month can be changed by hand at any time. The household view has no suggestions.
+It has to be at least half of the payer's usual payment, because a smaller one is more likely a bonus. The suggestion appears in both months that it concerns. Any choice ends it, also the choice of the month in which the payment already is. A payment with a stale annotation has to be reviewed first and is never listed. A late payment can only be listed once the next one has come, but its month can be changed by hand at any time. The household view has no suggestions. The assistant's tool `budget_month` returns them too (read-only).
 
 ### Transfer exclusions and provisional totals
 

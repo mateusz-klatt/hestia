@@ -388,6 +388,12 @@ class ChoiceTests(StoredCase):
         self.assertEqual((refused.exception.code, refused.exception.status), ("budget_analytics_invalid_request", 400))
         self.assertEqual(self.counts_towards()[0], "2027-01")
         with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: "{"}):
+            self.assertRaises(BudgetConfigError, self.choose, "2027-01")
+            self.assertIsNone(self.choose(...)["budget_period"])
+        self.change_transaction("a", EARLY, booking_date=EARLY, amount="8002")
+        self.assertEqual(self.choose("2027-01")["budget_period"], "2027-01")
+        self.change_transaction("a", EARLY, amount="8003")
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: ""}):
             self.assertIsNone(self.choose(...)["budget_period"])
 
     def test_other_entries_do_not_count_towards_a_month(self):
@@ -517,6 +523,18 @@ class APITests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((answer["changed"], "budget_period" in answer), (True, False))
             self.assertEqual(await self.read(options), ("absent", "absent", "8000", "absent"))
         self.assertEqual([row.budget_period for row in self.rows(db.BudgetAnnotation)], ["2027-01"])
+
+    async def test_after_a_bank_change_a_broken_config_answers_503_for_stored_month(self):
+        newer = {"X-Hestia-Contract-Version": api_contract.INCOME_MONTH_VERSION_LABEL}
+        saved = await self.choose(newer, 0, budget_period="2027-01")
+        self.salary = self.salary | {"amount": "8001"}
+        self.store.commit_snapshot("bank", Snapshot(web._now() + 31536000, (
+            AccountSnapshot(fixture.PRIVATE_A, (), (self.salary,)),
+            AccountSnapshot("ALICE-SYNTHETIC-CREDIT", (), (self.credit,))), "2026-01-01", "2026-12-31"))
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: "{"}):
+            self.assertEqual(await self.choose(newer, saved["version"], status=503, budget_period="2027-01"),
+                             "budget_unavailable")
+            self.assertIsNone((await self.choose(newer, saved["version"]))["budget_period"])
 
 
 class MigrationTests(unittest.TestCase):

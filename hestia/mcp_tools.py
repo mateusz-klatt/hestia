@@ -200,7 +200,8 @@ TOOLS = {tool.name: tool for tool in (
                  "ended month left over or was missing: the past month you ask for, otherwise the month before. Its "
                  "move is the suggested transfer, and amount_now is the part that has to be moved now. savings.spare "
                  "already counts that money, so don't add the two. savings_transfers is what went to and from savings. "
-                 "Hestia never moves money.",
+                 "income_suggestions lists incomes that may belong to the next or previous month; only a person "
+                 "decides this in Hestia, and this tool changes nothing. Hestia never moves money.",
                  "monthly-budget", {"period": _MONTH, "currency": _CURRENCY}),
     _budget_tool("budget_transactions", "Budget transactions",
                  "Categorised bank transactions for a period, newest first, with an optional text search "
@@ -427,7 +428,12 @@ def _budget_owner(username) -> str:
 
 
 # The web asks for the same. Without the expected rent, a mortgage that it covers would count in full until it comes in.
-_MONTH_PARTS = {"include_expected_rent_pass_through": True, "include_forecast": True, "include_month_result": True}
+_MONTH_PARTS = {
+    "include_expected_rent_pass_through": True,
+    "include_forecast": True,
+    "include_month_result": True,
+    "include_income_suggestions": True,
+}
 
 
 def _read_budget(access, operation, pairs, secret):
