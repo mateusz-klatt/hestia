@@ -294,7 +294,7 @@ class MemberClientTests(_Members, McpServiceBase):
             trigger = self.register("member")[0]["client_id"]
 
             clock.return_value = start + mcp_oauth.REVOKED_RETENTION - 1
-            self.pending(kept)
+            self.request(kept)
             with self.sessions() as session:
                 self.assertIsNotNone(session.get(db.McpOAuthClient, gone))
                 self.assertIsNotNone(session.get(db.McpOAuthGrant, gone_grant))
@@ -321,7 +321,7 @@ class MemberClientTests(_Members, McpServiceBase):
                 self.refused(429, "mcp_client_rate", self.register, "other")
 
                 clock.return_value = base + mcp_oauth.MEMBER_REGISTRATION_WINDOW - 1
-                self.pending(kept)
+                self.request(kept)
                 with self.sessions() as session:
                     remaining = session.scalars(select(db.McpOAuthClient.client_id)
                                                 .where(db.McpOAuthClient.owner == "other")).all()
