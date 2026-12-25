@@ -860,6 +860,7 @@
 .budget-total .budget-flow-change { margin: 0; font-size: .85rem; font-weight: 400; }
 .budget-flow-line { display: contents; }
 .budget-flow-line dt { padding-inline-start: .75rem; }
+.budget-app .budget-flow-line .budget-link { text-align: start; }
 .budget-money-total dd .budget-muted { white-space: normal; font-weight: 400; }
 .budget-money-table td .budget-muted,
 .budget-money-table td:nth-child(n+3) { white-space: normal; }

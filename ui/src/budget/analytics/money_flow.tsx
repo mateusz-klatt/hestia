@@ -152,7 +152,9 @@ function InAndOut({ flow, currency, accounts, locale }: {
         <dl key={direction}>
           <dt><strong>{label}</strong></dt><dd><strong>{money(sum)}</strong></dd>
           {flow.lines.filter((line) => line.direction === direction).map((line, index) => (
-            <div key={index} className="budget-flow-line"><dt>{lineName(line, accounts)}</dt><dd>{money(line.amount)}</dd></div>
+            <div key={index} className="budget-flow-line">
+              <dt><LineName line={line} currency={currency} accounts={accounts} /></dt><dd>{money(line.amount)}</dd>
+            </div>
           ))}
         </dl>
       ))}
@@ -163,11 +165,34 @@ function InAndOut({ flow, currency, accounts, locale }: {
   );
 }
 
-/** Every account on its own, from its opening to its closing balance. */
-function Accounts({ data, locale }: { data: AnalyticsMoneyFlow; locale: string }) {
-  const shown = data.accounts.flatMap((account) => account.currency !== null
+/** The name of a line. For a transfer it leads to the card of the other account, for example to a credit card's purchases. */
+function LineName({ line, currency, accounts }: {
+  line: AnalyticsMoneyFlowLine; currency: string; accounts: AnalyticsMoneyFlow["accounts"];
+}) {
+  const name = lineName(line, accounts);
+  const other = shownAccounts(accounts).find((item) => item.account.account_id === line.account_id && item.currency === currency);
+  if (other === undefined) return name;
+  return (
+    <button type="button" className="budget-link" onClick={() => {
+      const card = document.getElementById(cardId(other.account.account_id, currency));
+      card?.focus({ preventScroll: true });
+      card?.scrollIntoView({ block: "start" });
+    }}>{name}</button>
+  );
+}
+
+const cardId = (accountId: string, currency: string) => `budget-flow-${accountId}-${currency}`;
+
+/** The accounts that have a card of their own on the page. */
+function shownAccounts(accounts: AnalyticsMoneyFlow["accounts"]) {
+  return accounts.flatMap((account) => account.currency !== null
     && (account.lines.length > 0 || account.opening !== null || account.closing !== null)
     ? [{ account, currency: account.currency }] : []);
+}
+
+/** Every account on its own, from its opening to its closing balance. */
+function Accounts({ data, locale }: { data: AnalyticsMoneyFlow; locale: string }) {
+  const shown = shownAccounts(data.accounts);
   if (shown.length === 0) return null;
   const title = t("budget.flow.accounts");
   return (
@@ -197,7 +222,7 @@ function AccountCard({ account, currency, accounts, locale }: {
     </dl>
   );
   return (
-    <article className="budget-total budget-money-total" aria-label={title}>
+    <article id={cardId(account.account_id, currency)} tabIndex={-1} className="budget-total budget-money-total" aria-label={title}>
       <div className="budget-limit-main">
         <h4>{title}</h4>
         {isCard ? null : (
