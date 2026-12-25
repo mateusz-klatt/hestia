@@ -52,9 +52,9 @@ class ScopeTests(McpServiceBase):
 class OperationTests(unittest.TestCase):
     """Every state for every kind of device: the ops, or the refusal."""
 
-    def ops(self, kind, *, level=None, switch_state=False, channels=frozenset(), **args):
+    def ops(self, kind, *, level=None, switch_state=False, power_w=None, energy_kwh=None, channels=frozenset(), **args):
         try:
-            entry = {"type": kind, "level": level, "switch": switch_state}
+            entry = {"type": kind, "level": level, "switch": switch_state, "power_w": power_w, "energy_kwh": energy_kwh}
             return mcp_control._device_ops(1, entry, args, set(channels))
         except mcp_control._Refused as refused:
             return refused.code, refused.field
@@ -74,6 +74,13 @@ class OperationTests(unittest.TestCase):
             self.assertEqual(self.ops(kind, switch=on, channel=1), ("invalid_arguments", "channel"))
         self.assertEqual([self.ops("light", level=0, switch_state=None, switch=on)[0]["value"] for on in (True, False)],
                          [99, 0])
+        # A single-channel plug that reported power_w or energy_kwh before switch can be switched as a whole; lights cannot.
+        for meter in ({"power_w": 0.0}, {"energy_kwh": 1.25}):
+            self.assertEqual(self.ops("plug", switch_state=None, switch=True, **meter),
+                             [{"op": "switch", "node": 1, "on": True}])
+            self.assertEqual(self.ops("plug", channels={1, 2}, switch_state=None, switch=True, **meter),
+                             ("invalid_arguments", "channel"))
+            self.assertEqual(self.ops("light", switch_state=None, switch=True, **meter), ("not_supported", "switch"))
 
     def test_levels(self):
         def op(kind, reported, channels=frozenset()):
@@ -203,6 +210,16 @@ class ControlTests(_Rpc, McpHttpBase):
         await self.refused("invalid_arguments", arguments={"node": DOUBLE, "switch": True, "channel": 1})
         self.assertFalse((await self.call(DEVICE, {"node": DOUBLE, "switch": True, "channel": 2}))["isError"])
         self.assertEqual(self.sent[-1], {"op": "switch", "node": DOUBLE, "endpoint": 2, "on": True})
+        # 4. A single-channel plug without switch state yet is refused until a meter reading (or switch state) arrives.
+        await self.allow(PLUG)
+        await self.refused("not_supported", arguments={"node": PLUG, "switch": True})
+        self.rt.state.plug_w[PLUG] = 0.0
+        self.assertFalse((await self.call(DEVICE, {"node": PLUG, "switch": True}))["isError"])
+        self.assertEqual(self.sent[-1], {"op": "switch", "node": PLUG, "on": True})
+        del self.rt.state.plug_w[PLUG]
+        self.rt.state.plug_kwh[PLUG] = 0.5
+        self.assertFalse((await self.call(DEVICE, {"node": PLUG, "switch": False}))["isError"])
+        self.assertEqual(self.sent[-1], {"op": "switch", "node": PLUG, "on": False})
 
     async def test_the_air_conditioning_and_what_can_be_controlled(self):
         await self.allow(KLIMA_KEY)

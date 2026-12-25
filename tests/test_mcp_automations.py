@@ -441,6 +441,7 @@ class UpdateTests(_Automations):
         self.assertEqual({"id": EVENING, **undone["previous"]}, saved["automation"])
 
     async def test_every_kind_of_part_is_accepted(self):
+        self.rt.state.levels[13] = 0
         window = {"type": "time_window", "start": "22:00", "end": "06:00", "days": [4, 5]}
         for name, values in (
                 ("trigger", [{"type": "scene", "node": 30, "scene_id": 2}, SWITCH, {**SWITCH, "endpoint": 2},
@@ -558,6 +559,9 @@ class UpdateTests(_Automations):
                 ({"actions": [{"op": "level", "node": 20, "value": 0}]}, "actions[0]"),
                 ({"actions": [{"op": "lights", "channels": [[12, 0], [20, 0]]}]}, "actions[0]"),
                 ({"actions": [{"op": "switch", "node": 13, "on": False}]}, "actions[0]"),
+                ({"actions": [{"op": "level", "node": 13, "value": 50}]}, "actions[0]"),
+                ({"actions": [{"op": "cover", "node": 13, "value": 50}]}, "actions[0]"),
+                ({"actions": [{"op": "lights", "channels": [[12, 0], [13, 0]]}]}, "actions[0]"),
                 *(({"actions": [{**lights, **change}]}, "actions[0]") for change in (
                     {"channels": []}, {"channels": "x"}, {"channels": [[12, 100]]}, {"channels": [[12]]}, {"channels": [12]},
                     {"channels": [[256, 1]]}, {"channels": [[True, 1]]}, {"channels": [[12, 1]] * 256}, {"node": 12})),
@@ -593,6 +597,18 @@ class UpdateTests(_Automations):
         self.rt.registry.set_user(13, exclude_from_all=True, ep=2)
         await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "level", "node": 13, "value": 50}]}, "actions[0]")
         del self.rt.registry.nodes["13"]["endpoint_exclude"]
+        # A single-channel plug that reported power_w or energy_kwh also counts as heard for whole-device actions.
+        self.rt.registry.set_user(13, dtype="plug")
+        await self.allow(13)
+        await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "switch", "node": 13, "on": True}]}, "actions[0]")
+        self.rt.state.plug_w[13] = 0.0
+        await self.saved(EVENING, {"actions": [{"op": "switch", "node": 13, "on": False}]})
+        del self.rt.state.plug_w[13]
+        self.rt.state.plug_kwh[13] = 1.5
+        await self.saved(EVENING, {"actions": [{"op": "switch", "node": 13, "on": True}]})
+        del self.rt.state.plug_kwh[13]
+        self.rt.registry.set_user(13, dtype="light")
+        await self.allow(13)
         self.rt.state.switches[13] = False
         await self.saved(EVENING, {"actions": [{"op": "switch", "node": 13, "on": True}]})
         self.put(id="synthetic-whole", enabled=False, trigger=SWITCH, actions=[{"op": "switch", "node": 20, "on": False}])
@@ -737,10 +753,13 @@ class AssistantTargetTests(_Automations):
         # Multi-channel lights sweep: every channel in the action must be ticked.
         await self.allow(12)
         await self.refused("device_not_allowed", ARRIVAL, {"modes": ["proxy"]}, "actions[0]")
+        await self.allow(13)
+        await self.saved(ARRIVAL, {"modes": ["proxy"]})  # existing stored lights action on unheard 13 stays editable
+        await self.allow(13, False)
+        self.rt.state.levels[13] = 0
         await self.refused("device_not_allowed", EVENING,
                            {"actions": [{"op": "lights", "channels": [[12, 0], [13, 0]]}]}, "actions[0]")
         await self.allow(13)
-        await self.saved(ARRIVAL, {"modes": ["proxy"]})
         await self.saved(EVENING, {"actions": [{"op": "lights", "channels": [[12, 0], [13, 0]]}]})
 
     async def test_switching_off_always_works_but_cannot_smuggle_another_change(self):

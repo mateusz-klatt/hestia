@@ -334,6 +334,13 @@ def _get(rt, rule_id) -> dict:
     return {**_details(_find(_store(rt).rules, rule_id)), "time_zone": time_zone()}
 
 
+def _whole_switch_known(entry: dict) -> bool:
+    """Whether ``entry`` has reported a whole-device state (or plug meter reading) ruling out an unheard multi-gang."""
+    if entry["switch"] is not None or entry["level"] is not None:
+        return True
+    return entry["type"] == "plug" and (entry.get("power_w") is not None or entry.get("energy_kwh") is not None)
+
+
 class _Known:
     """What a new trigger, condition or action may name: a device that ``/api/discovery`` lists (seen on the gateway or
     kept in the registry, and not marked inactive), a channel seen or named on it, or a phone some rule already uses."""
@@ -362,10 +369,10 @@ class _Known:
         if op in ("cover", "level", "lights", "switch") and part.get("endpoint") is None:
             if any(self._channels(node) for node in nodes):
                 raise _Refused("invalid_arguments", path)
-            if op == "switch":
-                entry = self._devices[str(part["node"])]
-                if entry["switch"] is None and entry["level"] is None:
-                    raise _Refused("invalid_arguments", path)
+            if any(not _whole_switch_known(self._devices[str(node)])
+                   and not (op == "cover" and self._devices[str(node)]["type"] == "blind")
+                   for node in nodes):
+                raise _Refused("invalid_arguments", path)
 
     def addressed(self, trigger):
         """A trigger from a patch, with the address of the phone it names."""
