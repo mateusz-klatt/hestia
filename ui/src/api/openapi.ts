@@ -4057,6 +4057,11 @@ export interface components {
              */
             device_token_hard_ttl_renewal?: boolean;
             /**
+             * Device Token Presence Only
+             * @description Whether POST /api/auth/device-token can issue, rotate, and renew a self-bound presence.report-only device token for an account without a budget target (including when budget or receipt HTTP support is disabled). Available from 0.133.0.
+             */
+            device_token_presence_only?: boolean;
+            /**
              * Device Token Renewal
              * @description Whether a phone can send an ended or revoked prior_token to get a new device token. Available from 0.115.0. Check this before you send that version to the exchange: an older server doesn't know the version and answers 400 to presence_opt_in.
              */
@@ -13262,7 +13267,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description From 0.87.0, a delegate's token may also carry the delegated budget.view and budget.receipts.match. An omitted, invalid, or older version issues the pre-0.87.0 permissions, and rotation never widens. Only from 0.95.0 may a token, the owner's own included, carry budget.edit. From 0.115.0, prior_token may have ended or been revoked. From 0.126.0, retrying a lost renewal answer rotates the unused successor in place. From 0.129.0, rotating a live prior_token resets its 180-day hard limit from the renewal time. */
+                /** @description From 0.87.0, a delegate's token may also carry the delegated budget.view and budget.receipts.match. An omitted, invalid, or older version issues the pre-0.87.0 permissions, and rotation never widens. Only from 0.95.0 may a token, the owner's own included, carry budget.edit. From 0.115.0, prior_token may have ended or been revoked. From 0.126.0, retrying a lost renewal answer rotates the unused successor in place. From 0.129.0, rotating a live prior_token resets its 180-day hard limit from the renewal time. From 0.133.0, an account with presence.report and no budget target (or when budget or receipt HTTP support is disabled) receives a self-bound presence.report-only token when presence_opt_in is true. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -13379,7 +13384,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Request the receipt_device_transaction_search capability from 0.71.0. An omitted, invalid, or unsupported version omits the field. Request receipt_device_evidence from 0.74.0 with the same negotiation. Request receipt_device_group_detail from 0.81.0 with the same negotiation. Request budget_delegated_read from 0.87.0 with the same negotiation. Request budget_native_edit from 0.95.0 with the same negotiation. Request device_token_renewal from 0.115.0 in the same way. Request device_token_renewal_retry from 0.126.0 in the same way. Request device_token_hard_ttl_renewal from 0.129.0 in the same way. */
+                /** @description Request the receipt_device_transaction_search capability from 0.71.0. An omitted, invalid, or unsupported version omits the field. Request receipt_device_evidence from 0.74.0 with the same negotiation. Request receipt_device_group_detail from 0.81.0 with the same negotiation. Request budget_delegated_read from 0.87.0 with the same negotiation. Request budget_native_edit from 0.95.0 with the same negotiation. Request device_token_renewal from 0.115.0 in the same way. Request device_token_renewal_retry from 0.126.0 in the same way. Request device_token_hard_ttl_renewal from 0.129.0 in the same way. Request device_token_presence_only from 0.133.0 in the same way. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

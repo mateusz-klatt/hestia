@@ -376,7 +376,12 @@ RECEIPT_DATE_ASSUMED_VERSION = tuple(int(part) for part in RECEIPT_DATE_ASSUMED_
 #          X-Hestia-Contract-Version. No migration.
 ASSISTANT_MULTI_CHANNEL_VERSION_LABEL = "0.132.0"
 ASSISTANT_MULTI_CHANNEL_VERSION = tuple(int(part) for part in ASSISTANT_MULTI_CHANNEL_VERSION_LABEL.split("."))
-CONTRACT_VERSION = ASSISTANT_MULTI_CHANNEL_VERSION_LABEL
+# 0.133.0: POST /api/auth/device-token issues, rotates, and renews self-bound presence.report-only tokens for accounts
+#          without a budget target (including when budget or receipt HTTP support is disabled), negotiated via
+#          X-Hestia-Contract-Version. GET /api/auth/features adds device_token_presence_only. No migration.
+PRESENCE_ONLY_EXCHANGE_VERSION_LABEL = "0.133.0"
+PRESENCE_ONLY_EXCHANGE_VERSION = tuple(int(part) for part in PRESENCE_ONLY_EXCHANGE_VERSION_LABEL.split("."))
+CONTRACT_VERSION = PRESENCE_ONLY_EXCHANGE_VERSION_LABEL
 _AUTOMATION_VERSION_DESC = (
     "An opaque digest of the rule, for expected_version. Omitted before "
     f"{AUTOMATION_VERSION_VERSION_LABEL} in X-Hestia-Contract-Version.")
@@ -399,6 +404,12 @@ _CREDENTIAL_RENEW_LIMIT_NOTE = (
     "the renewal time.")
 _CREDENTIAL_RENEW_LIMIT_FEATURE_NOTE = (
     f" Request device_token_hard_ttl_renewal from {CREDENTIAL_RENEW_LIMIT_VERSION_LABEL} in the same way.")
+_PRESENCE_ONLY_EXCHANGE_NOTE = (
+    f" From {PRESENCE_ONLY_EXCHANGE_VERSION_LABEL}, an account with presence.report and no budget target (or when "
+    "budget or receipt HTTP support is disabled) receives a self-bound presence.report-only token when presence_opt_in "
+    "is true.")
+_PRESENCE_ONLY_EXCHANGE_FEATURE_NOTE = (
+    f" Request device_token_presence_only from {PRESENCE_ONLY_EXCHANGE_VERSION_LABEL} in the same way.")
 _MONTH_FORECAST_NOTE = (
     f" From {MONTH_FORECAST_VERSION_LABEL}, X-Hestia-Contract-Version adds forecast to the current month: what will be "
     "left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.")
@@ -1804,6 +1815,12 @@ class AuthFeatures(BaseModel):
         default=False, json_schema_extra=_OMIT,
         description="Whether rotating a live prior_token with a native session starts its 180-day hard limit anew "
                     f"from the renewal time. Available from {CREDENTIAL_RENEW_LIMIT_VERSION_LABEL}.",
+    )] = False
+    device_token_presence_only: Annotated[bool, Field(
+        default=False, json_schema_extra=_OMIT,
+        description="Whether POST /api/auth/device-token can issue, rotate, and renew a self-bound "
+                    "presence.report-only device token for an account without a budget target (including when budget "
+                    f"or receipt HTTP support is disabled). Available from {PRESENCE_ONLY_EXCHANGE_VERSION_LABEL}.",
     )] = False
 
 
@@ -7115,7 +7132,8 @@ def build_openapi() -> dict:
                                        "Request receipt_device_group_detail from 0.81.0 with the same negotiation. "
                                        "Request budget_delegated_read from 0.87.0 with the same negotiation."
                                        + _DELEGATED_EDIT_NOTES["features"] + _PHONE_RENEWAL_FEATURE_NOTE
-                                       + _PHONE_RENEWAL_RETRY_FEATURE_NOTE + _CREDENTIAL_RENEW_LIMIT_FEATURE_NOTE,
+                                       + _PHONE_RENEWAL_RETRY_FEATURE_NOTE + _CREDENTIAL_RENEW_LIMIT_FEATURE_NOTE
+                                       + _PRESENCE_ONLY_EXCHANGE_FEATURE_NOTE,
                         "schema": contract_version_schema,
                     }],
                     "responses": {
@@ -7181,7 +7199,8 @@ def build_openapi() -> dict:
                                        "budget.receipts.match. An omitted, invalid, or older version issues the "
                                        "pre-0.87.0 permissions, and rotation never widens."
                                        + _DELEGATED_EDIT_NOTES["exchange"] + _PHONE_RENEWAL_NOTE
-                                       + _PHONE_RENEWAL_RETRY_NOTE + _CREDENTIAL_RENEW_LIMIT_NOTE,
+                                       + _PHONE_RENEWAL_RETRY_NOTE + _CREDENTIAL_RENEW_LIMIT_NOTE
+                                       + _PRESENCE_ONLY_EXCHANGE_NOTE,
                         "schema": contract_version_schema,
                     }],
                     "requestBody": {"required": True,

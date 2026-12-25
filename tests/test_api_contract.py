@@ -62,6 +62,20 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.133.0 (vesta#185): self-bound presence.report-only device-token exchange without a budget target.
+        presence_only_label = api_contract.PRESENCE_ONLY_EXCHANGE_VERSION_LABEL
+        self.assertNotIn("device_token_presence_only", schemas["AuthFeatures"]["required"])
+        added = schemas["AuthFeatures"]["properties"].pop("device_token_presence_only")
+        self.assertNotIn("default", added)
+        self.assertIn(presence_only_label, added["description"])
+        self.assertEqual(added["type"], "boolean")
+        for path, method, note in (
+            ("/api/auth/device-token", "post", api_contract._PRESENCE_ONLY_EXCHANGE_NOTE),
+            ("/api/auth/features", "get", api_contract._PRESENCE_ONLY_EXCHANGE_FEATURE_NOTE),
+        ):
+            header = paths[path][method]["parameters"][0]
+            self.assertTrue(header["description"].endswith(note))
+            header["description"] = header["description"].removesuffix(note)
         # 0.132.0 (#597): persisted multi_channel flag on switch-capable targets of GET/POST /api/assistant-devices.
         multi_label = api_contract.ASSISTANT_MULTI_CHANNEL_VERSION_LABEL
         for model_name in ("AssistantDeviceRequest", "AssistantTarget"):

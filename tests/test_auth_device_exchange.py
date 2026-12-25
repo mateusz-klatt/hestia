@@ -659,6 +659,280 @@ class DeviceExchangeWebTests(unittest.IsolatedAsyncioTestCase):
             await self.client.get("/api/budget/status", headers={"Authorization": "Bearer synthetic"})
         self.assertIs(decide.call_args.kwargs["clock"], web._now)
 
+    async def test_presence_only_member_pairs_reports_pushes_renews_and_revokes_from_0_133_0(self):
+        from hestia import alarm, api_contract
+
+        store_sql.add_user("reporter", auth.hash_password("reporter password"), "viewer", path=self.path)
+        with self.sessions.begin() as session:
+            session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
+            session.add(db.PermissionGrant(username="reporter", permission_id=alarm.PERMISSION_REPORT))
+            session.add(db.PermissionGrant(username="reporter", permission_id=alarm.PERMISSION_VIEW))
+        login = await self.client.post("/api/login", json={
+            "user": "reporter", "password": "reporter password", "bearer": True,
+        })
+        reporter_session = (await login.json())["token"]
+        old_version = api_contract.ASSISTANT_MULTI_CHANNEL_VERSION_LABEL
+        new_version = api_contract.PRESENCE_ONLY_EXCHANGE_VERSION_LABEL
+
+        # Below 0.133.0 (or invalid header): features omit device_token_presence_only and exchange requires budget.
+        f_bad = await (await self.client.get(
+            "/api/auth/features", headers={"X-Hestia-Contract-Version": "not-a-version"},
+        )).json()
+        self.assertNotIn("device_token_presence_only", f_bad)
+        f_073 = await (await self.client.get(
+            "/api/auth/features",
+            headers={
+                "X-Hestia-Contract-Version": ".".join(
+                    str(part) for part in api_contract.RECEIPT_DEVICE_TRANSACTION_SEARCH_VERSION
+                ),
+            },
+        )).json()
+        self.assertNotIn("receipt_device_evidence", f_073)
+        f_old = await (await self.client.get(
+            "/api/auth/features", headers={"X-Hestia-Contract-Version": old_version},
+        )).json()
+        self.assertNotIn("device_token_presence_only", f_old)
+        f_new = await (await self.client.get(
+            "/api/auth/features", headers={"X-Hestia-Contract-Version": new_version},
+        )).json()
+        api_contract.AuthFeatures.model_validate(f_new)
+        self.assertIs(f_new["device_token_presence_only"], True)
+
+        refused_old = await self.client.post(
+            device_token.EXCHANGE_PATH,
+            json={"device_name": "Reporter phone", "presence_opt_in": True},
+            headers={"Authorization": f"Bearer {reporter_session}", "X-Hestia-Contract-Version": old_version},
+        )
+        self.assertEqual(refused_old.status, 403)
+        self.assertEqual(await refused_old.json(), {"error": {"code": "budget_forbidden"}})
+
+        # Without presence_opt_in, a non-budget account still gets 403 at 0.133.0.
+        no_opt_in = await self.client.post(
+            device_token.EXCHANGE_PATH,
+            json={"device_name": "Reporter phone"},
+            headers={"Authorization": f"Bearer {reporter_session}", "X-Hestia-Contract-Version": new_version},
+        )
+        self.assertEqual(no_opt_in.status, 403)
+
+        # A foreign non-device grant (household.view alone) must never leak that foreign owner on a 0.133.0 presence token.
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(
+                username="reporter", permission_id="household.view", target_owner="owner",
+            ))
+
+        # At 0.133.0 with presence_opt_in=True: self-bound presence-only credential issued with zero budget audit rows.
+        paired_resp = await self.client.post(
+            device_token.EXCHANGE_PATH,
+            json={"device_name": "Reporter phone", "presence_opt_in": True},
+            headers={"Authorization": f"Bearer {reporter_session}", "X-Hestia-Contract-Version": new_version},
+        )
+        self.assertEqual(paired_resp.status, 200, await paired_resp.text())
+        paired = await paired_resp.json()
+        api_contract.AuthDeviceTokenResult.model_validate(paired)
+        self.assertEqual(paired["actor"], "reporter")
+        self.assertEqual(paired["owner"], "reporter")
+        self.assertEqual(paired["owner_key"], device_token.owner_key(self.secret, "reporter"))
+        self.assertEqual(paired["scope"], "receipts")
+        self.assertEqual(paired["issued_permissions"], [alarm.PERMISSION_REPORT])
+        with self.sessions() as session:
+            audits = session.scalar(select(func.count()).select_from(db.BudgetAnalyticsAudit))
+            self.assertEqual(audits, 0)
+
+        # Self-bound presence token reports presence, registers alarm push, and is denied every budget/receipt route.
+        device_headers = {"Authorization": "Bearer " + paired["token"], "X-Hestia-Contract-Version": new_version}
+        pres = await self.client.post(alarm.PATH_PRESENCE, json={"state": "away"}, headers=device_headers)
+        self.assertEqual(pres.status, 200, await pres.text())
+        push = await self.client.post(
+            api_contract.ALARM_PUSH_PATH,
+            json={"provider": "fcm", "device_install_id": paired["token_id"], "token": "synthetic-fcm-token-0185"},
+            headers=device_headers,
+        )
+        self.assertEqual(push.status, 200, await push.text())
+        unpush = await self.client.delete(
+            api_contract.ALARM_PUSH_PATH,
+            json={"device_install_id": paired["token_id"]},
+            headers=device_headers,
+        )
+        self.assertEqual(unpush.status, 200, await unpush.text())
+        for method, path, body in (
+            ("GET", "/api/budget/status", None),
+            ("POST", device_token.PARSE_PATH, {"text": "Synthetic shop\nSUMA PLN 1,00"}),
+        ):
+            denied = await self.client.request(method, path, json=body, headers=device_headers)
+            self.assertEqual(denied.status, 403)
+
+        # Live rotation at 0.133.0 keeps token_id, resets hard_expires_at, and writes zero budget audit rows.
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetReceiptDeviceToken, paired["token_id"])
+            row.hard_expires_at -= 86400
+            shrunk_hard = row.hard_expires_at
+        rotated_resp = await self.client.post(
+            device_token.EXCHANGE_PATH,
+            json={"device_name": "Reporter phone", "prior_token": paired["token"], "presence_opt_in": True},
+            headers={"Authorization": f"Bearer {reporter_session}", "X-Hestia-Contract-Version": new_version},
+        )
+        self.assertEqual(rotated_resp.status, 200, await rotated_resp.text())
+        rotated = await rotated_resp.json()
+        self.assertEqual(rotated["token_id"], paired["token_id"])
+        with self.sessions() as session:
+            self.assertGreater(
+                session.get(db.BudgetReceiptDeviceToken, rotated["token_id"]).hard_expires_at, shrunk_hard,
+            )
+            self.assertEqual(session.scalar(select(func.count()).select_from(db.BudgetAnalyticsAudit)), 0)
+
+        # Ended renewal + lost-answer retry + opt-out drop all work without a budget target.
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceiptDeviceToken, rotated["token_id"]).expires_at = web._now() - 1
+        renewed_resp = await self.client.post(
+            device_token.EXCHANGE_PATH,
+            json={"device_name": "Reporter phone", "prior_token": rotated["token"], "presence_opt_in": True},
+            headers={"Authorization": f"Bearer {reporter_session}", "X-Hestia-Contract-Version": new_version},
+        )
+        self.assertEqual(renewed_resp.status, 200, await renewed_resp.text())
+        renewed = await renewed_resp.json()
+        self.assertNotEqual(renewed["token_id"], rotated["token_id"])
+        retried_resp = await self.client.post(
+            device_token.EXCHANGE_PATH,
+            json={"device_name": "Reporter phone", "prior_token": rotated["token"], "presence_opt_in": True},
+            headers={"Authorization": f"Bearer {reporter_session}", "X-Hestia-Contract-Version": new_version},
+        )
+        self.assertEqual(retried_resp.status, 200, await retried_resp.text())
+        retried = await retried_resp.json()
+        self.assertEqual(retried["token_id"], renewed["token_id"])
+        # Opting out on the ended token drops the unused successor and answers 403 budget_forbidden.
+        opt_out_resp = await self.client.post(
+            device_token.EXCHANGE_PATH,
+            json={"device_name": "Reporter phone", "prior_token": rotated["token"], "presence_opt_in": False},
+            headers={"Authorization": f"Bearer {reporter_session}", "X-Hestia-Contract-Version": new_version},
+        )
+        self.assertEqual(opt_out_resp.status, 403)
+        with self.sessions() as session:
+            self.assertIsNotNone(session.get(db.BudgetReceiptDeviceToken, retried["token_id"]).revoked_at)
+            self.assertIsNone(session.get(db.AlarmPresence, retried["token_id"]))
+
+        # Even with budget HTTP and receipts disabled, 0.133.0 advertises exchange, issues presence-only, and self-revokes.
+        with mock.patch.dict(os.environ, {"HESTIA_BUDGET_HTTP_ENABLED": "0", "HESTIA_BUDGET_RECEIPTS_ENABLED": "0"}):
+            f_no_budget = await (await self.client.get(
+                "/api/auth/features", headers={"X-Hestia-Contract-Version": new_version},
+            )).json()
+            api_contract.AuthFeatures.model_validate(f_no_budget)
+            self.assertIn("device_exchange", f_no_budget["features"])
+            self.assertNotIn("budget_native_read", f_no_budget["features"])
+            self.assertIs(f_no_budget["device_token_presence_only"], True)
+            self.assertIs(f_no_budget["device_token_renewal"], True)
+            self.assertIs(f_no_budget["device_token_renewal_retry"], True)
+            self.assertIs(f_no_budget["device_token_hard_ttl_renewal"], True)
+
+            alarm_only_resp = await self.client.post(
+                device_token.EXCHANGE_PATH,
+                json={"device_name": "Alarm-only phone", "presence_opt_in": True},
+                headers={"Authorization": f"Bearer {reporter_session}", "X-Hestia-Contract-Version": new_version},
+            )
+            self.assertEqual(alarm_only_resp.status, 200, await alarm_only_resp.text())
+            alarm_only = await alarm_only_resp.json()
+            self.assertEqual(alarm_only["issued_permissions"], [alarm.PERMISSION_REPORT])
+            # Browser device endpoints stay 404 while disabled, whereas hdt1 self-revoke succeeds with 200.
+            unauth_revoke = await self.client.post(device_token.REVOKE_PATH, json={"token_id": alarm_only["token_id"]})
+            self.assertEqual(unauth_revoke.status, 404)
+            self_revoke = await self.client.post(
+                device_token.REVOKE_PATH,
+                json={"token_id": alarm_only["token_id"]},
+                headers={"Authorization": "Bearer " + alarm_only["token"], "X-Hestia-Contract-Version": new_version},
+            )
+            self.assertEqual(self_revoke.status, 200, await self_revoke.text())
+            self.assertEqual(await self_revoke.json(), {"ok": True, "presence_kept": False})
+            with self.sessions() as session:
+                self.assertIsNotNone(session.get(db.BudgetReceiptDeviceToken, alarm_only["token_id"]).revoked_at)
+                self.assertEqual(session.scalar(select(func.count()).select_from(db.BudgetAnalyticsAudit)), 0)
+
+    async def test_presence_only_transitions_across_delegated_budget_grant_changes(self):
+        from hestia import alarm
+
+        store = device_token.DeviceTokenStore(
+            self.sessions, clock=lambda: 1_700_000_000.0, session_secret=self.secret,
+        )
+        store_sql.add_user("member", auth.hash_password("member password"), "viewer", path=self.path)
+        store_sql.add_user("second_owner", auth.hash_password("second password"), "viewer", path=self.path)
+        with self.sessions.begin() as session:
+            session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
+            session.get(db.User, "second_owner").budget_owner = True
+            session.add(db.PermissionGrant(username="member", permission_id=alarm.PERMISSION_REPORT))
+
+        flags = {
+            "delegated": True, "edit": True, "presence_opt_in": True,
+            "renew": True, "retry_renewal": True, "extend_hard_ttl": True, "presence_without_budget": True,
+        }
+        # 1. Self-bound presence-only phone rotates cleanly in place after member later receives delegated budget access,
+        #    and renews onto the delegated budget once expired.
+        self_bound = store.exchange("member", "Phone", generation=0, jti="j1", **flags)
+        self.assertEqual((self_bound["owner"], self_bound["issued_permissions"]), ("member", [alarm.PERMISSION_REPORT]))
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="member", permission_id="budget.view", target_owner="owner"))
+        rotated = store.exchange("member", "Phone", self_bound["token"], generation=0, jti="j1", **flags)
+        self.assertEqual((rotated["token_id"], rotated["owner"], rotated["issued_permissions"]),
+                         (self_bound["token_id"], "member", [alarm.PERMISSION_REPORT]))
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceiptDeviceToken, rotated["token_id"]).expires_at = 1_699_999_999.0
+        upgraded = store.exchange("member", "Phone", rotated["token"], generation=0, jti="j1", **flags)
+        self.assertEqual(upgraded["owner"], "owner")
+        self.assertEqual(upgraded["issued_permissions"], sorted(["budget.view", alarm.PERMISSION_REPORT]))
+
+        # Cross-ledger non-presence-only budget token is still refused with 409 device_token_prior_invalid.
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter_by(username="member", target_owner="owner").delete()
+            session.add(db.PermissionGrant(username="member", permission_id="budget.view", target_owner="second_owner"))
+        with self.assertRaises(device_token.DeviceTokenError) as cross_ledger:
+            store.exchange("member", "Phone", upgraded["token"], generation=0, jti="j1", **flags)
+        self.assertEqual((cross_ledger.exception.status, cross_ledger.exception.code), (409, "device_token_prior_invalid"))
+
+        # 2. Lost renewal answer retried right after losing delegated budget grants rotates the unused successor in place,
+        #    and an owner-revoked kept-presence token rotated after losing budget grants respects owner_revoked_at.
+        delegated_phone = store.exchange("member", "Phone 2", generation=0, jti="j2", **flags)
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceiptDeviceToken, delegated_phone["token_id"]).expires_at = 1_699_999_999.0
+        lost_successor = store.exchange("member", "Phone 2", delegated_phone["token"], generation=0, jti="j2", **flags)
+        self.assertEqual(lost_successor["owner"], "second_owner")
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter_by(username="member", target_owner="second_owner").delete()
+        # Below 0.133.0, without budget grants the retry cannot run; at 0.133.0 it rotates lost_successor to presence-only.
+        retried_after_drop = store.exchange("member", "Phone 2", delegated_phone["token"], generation=0, jti="j2", **flags)
+        self.assertEqual(retried_after_drop["token_id"], lost_successor["token_id"])
+        self.assertEqual(retried_after_drop["issued_permissions"], [alarm.PERMISSION_REPORT])
+        # A corrupted renewed_to_id pointing to another owner's successor while member HAS a budget target is ignored.
+        owner_phone = store.exchange("member", "Phone 2b", generation=0, jti="j2b", **flags)
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="member", permission_id="budget.view", target_owner="owner"))
+            ended_owner_phone = session.get(db.BudgetReceiptDeviceToken, owner_phone["token_id"])
+            ended_owner_phone.expires_at = 1_699_999_999.0
+            ended_owner_phone.renewed_to_id = retried_after_drop["token_id"]
+            session.get(db.BudgetReceiptDeviceToken, retried_after_drop["token_id"]).owner = "second_owner"
+        not_reused = store.exchange("member", "Phone 2b", owner_phone["token"], generation=0, jti="j2b", **flags)
+        self.assertNotEqual(not_reused["token_id"], retried_after_drop["token_id"])
+
+        # Owner-revoked kept-presence device rotated with pre-revoke session after losing budget grants does not extend hard TTL.
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter_by(username="member", target_owner="owner").delete()
+            session.add(db.PermissionGrant(username="member", permission_id="budget.view", target_owner="second_owner"))
+        pre_revoke_exp = 1_700_000_000.0 + auth.SESSION_TTL
+        kept_phone = store.exchange(
+            "member", "Phone 3", generation=0, jti="j3", session_expires_at=pre_revoke_exp, **flags,
+        )
+        revoked = store.revoke("second_owner", kept_phone["token_id"])  # lacks alarm.control -> presence_kept=True
+        self.assertIs(revoked["presence_kept"], True)
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter_by(username="member", target_owner="second_owner").delete()
+            row = session.get(db.BudgetReceiptDeviceToken, kept_phone["token_id"])
+            row.hard_expires_at -= 86400
+            capped_hard = row.hard_expires_at
+        rotated_barred = store.exchange(
+            "member", "Phone 3", kept_phone["token"], generation=0, jti="j3",
+            session_expires_at=pre_revoke_exp, **flags,
+        )
+        with self.sessions() as session:
+            self.assertEqual(
+                session.get(db.BudgetReceiptDeviceToken, rotated_barred["token_id"]).hard_expires_at, capped_hard,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

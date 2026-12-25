@@ -94,8 +94,8 @@ def request_actor(request, principal):
     return request.get(device_token.ACTOR_REQUEST_KEY) or principal, device_id
 
 
-def _principal(request, auth_enabled):
-    if os.environ.get("HESTIA_BUDGET_HTTP_ENABLED") != "1":
+def _principal(request, auth_enabled, *, allow_budget_disabled=False):
+    if not allow_budget_disabled and os.environ.get("HESTIA_BUDGET_HTTP_ENABLED") != "1":
         raise _Rejected(404, "budget_disabled")
     user = request.get("hestia_user")
     if not auth_enabled() or not isinstance(user, str) or not user:

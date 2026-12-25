@@ -527,23 +527,25 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
         except Exception as exc:
             return api._failure(exc, "receipts_device_login")
 
+    def _require_device_endpoint(request, *, self_revoke):
+        owner = api._principal(request, auth_enabled, allow_budget_disabled=self_revoke)
+        secret = api._secret(session_secret)
+        if not self_revoke and not enabled():
+            raise api._Rejected(404, "budget_receipts_disabled")
+        return owner, secret
+
     async def browser_device(request):
         operation = request.path.rsplit("/", 1)[-1]
         device_id = request.get(device_token.REQUEST_KEY)
+        self_revoke = device_id is not None
         try:
-            owner = api._principal(request, auth_enabled)
-            secret = api._secret(session_secret)
-            if not enabled():
-                raise api._Rejected(404, "budget_receipts_disabled")
+            owner, secret = _require_device_endpoint(request, self_revoke=self_revoke)
             if device_id is None:
                 api._browser(request, owner, secret)
             body, error = await read_json_body(request, _DEVICE_BODY, reject_duplicates=True)
             if error:
                 return body
-            owner = api._principal(request, auth_enabled)
-            secret = api._secret(session_secret)
-            if not enabled():
-                raise api._Rejected(404, "budget_receipts_disabled")
+            owner, secret = _require_device_endpoint(request, self_revoke=self_revoke)
             code_id = None
             version = _device_version(request)
             if device_id is not None:
