@@ -615,13 +615,23 @@ class HelperTests(McpServiceBase):
             self.assertIsNone(mcp_tools.arguments(wide, {"limit": value}))
 
     def test_sanitize(self):
-        dirty = {"a": "x\x00y\tz\n", "next_cursor": "c" * 5000, "b": ["d" * 5000, 3, None], 1: True}
+        dirty = {
+            "a": "x\x00y\tz\n", "next_cursor": "c" * 5000, "b": ["d" * 5000, 3, None], 1: True,
+            "income_suggestions": [{
+                "entry_reference": "ref\x07-" + ("e" * 5000),
+                "annotation": {"label": "Synthetic\x00label\nkept", "display_label": "Shown\x07text"},
+            }],
+        }
         clean = mcp_tools.sanitize(dirty)
         self.assertEqual(clean["a"], "xy\tz\n")
         self.assertEqual(len(clean["next_cursor"]), 5000)
         self.assertEqual(len(clean["b"][0]), mcp_tools.MAX_STRING)
         self.assertEqual(clean["b"][1:], [3, None])
         self.assertIs(clean["1"], True)
+        self.assertEqual(len(clean["income_suggestions"][0]["entry_reference"]), mcp_tools.MAX_STRING)
+        self.assertNotIn("\x07", clean["income_suggestions"][0]["entry_reference"])
+        self.assertEqual(clean["income_suggestions"][0]["annotation"], {
+            "label": "Syntheticlabel\nkept", "display_label": "Showntext"})
         with mock.patch.object(mcp_tools, "MAX_RESULT_BYTES", 10):
             self.assertEqual(mcp_tools.success_result({"a": "b" * 20})["structuredContent"]["error"]["code"],
                              "too_large")
@@ -720,14 +730,95 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
                         **self.headers(), "X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION})
                     page = await response.json()
                     # The assistant doesn't get these.
-                    del page["pace"], page["income_suggestions"], page["pass_through"]["mortgage_debit_keys"]
+                    del page["pace"], page["pass_through"]["mortgage_debit_keys"]
                     found = (await self.call("budget_month", arguments))["structuredContent"]
+                    self.assertIn("income_suggestions", found)
                     self.assertEqual(found, page)
                     self.assertEqual((found["month_result"]["period"], found["month_result"]["move"]["direction"]),
                                      ("2026-10", "from_savings"))
                     self.assertEqual(found["forecast"] is None, period is not None)
                     if period is None:
                         self.assertEqual(found["pass_through"]["expected_rent"], "2000")
+
+    async def test_the_month_tool_returns_income_suggestions_within_viewer_permissions(self):
+        tools = (await (await self.rpc("tools/list")).json())["result"]["tools"]
+        month_tool = next(tool for tool in tools if tool["name"] == "budget_month")
+        self.assertIn("income_suggestions", month_tool["description"])
+        self.assertIn("only a person", month_tool["description"])
+        saved = await self.post("category-create", {"name": "Synthetic salary"})
+        salary_id = (await saved.json())["category"]["id"]
+        rows = [
+            transaction(ref, amount="8000", booking_date=day, transaction_date=day, credit_debit_indicator="CRDT",
+                        remittance_information=[f"Synthetic salary {day}"])
+            for ref, day in (("synthetic-salary-sep", "2026-09-28"), ("synthetic-salary-oct", "2026-10-28"),
+                             ("synthetic-salary-nov", "2026-11-23"))
+        ]
+        self.store.commit_snapshot("bank", Snapshot(web._now() + 31536000, (
+            AccountSnapshot(budget_fixture.PRIVATE_A, (), (self.debit, *rows)),
+            AccountSnapshot("ALICE-SYNTHETIC-CREDIT", (), (self.credit,))), "2026-01-01", "2026-12-31"))
+        with self.sessions.begin() as session:
+            for row in rows:
+                session.add(db.BudgetTransactionMetadata(
+                    account_id=self.alice_id, entry_reference=row["entry_reference"], owner="alice", version=1,
+                    ledger_fingerprint=financial_fingerprint(row),
+                    payload_json=json.dumps({"debtor_name": "Synthetic\x07Employer"}),
+                    source="api", observed_at=1.0))
+        for row in rows:
+            annotated = await self.post("annotation", self.annotation(
+                entry_reference=row["entry_reference"], expected_fingerprint=financial_fingerprint(row),
+                category_id=salary_id, kind="income"))
+            self.assertEqual(annotated.status, 200, await annotated.text())
+
+        config = json.dumps({"alice": {"income_category_ids": [salary_id], "income_window_start_day": 26}})
+        now = datetime(2026, 11, 24, 12, tzinfo=timezone.utc).timestamp()
+        store_sql.activate_catalog_compat(path=self.path)
+        store_sql.provision_budget_owner("alice", path=self.path)
+        grant_id = "a" * 64
+        with self.sessions.begin() as session:
+            session.add(db.User(username="helper", password_hash="unused", role="viewer"))
+            session.add(db.User(username="household_only", password_hash="unused", role="viewer"))
+            session.flush()
+            session.add(db.PermissionGrant(username="helper", permission_id="budget.view", target_owner="alice"))
+            session.add(db.BudgetHouseholdMember(member_username="household_only", owner="alice", grant_id=grant_id))
+        helper_tok = self.tokens(self.client_id, self.secret, user="helper")[0]["access_token"]
+        household_tok = self.tokens(self.client_id, self.secret, user="household_only")[0]["access_token"]
+
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: config}), \
+                mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=now):
+            for user, token in (("alice", self.access_token), ("helper", helper_tok)):
+                with self.subTest(user=user):
+                    web_resp = await self.client.get("/api/budget/analytics/monthly-budget", headers={
+                        **self.headers(user), "X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION})
+                    self.assertEqual(web_resp.status, 200, await web_resp.text())
+                    page = await web_resp.json()
+                    del page["pace"]
+                    if page["pass_through"] is not None:
+                        page["pass_through"].pop("mortgage_debit_keys", None)
+                    found = (await self.call("budget_month", token=token))["structuredContent"]
+                    self.assertEqual(found, page)
+                    self.assertEqual(len(found["income_suggestions"]), 1)
+                    suggestion = found["income_suggestions"][0]
+                    self.assertEqual((suggestion["entry_reference"], suggestion["period"],
+                                      suggestion["suggested_period"]),
+                                     ("synthetic-salary-nov", "2026-11", "2026-12"))
+                    self.assertNotIn("\x07", json.dumps(found))
+
+            helper_write = await self.post("annotation", self.annotation(
+                entry_reference="synthetic-salary-nov", expected_fingerprint=financial_fingerprint(rows[-1]),
+                expected_version=1, category_id=salary_id, kind="income", budget_period="2026-12"),
+                headers={**self.headers("helper", origin=True),
+                         "X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION})
+            self.assertEqual(helper_write.status, 403)
+
+            household_web = await self.client.get("/api/budget/household/monthly-budget", headers={
+                **self.headers("household_only"), "X-Budget-Grant": grant_id,
+                "X-Hestia-Contract-Version": api_contract.CONTRACT_VERSION})
+            self.assertEqual(household_web.status, 200, await household_web.text())
+            self.assertNotIn("income_suggestions", (await household_web.json())["budget"])
+            household_tools = (await (await self.rpc("tools/list", token=household_tok)).json())["result"]["tools"]
+            self.assertNotIn("budget_month", [tool["name"] for tool in household_tools])
+            refused = await self.call("budget_month", token=household_tok)
+            self.assertEqual(refused["structuredContent"]["error"]["code"], "forbidden")
 
     async def test_the_accounts_tool_returns_balances(self):
         result = await self.call("budget_accounts")
