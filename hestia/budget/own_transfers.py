@@ -1,14 +1,15 @@
 """Which payments are transfers between the owner's own accounts.
 
 Used by the savings transfers of a month (#560) and by the money flow (#563), so that both say the same. The owner's
-decisions come first, then the pairs in which one side names the other's account, then equal amounts on close days, and
-at last the payments that are left and name each other's account.
+decisions come first, then unblocked pairs that agree on at least one side's named account or equal amounts on close
+days, and at last rejected pairs that still agree on a named account.
 A payment whose other side isn't in the ledger still counts if it names an account of the owner.
 """
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import date
 
 from . import analytics_core as core
 from .month_budget import MonthBudgetSettings
@@ -16,10 +17,11 @@ from .transfer_match import MAX_DAYS, TransferCandidate, TransferEntry, match_tr
 
 # Holidays can keep the two sides of a transfer apart. An equal amount alone says less, so it gets MAX_DAYS.
 _NAMED_DAYS = 7
-# Both sides name each other, so it can take longer. Callers don't look further than this around a month either.
+# Both sides may be booked up to two weeks apart when a named account links them.
 _LATE_DAYS = 14
 CURRENT, SAVINGS, CARD, UNCONFIRMED = "current", "savings", "credit_card", "unknown"
 _SET_ASIDE = frozenset({"transfer", "excluded"})
+_BUDGET_KINDS = frozenset({"expense", "refund"})
 _Key = tuple[str, str]
 
 
@@ -48,8 +50,9 @@ class OwnTransfers:
     """The payments of one owner, and who is on their other side. An account that isn't in ``accounts`` is unknown."""
 
     def __init__(self, *, owner: str, settings: MonthBudgetSettings | None, accounts: Sequence[Mapping],
-                 identities: Mapping[str, Sequence[Mapping]], transfers: Sequence[Mapping]):
+                 identities: Mapping[str, Sequence[Mapping]], transfers: Sequence[Mapping], start: str, end: str):
         self._owner = owner
+        self._start, self._end = start, end
         self._income = set() if settings is None else set(settings.income_category_ids)
         if settings is not None and settings.pass_through is not None:
             self._income.add(settings.pass_through.rent_category_id)
@@ -58,6 +61,8 @@ class OwnTransfers:
         self._accepted, self._rejected = self._decisions(transfers)
         self._partners = self._accepted | {credit: debit for debit, credit in self._accepted.items()}
         self._sides: dict[_Key, Side] = {}
+        self._needed: set[tuple[str, str]] = set()
+        self._deferred: list[tuple[Mapping, str, str, str | None, str, str, bool]] = []
 
     @staticmethod
     def _decisions(transfers) -> tuple[dict[_Key, _Key], set[tuple[_Key, _Key]]]:
@@ -71,18 +76,38 @@ class OwnTransfers:
                 rejected.add((debit, credit))
         return accepted, rejected
 
-    def add(self, row: Mapping, *, direction: str, kind: str, category_id: str | None, amount: str, day: str) -> Side:
-        """Note one booked payment, with the kind and category it has in the budget."""
+    def _build(self, row: Mapping, *, direction: str, kind: str, category_id: str | None, amount: str, day: str,
+               in_budget: bool) -> Side:
         payload, metadata = row["payload"], row["metadata"] or {}
         named = metadata.get("creditor_accounts" if direction == "DBIT" else "debtor_accounts", ())
         entry = TransferEntry(self._owner, row["account_id"], row["entry_reference"], amount, payload["currency"],
                               direction, core.effective_date(payload), row["transfer_fp"],
                               tuple(core.identity_pair_set(named)))
         side = self._sides[entry.key] = Side(
-            entry, day, kind, category_id,
-            in_budget=kind in ("expense", "refund") or (kind == "income" and category_id in self._income),
+            entry, day, kind, category_id, in_budget=in_budget,
             repays_card=core.is_bank_card_repayment(payload, metadata))
         return side
+
+    def add(self, row: Mapping, *, direction: str, kind: str, category_id: str | None, amount: str,
+            day: str) -> Side | None:
+        """Note one booked payment, deferring out-of-period sides until matching knows which amounts matter."""
+        in_budget = kind in _BUDGET_KINDS or (kind == "income" and category_id in self._income)
+        if self._start <= day <= self._end:
+            side = self._build(row, direction=direction, kind=kind, category_id=category_id, amount=amount, day=day,
+                               in_budget=in_budget)
+            if not in_budget:
+                self._needed.add((side.entry.currency, amount))
+            return side
+        self._deferred.append((row, direction, kind, category_id, amount, day, in_budget))
+        return None
+
+    def _build_needed(self) -> None:
+        if self._needed:
+            for row, direction, kind, category_id, amount, day, in_budget in self._deferred:
+                if (row["payload"]["currency"], amount) in self._needed:
+                    self._build(row, direction=direction, kind=kind, category_id=category_id, amount=amount, day=day,
+                                in_budget=in_budget)
+        self._deferred.clear()
 
     def own_kind(self, side: Side) -> str:
         return self.kinds[side.entry.account_id]
@@ -94,19 +119,46 @@ class OwnTransfers:
         Raises ``TransferMatchLimitError`` if too many equal payments can't be told apart, and ``TransferInputError``
         if a payment names more accounts than can be compared.
         """
+        self._build_needed()
         pairs, singles = self._join(self._accepted.items(), self._sides.values())
-        close = self._candidates(singles, max_days=_NAMED_DAYS, blocked_pairs=frozenset(self._rejected))
-        found, singles = self._join(self._best_first(filter(self._is_likely, close)), singles)
-        # Each of these would count as a transfer of its own, so a late one or a rejected pair would count twice.
-        naming = [side for side in singles if self.other_accounts(side)]
-        late = self._candidates(naming, max_days=_LATE_DAYS)
-        named, singles = self._join(self._best_first(filter(self._name_each_other, late)), singles)
+        unblocked = self._candidates(singles, max_days=_LATE_DAYS, blocked_pairs=frozenset(self._rejected))
+        found, singles = self._join(self._best_first(filter(self._is_likely, unblocked)), singles)
+        # Each of these would count as a transfer of its own, so a rejected pair that agrees on an account would count twice.
+        named_keys = {(side.entry.currency, side.entry.amount) for side in singles if self.other_accounts(side)}
+        late = self._candidates(
+            [side for side in singles if (side.entry.currency, side.entry.amount) in named_keys],
+            max_days=_LATE_DAYS,
+        )
+        named, singles = self._join(self._best_first(filter(self._is_named_pair, late)), singles)
         return [*pairs, *found, *named], singles
 
+    def _relevant_entries(self, sides: Sequence[Side]) -> list[TransferEntry]:
+        """Keep entries in time-connected runs (gaps <= _LATE_DAYS) that touch an unbudgeted row in ``_start.._end``."""
+        groups: dict[tuple[str, str], list[tuple[int, Side]]] = {}
+        for side in sides:
+            key = side.entry.currency, side.entry.amount
+            groups.setdefault(key, []).append((date.fromisoformat(side.entry.date).toordinal(), side))
+        entries: list[TransferEntry] = []
+        for items in groups.values():
+            items.sort(key=lambda item: item[0])
+            run: list[Side] = []
+            needed = False
+            prev_day: int | None = None
+            for ordinal, side in items:
+                if prev_day is not None and ordinal - prev_day > _LATE_DAYS:
+                    if needed:
+                        entries.extend(item.entry for item in run)
+                    run, needed = [], False
+                run.append(side)
+                needed = needed or (not side.in_budget and self._start <= side.day <= self._end)
+                prev_day = ordinal
+            if needed:
+                entries.extend(item.entry for item in run)
+        return entries
+
     def _candidates(self, sides: Sequence[Side], **options) -> Sequence[TransferCandidate]:
-        """The possible pairs of these payments. Amounts that only the budget has don't matter."""
-        amounts = {side.entry.amount for side in sides if not side.in_budget}
-        entries = [side.entry for side in sides if side.entry.amount in amounts]
+        """The possible pairs of these payments, scoped to components touching the target period."""
+        entries = self._relevant_entries(sides)
         accounts = {entry.account_id: tuple(self._identities[entry.account_id]) for entry in entries}
         return match_transfers(self._owner, entries, accounts, reserved_entries=frozenset(self._partners), **options)
 
@@ -131,21 +183,34 @@ class OwnTransfers:
         return candidate.source == "account_identity"
 
     def _is_likely(self, candidate) -> bool:
-        """An equal amount alone doesn't join a payment that the budget counts, such as a refund, with a transfer."""
-        return self._is_named(candidate) or (candidate.date_distance <= MAX_DAYS and not self._is_in_budget(candidate))
+        """Accept compatible named pairs or unbudgeted equal-amount pairs within three days."""
+        if self._is_named(candidate):
+            return self._is_named_pair(candidate)
+        return candidate.date_distance <= MAX_DAYS and not self._is_in_budget(candidate)
 
-    def _name_each_other(self, candidate) -> bool:
-        """Both payments name the other's account, and the money didn't arrive long before it left."""
-        debit, credit = (self._sides[key] for key in self._keys(candidate))
+    def _is_mutual(self, debit: Side, credit: Side) -> bool:
         return (credit.entry.account_id in self.other_accounts(debit)
-                and debit.entry.account_id in self.other_accounts(credit)
-                and (candidate.date_distance <= _NAMED_DAYS or debit.entry.date < credit.entry.date))
+                and debit.entry.account_id in self.other_accounts(credit))
+
+    def _is_named_pair(self, candidate) -> bool:
+        """At least one side names the other's account (neither names another), and arrival isn't long before exit."""
+        debit, credit = (self._sides[key] for key in self._keys(candidate))
+        debit_targets, credit_targets = self.other_accounts(debit), self.other_accounts(credit)
+        return (self._is_named(candidate)
+                and (not debit_targets or credit.entry.account_id in debit_targets)
+                and (not credit_targets or debit.entry.account_id in credit_targets)
+                and (candidate.date_distance <= _NAMED_DAYS
+                     or (debit.entry.date < credit.entry.date
+                         and (not self._is_in_budget(candidate) or self._is_mutual(debit, credit)))))
 
     def _is_in_budget(self, candidate) -> bool:
         return any(self._sides[key].in_budget for key in self._keys(candidate))
 
-    def _rank(self, candidate) -> tuple[bool, bool, int]:
-        return not self._is_named(candidate), self._is_in_budget(candidate), candidate.date_distance
+    def _rank(self, candidate) -> tuple[bool, bool, bool, bool, int, bool]:
+        debit, credit = (self._sides[key] for key in self._keys(candidate))
+        backward = debit.entry.date > credit.entry.date
+        return (not self._is_named(candidate), self._is_in_budget(candidate), not self._is_mutual(debit, credit),
+                backward and candidate.date_distance > MAX_DAYS, candidate.date_distance, backward)
 
     def other_accounts(self, side: Side) -> list[str]:
         """The account that the owner paired the payment with, or else their accounts that it names."""

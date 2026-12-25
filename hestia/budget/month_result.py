@@ -21,8 +21,6 @@ from .transfer_match import TransferInputError, TransferMatchLimitError
 
 # Banks book card purchases up to 4 days later. A week also covers public holidays.
 BOOKING_DAYS = 7
-# The other side of a transfer, or its booking, can be in the month before or after.
-_MARGIN = timedelta(days=14)
 _ZERO = "0"
 
 
@@ -77,17 +75,16 @@ class MonthResult:
         self.period = ended_period(period, current_month)
         self._is_last = self.period == ended_period(None, current_month)
         self._start, self._end = core.parse_period(period or current_month)
-        self._since = (date.fromisoformat(self._start) - _MARGIN).isoformat()
-        self._until = (date.fromisoformat(self._end) + _MARGIN).isoformat()
         self._transfers = OwnTransfers(
-            owner=owner, settings=settings, accounts=accounts, identities=identities, transfers=transfers)
+            owner=owner, settings=settings, accounts=accounts, identities=identities, transfers=transfers,
+            start=self._start, end=self._end)
         self._savings_known = savings_known
         self._settled = settled
 
     def observe(self, row: Mapping, *, direction: str, kind: str, category_id: str | None, amount: str,
                 report_date: str) -> None:
         """Note one booked row, with the kind, category and date the month evaluation uses for it."""
-        if self._since <= report_date <= self._until and core.compare_money(amount, _ZERO) != 0:
+        if amount != _ZERO:
             self._transfers.add(row, direction=direction, kind=kind, category_id=category_id, amount=amount,
                                 day=report_date)
 

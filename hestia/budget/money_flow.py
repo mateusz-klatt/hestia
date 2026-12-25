@@ -27,8 +27,6 @@ from .transfer_match import TransferInputError, TransferMatchLimitError
 
 # How far from the start or the end of a month a balance can be to check it. Long weekends can pass without a read.
 _CLOSE_DAYS = 5
-# The other side of a transfer can be booked in the month before or after.
-_MARGIN = timedelta(days=14)
 _DAY = timedelta(days=1)
 _ZERO = "0"
 _KIND_NAMES = {"expense": "spending", "unclassified_credit": "unclassified"}
@@ -182,15 +180,14 @@ class MoneyFlow:
         self._names = {row["id"]: row["name"] for row in categories}
         self._selected = {row["id"]: row for row in selected}
         self._transfers = OwnTransfers(owner=owner, settings=settings, accounts=accounts, identities=identities,
-                                       transfers=transfers)
+                                       transfers=transfers, start=self.start, end=self.cutoff)
         self._others: dict[tuple[str, str], Side] = {}
         self._sides: list[Side] = []
 
     # Payments and balances
 
     def _payments(self, transactions: Sequence[Mapping]) -> Mapping[tuple[str, str], Mapping[str, Sequence[str]]]:
-        """The signed amounts by account, currency and day. The payments in and around the month are noted as well."""
-        since, until = _shifted(self.start, -_MARGIN), _shifted(self.end, _MARGIN)
+        """The signed amounts by account, currency and day. Non-zero payments are noted for transfer matching."""
         amounts = defaultdict(lambda: defaultdict(list))
         for row in transactions:
             payload, effective = row["payload"], row["effective"]
@@ -200,10 +197,11 @@ class MoneyFlow:
             direction = payload["credit_debit_indicator"]
             amounts[row["account_id"], payload["currency"]][day].append(
                 amount if direction == "CRDT" else core.negate_money(amount))
-            if since <= day <= until:
-                self._sides.append(self._transfers.add(
-                    row, direction=direction, kind=effective["kind"], category_id=effective["category_id"],
-                    amount=amount, day=day))
+            side = self._transfers.add(
+                row, direction=direction, kind=effective["kind"], category_id=effective["category_id"],
+                amount=amount, day=day)
+            if side is not None:
+                self._sides.append(side)
         return amounts
 
     def _accounts(self, amounts, balances) -> list[_Account]:
@@ -329,7 +327,7 @@ class MoneyFlow:
         """The response. ``balances`` are the booked balances of each day since ``balances_since``."""
         accounts = self._accounts(self._payments(transactions), balances)
         by_key = {(account.row["id"], account.currency): account for account in accounts}
-        for side in filter(self._in_month, self._sides):
+        for side in self._sides:
             by_key[side.entry.account_id, side.entry.currency].sides.append(side)
         matched = self._match()
         named = {self._line(side)[3] for account in accounts for side in account.sides}
