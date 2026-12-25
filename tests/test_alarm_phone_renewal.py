@@ -649,7 +649,7 @@ class PhoneHardLimitRenewalTests(unittest.IsolatedAsyncioTestCase):
             self.assertAlmostEqual(after["expires_at"], row.expires_at, delta=0.01)
             from hestia.budget.analytics_views import BudgetAnalyticsViews
             inbox_entries = BudgetAnalyticsViews._inbox_device_entries(session, "admin")
-            self.assertIn(rotated["token_id"], [entry["reference"] for entry in inbox_entries])
+            self.assertIn(rotated["token_id"], [entry["ref"]["token_id"] for entry in inbox_entries])
         # Stages told start anew once the end date moved out (#555 point 4).
         self.assertEqual(engine.credential_warnings(), [])
         with self.sessions() as session:
