@@ -351,10 +351,11 @@ class SavingsTransferTests(ResultCase):
             return {"scheme": "BBAN" if account in ("deposit", "joint") else "IBAN", "identification": f"SYNTHETIC-{account.upper()}"}
 
         for debit, credit in (("deposit", "daily"), ("savings", "joint")):
-            with self.subTest(debit=debit), mock.patch(f"{__name__}.number", side_effect=mixed):
-                found = self.transfers(left("700", "2026-12-10", names=debit),
-                                       came("700", "2026-12-18", "savings", names=credit))
-                self.assert_moved(found, to="1400")
+            for credit_day in ("2026-12-12", "2026-12-18"):
+                with self.subTest(debit=debit, credit_day=credit_day), mock.patch(f"{__name__}.number", side_effect=mixed):
+                    found = self.transfers(left("700", "2026-12-10", names=debit),
+                                           came("700", credit_day, "savings", names=credit))
+                    self.assert_moved(found, to="1400")
 
     def test_a_rejected_pair_that_names_each_other_counts_once(self):
         for status in ("rejected", "undone"):
@@ -363,6 +364,53 @@ class SavingsTransferTests(ResultCase):
                     debit = left("700", "2026-12-10", names="savings")
                     credit = came("700", credit_day, "savings", names="daily")
                     self.assert_moved(self.transfers(debit, credit, transfers=[pair(debit, credit, status)]), to="700")
+
+    def test_a_late_or_rejected_pair_with_one_named_side_counts_once(self):
+        for name, rows, expected in (
+            ("late, credit names", (left("700", "2026-12-10"), came("700", "2026-12-18", "savings", names="daily")),
+             {"to": "700"}),
+            ("late, debit names", (left("700", "2026-12-10", names="savings"),
+                                   came("700", "2026-12-18", "savings", kind="excluded")), {"to": "700"}),
+            ("credit too early before debit", (left("700", "2026-12-18"),
+                                               came("700", "2026-12-10", "savings", names="daily")),
+             {"to": "700", "out": "700"}),
+            ("external account on other side", (left("700", "2026-12-10", names="elsewhere"),
+                                                came("700", "2026-12-18", "savings", names="daily")),
+             {"to": "700", "out": "700"}),
+        ):
+            with self.subTest(name):
+                self.assert_moved(self.transfers(*rows), **expected)
+        for status in ("rejected", "undone"):
+            with self.subTest(status=status):
+                debit = left("700", "2026-12-10")
+                credit = came("700", "2026-12-10", "savings", names="daily")
+                self.assert_moved(self.transfers(debit, credit, transfers=[pair(debit, credit, status)]), to="700")
+        # An unnamed pair that the owner rejected still stays apart even alongside a named transfer of the same amount.
+        debit_u, credit_u = left("700", "2026-12-02"), came("700", "2026-12-02", "joint")
+        debit_n, credit_n = left("700", "2026-12-20"), came("700", "2026-12-20", "savings", names="daily")
+        self.assert_moved(self.transfers(
+            debit_u, credit_u, debit_n, credit_n,
+            transfers=[pair(debit_u, credit_u, "rejected"), pair(debit_n, credit_n, "rejected")]),
+            to="700", out="700")
+
+    def test_equal_transfers_around_a_month_end_count_only_in_their_own_month(self):
+        for name, first, second in (
+            ("close then late", ("2026-12-15", "2026-12-20"), ("2026-12-26", "2027-01-03")),
+            ("two late ones around month end", ("2026-12-10", "2026-12-20"), ("2026-12-26", "2027-01-03")),
+            ("prefer exit before arrival within seven days", ("2026-12-14", "2026-12-20"),
+             ("2026-12-25", "2027-01-02")),
+        ):
+            with self.subTest(name):
+                rows = (left("700", first[0], names="savings"), came("700", first[1], "savings", names="daily"),
+                        left("700", second[0], names="savings"), came("700", second[1], "savings", names="daily"))
+                self.assert_moved(self.transfers(*rows, today="2027-01-10"), to="1400")
+                self.assert_moved(self.transfers(*rows, today="2027-01-10", period="2027-01"))
+        chain = (left("700", "2026-11-28", names="savings"), came("700", "2026-12-03", "savings", names="daily"),
+                 left("700", "2026-12-15", names="savings"), came("700", "2026-12-20", "savings", names="daily"),
+                 left("700", "2026-12-26", names="savings"), came("700", "2027-01-03", "savings", names="daily"))
+        self.assert_moved(self.transfers(*chain, today="2027-01-10", period="2026-11"), to="700")
+        self.assert_moved(self.transfers(*chain, today="2027-01-10", period="2026-12"), to="1400")
+        self.assert_moved(self.transfers(*chain, today="2027-01-10", period="2027-01"))
 
     def test_equal_amounts_are_told_apart(self):
         rows = [item for day in ("2026-12-10", "2026-12-11", "2026-12-17") for item in (

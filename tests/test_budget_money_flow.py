@@ -254,6 +254,22 @@ class LineTests(FlowCase):
         self.assertEqual(listed(left("5", "2026-12-05", names="savings")), everything)
         self.assertEqual(listed(left("5", "2026-12-31"), came("5", "2027-01-02", "savings", names="daily")), everything)
 
+    def test_one_sided_naming_and_month_end_chains_pair_their_transfers(self):
+        late = (left("700", "2026-12-10"), came("700", "2026-12-18", "savings", names="daily"))
+        for options in ({}, {"transfers": [pair(*late, "rejected")]}):
+            with self.subTest(options=options):
+                found = self.flow(*late, **options)
+                self.assertEqual(lines(self.account(found)),
+                                 [line("out", "own_transfer", "700", account="savings", account_kind="savings")])
+                self.assertEqual(lines(self.account(found, "savings")),
+                                 [line("in", "own_transfer", "700", account="daily", account_kind="current")])
+        chain = (left("700", "2026-12-15", names="savings"), came("700", "2026-12-20", "savings"),
+                 left("700", "2026-12-26", names="savings"), came("700", "2027-01-03", "savings"))
+        january = self.flow(*chain, period="2027-01", today="2027-01-10", selected=("daily", "savings"))
+        self.assertEqual(lines(self.account(january)), [])
+        self.assertEqual(lines(self.account(january, "savings")),
+                         [line("in", "own_transfer", "700", account="daily", account_kind="current")])
+
 
 class HolderTests(FlowCase):
     HOLDERS = {"daily": ANN, "savings": ANN, "card": ANN, "deposit": BOB, "joint": JOINT}

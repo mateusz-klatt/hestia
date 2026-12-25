@@ -188,7 +188,7 @@ The result is `final` once `waiting_for` is empty:
 - Only payments that the budget leaves out count, so nothing is both spending and a transfer. A payment that is still counted as spending appears here after the owner has accepted its pair or excluded it.
 - A transfer counts if exactly one of its two accounts is a savings account. Transfers between two savings accounts don't count.
 - A transfer counts once, in the month in which the money left.
-- Its two sides are found in this order: the pairs that the owner accepted, then pairs in which one side names the other's account and that are at most seven days apart, then equal amounts at most three days apart, if the budget counts neither of them. A pair that the owner rejected isn't used here. At last, payments that are left and name each other's account are joined, also if the money arrived up to 14 days after it left or the owner rejected the pair. A credit that is more than seven days older than the debit isn't joined. Otherwise one transfer would count twice.
+- Its two sides are found in this order: the pairs that the owner accepted, then unrejected pairs in which at least one side names the other's account (and neither names a different account) up to 14 days after it left or up to seven days before it, preferring exits before arrivals, then equal amounts at most three days apart, if the budget counts neither of them. At last, rejected pairs that are left and agree on at least one side's named account (within those same days) are joined as well. A credit that is more than seven days older than the debit isn't joined. Otherwise one transfer would count twice.
 - If only one side is in the ledger, the account that it names decides.
 - `unknown` holds what may have been savings: payments of a current account that are marked as a transfer or as excluded and whose other account isn't in Hestia, and transfers from or to an account without a confirmed kind. If there are any, `status` is `partial`. A credit that nobody has classified yet isn't counted.
 - `status` is `unavailable`, with null amounts, if Hestia knows no savings account in this currency. That is unknown, not zero.
@@ -197,6 +197,7 @@ The result is `final` once `waiting_for` is empty:
 **Known limits**
 
 - If several transfers have the same amount within a few days and none names an account, their sides can be paired wrongly. The totals change only if the accounts are of different kinds.
+- A transfer whose two sides are more than 14 days apart, or whose credit is booked more than seven days before its debit, isn't joined unless the owner accepted the pair.
 - A transfer between two currencies has two amounts, so its sides are never paired. Each one is counted only in its own currency.
 - The mark belongs to one currency, like the budget itself.
 
