@@ -49,15 +49,17 @@ _FROST = 4  # what the web page sets before it switches a thermostat off: a lost
 _ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False}
 
 
-def _device_ops(node, entry, args) -> list:
+def _device_ops(node, entry, args, channels) -> list:
     """The control ops that bring the device to the state in ``args``, as the web page would send them."""
     (state, value), = ((name, args[name]) for name in _STATES if name in args)
-    channel, kind, channels = args.get("channel"), entry["type"], entry["endpoints"]
+    channel, kind = args.get("channel"), entry["type"]
     if state == "switch" and kind in ("light", "plug"):
         if channels or channel is not None:
-            if channel is None or channel not in map(int, channels or ()):
+            if channel is None or channel not in channels:
                 raise _Refused("invalid_arguments", "channel")
             return [{"op": "switch", "node": node, "endpoint": channel, "on": value}]
+        if entry["switch"] is None and entry["level"] is None:
+            raise _Refused("not_supported", "switch")
         if kind == "light" and entry["level"] is not None:
             return [{"op": "level", "node": node, "value": 99 if value else 0}]
         return [{"op": "switch", "node": node, "on": value}]
@@ -65,7 +67,7 @@ def _device_ops(node, entry, args) -> list:
         raise _Refused("invalid_arguments", "channel")
     if state == "level" and kind == "blind":
         return [{"op": "cover", "node": node, "value": value}]
-    if state == "level" and kind == "light" and entry["level"] is not None:
+    if state == "level" and kind == "light" and entry["level"] is not None and not channels:
         return [{"op": "level", "node": node, "value": value}]
     if kind == "thermostat" and state == "setpoint":  # it ignores a temperature while it is off
         return [{"op": "thermostat_power", "node": node, "on": True}, {"op": "thermostat", "node": node, "celsius": value}]
@@ -115,7 +117,8 @@ def _ops(rt, target, args) -> list:
         raise _Refused("device_not_allowed")
     if target == KLIMA_KEY:
         return _klima_ops(proxy.KLIMA, args)
-    return _device_ops(target, proxy._merged_discovery(rt)[str(target)], args)
+    channels = proxy._known_endpoints(rt, target, rt.registry.nodes.get(str(target), {}))
+    return _device_ops(target, proxy._merged_discovery(rt)[str(target)], args, channels)
 
 
 async def _recorded(rt, actor, target, op, result=None) -> bool:

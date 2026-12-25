@@ -150,7 +150,9 @@ class _Automations(_Rpc, McpHttpBase):
             store.rules[spec["id"]] = Rule.from_dict(spec, allow_legacy_ir_controls=True)
         store.save()
         registry = Registry(self.path.with_name("registry.json"), copy.deepcopy(NODES))
-        return proxy.ProxyRuntime(engine=AutomationEngine(store), registry=registry)
+        rt = proxy.ProxyRuntime(engine=AutomationEngine(store), registry=registry)
+        rt.state.levels[12] = 0
+        return rt
 
     async def asyncSetUp(self):
         await super().asyncSetUp()
@@ -447,7 +449,7 @@ class UpdateTests(_Automations):
                              {"type": "cron", "expr": "30 6 * * 1-5"}]),
                 ("conditions", [[window], [{**CLOSED, "op": "ne", "value": "open"}, window],
                                 [{"node": 12, "field": "level", "op": "ge", "value": 50}]]),
-                ("actions", [[{"op": "switch", "node": 20, "on": False}, {"op": "switch", "node": 20, "on": True, "endpoint": 2}],
+                ("actions", [[{"op": "switch", "node": 12, "on": False}, {"op": "switch", "node": 20, "on": True, "endpoint": 2}],
                              [{"op": "thermostat", "node": 40, "celsius": 21.5}, {"op": "thermostat_power", "node": 40, "on": True}],
                              [{"op": "lights", "channels": [[12, 0], [13, 99]]}, COVER, COVER]])):
             for value in values:
@@ -551,6 +553,11 @@ class UpdateTests(_Automations):
                 ({"actions": [{**COVER, "value": 100}]}, "actions[0]"), ({"actions": [{**COVER, "speed": 1}]}, "actions[0]"),
                 ({"actions": [{**COVER, "node": 300}]}, "actions[0]"), ({"actions": [{"op": "cover", "value": 1}]}, "actions[0]"),
                 ({"actions": [{"op": "thermostat", "node": 40, "celsius": 90}]}, "actions[0]"),
+                ({"actions": [{"op": "switch", "node": 20, "on": False}]}, "actions[0]"),
+                ({"actions": [{"op": "cover", "node": 20, "value": 0}]}, "actions[0]"),
+                ({"actions": [{"op": "level", "node": 20, "value": 0}]}, "actions[0]"),
+                ({"actions": [{"op": "lights", "channels": [[12, 0], [20, 0]]}]}, "actions[0]"),
+                ({"actions": [{"op": "switch", "node": 13, "on": False}]}, "actions[0]"),
                 *(({"actions": [{**lights, **change}]}, "actions[0]") for change in (
                     {"channels": []}, {"channels": "x"}, {"channels": [[12, 100]]}, {"channels": [[12]]}, {"channels": [12]},
                     {"channels": [[256, 1]]}, {"channels": [[True, 1]]}, {"channels": [[12, 1]] * 256}, {"node": 12})),
@@ -578,7 +585,18 @@ class UpdateTests(_Automations):
             await self.saved(EVENING, {"trigger": {**SWITCH, "node": 50, "endpoint": 1}})
             await self.refused("device_not_allowed", EVENING, {"actions": [COVER, gang]}, "actions[1]")
             await self.allow(50)
+            await self.refused("invalid_arguments", EVENING,
+                               {"actions": [{"op": "switch", "node": 50, "on": True}]}, "actions[0]")
             await self.saved(EVENING, {"actions": [COVER, gang]})
+        # A channel known only from a saved whole-home opt-out also blocks whole-device actions; an own state opens
+        # single-gang switching, and an earlier whole-switch action saved by a person can still be switched on.
+        self.rt.registry.set_user(13, exclude_from_all=True, ep=2)
+        await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "level", "node": 13, "value": 50}]}, "actions[0]")
+        del self.rt.registry.nodes["13"]["endpoint_exclude"]
+        self.rt.state.switches[13] = False
+        await self.saved(EVENING, {"actions": [{"op": "switch", "node": 13, "on": True}]})
+        self.put(id="synthetic-whole", enabled=False, trigger=SWITCH, actions=[{"op": "switch", "node": 20, "on": False}])
+        self.assertEqual((await self.saved("synthetic-whole", {"enabled": True}))["changed"], ["enabled"])
         # A condition whose device is gone may stay; an action whose device is gone can only be switched off.
         del self.rt.registry.nodes["7"]
         await self.saved(EVENING, {"conditions": [CLOSED, LEVEL], "actions": [COVER]})
@@ -749,6 +767,7 @@ class AssistantTargetTests(_Automations):
         with mock.patch.object(proxy, "KLIMA", KLIMA):
             await self.refused("device_not_allowed", "synthetic-klima", {"enabled": True}, "actions[0]")
             await self.allow(KLIMA_KEY)
+            await self.refused("device_not_allowed", REMOTE, {"enabled": True}, "actions[0]")
             self.assertEqual((await self.saved("synthetic-klima", {"enabled": True}))["changed"], ["enabled"])
             self.assertEqual((await self.saved("synthetic-klima", {"enabled": False}))["changed"], ["enabled"])
         # Malformed actions already stored on disk cannot bypass target extraction, but can still be switched off.

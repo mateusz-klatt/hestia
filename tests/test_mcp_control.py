@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from hestia import alarm, mcp_control, mcp_oauth, mcp_rpc, mcp_tools, proxy, store_sql
+from hestia import alarm, db, mcp_control, mcp_oauth, mcp_rpc, mcp_tools, proxy, store_sql
 from hestia.registry import KLIMA_KEY, Registry
 from tests.mcp_fixture import ALL_SCOPES, McpHttpBase, McpServiceBase
 from tests.test_mcp_rpc import _Rpc
@@ -33,11 +33,17 @@ class ScopeTests(McpServiceBase):
 
     def test_a_client_that_controls_devices_never_reads_what_strangers_wrote(self):
         client_id, secret = self.new_client(allow_devices=True)
+        with self.sessions() as session:
+            stored = set(session.get(db.McpOAuthClient, client_id).scopes.split())
+        self.assertFalse(stored & mcp_oauth.NOT_WITH_DEVICES)
         wide = " ".join(mcp_oauth.SCOPES_SUPPORTED)
+        expected = {mcp_oauth.SCOPE_HOME, READ, WRITE, mcp_oauth.SCOPE_AUTOMATIONS_READ, mcp_oauth.SCOPE_OFFLINE}
         granted = set(self.tokens(client_id, secret, scope=wide)[0]["scope"].split())
-        self.assertEqual(granted, {mcp_oauth.SCOPE_HOME, READ, WRITE, mcp_oauth.SCOPE_AUTOMATIONS_READ,
-                                   mcp_oauth.SCOPE_OFFLINE})
-        self.assertFalse(granted & mcp_oauth.NOT_WITH_DEVICES)
+        self.assertEqual(granted, expected)
+        # Keep filtering on read too, so a row stored before this change still cannot grant budget or receipt scopes.
+        with self.sessions.begin() as session:
+            session.get(db.McpOAuthClient, client_id).scopes = " ".join([*stored, *mcp_oauth.NOT_WITH_DEVICES])
+        self.assertEqual(set(self.tokens(client_id, secret, scope=wide)[0]["scope"].split()), expected)
         with self.assertRaises(mcp_oauth.OAuthError) as refused:
             self.new_client(allow_devices=True, allow_receipts=True)
         self.assertEqual(refused.exception.code, "mcp_client_invalid")
@@ -46,31 +52,40 @@ class ScopeTests(McpServiceBase):
 class OperationTests(unittest.TestCase):
     """Every state for every kind of device: the ops, or the refusal."""
 
-    def ops(self, kind, *, level=None, endpoints=None, **args):
+    def ops(self, kind, *, level=None, switch_state=False, channels=frozenset(), **args):
         try:
-            return mcp_control._device_ops(1, {"type": kind, "level": level, "endpoints": endpoints}, args)
+            entry = {"type": kind, "level": level, "switch": switch_state}
+            return mcp_control._device_ops(1, entry, args, set(channels))
         except mcp_control._Refused as refused:
             return refused.code, refused.field
 
     def test_lights_and_plugs(self):
         for kind, on in itertools.product(("light", "plug"), (True, False)):
             self.assertEqual(self.ops(kind, switch=on), [{"op": "switch", "node": 1, "on": on}])
-            self.assertEqual(self.ops(kind, endpoints={1: True, 2: None}, switch=on, channel=2),
+            self.assertEqual(self.ops(kind, switch_state=None, switch=on), ("not_supported", "switch"))
+            self.assertEqual(self.ops(kind, channels={1, 2}, switch_state=None, switch=on, channel=2),
                              [{"op": "switch", "node": 1, "endpoint": 2, "on": on}])
-            self.assertEqual(self.ops(kind, endpoints={1: True}, switch=on), ("invalid_arguments", "channel"))
-            self.assertEqual(self.ops(kind, endpoints={1: True}, switch=on, channel=2), ("invalid_arguments", "channel"))
+            self.assertEqual(self.ops(kind, channels={1, 2}, switch=on), ("invalid_arguments", "channel"))
+            # Only one channel known still requires that channel.
+            self.assertEqual(self.ops(kind, channels={1}, switch=on), ("invalid_arguments", "channel"))
+            self.assertEqual(self.ops(kind, channels={1}, switch=on, channel=2), ("invalid_arguments", "channel"))
+            self.assertEqual(self.ops(kind, channels={1}, switch=on, channel=1),
+                             [{"op": "switch", "node": 1, "endpoint": 1, "on": on}])
             self.assertEqual(self.ops(kind, switch=on, channel=1), ("invalid_arguments", "channel"))
-        self.assertEqual([self.ops("light", level=0, switch=on)[0]["value"] for on in (True, False)], [99, 0])
+        self.assertEqual([self.ops("light", level=0, switch_state=None, switch=on)[0]["value"] for on in (True, False)],
+                         [99, 0])
 
     def test_levels(self):
-        def op(kind, reported):
+        def op(kind, reported, channels=frozenset()):
             try:
-                return mcp_control._device_ops(1, {"type": kind, "level": reported, "endpoints": None}, {"level": 40})
+                entry = {"type": kind, "level": reported, "switch": None}
+                return mcp_control._device_ops(1, entry, {"level": 40}, set(channels))
             except mcp_control._Refused as refused:
                 return refused.code
 
         self.assertEqual(op("blind", None), [{"op": "cover", "node": 1, "value": 40}])
         self.assertEqual(op("light", 3), [{"op": "level", "node": 1, "value": 40}])
+        self.assertEqual(op("light", 3, {1, 2}), "not_supported")
         self.assertEqual([op(kind, None) for kind in ("light", "plug", "thermostat")], ["not_supported"] * 3)
 
     def test_thermostats(self):
@@ -114,6 +129,7 @@ class ControlTests(_Rpc, McpHttpBase):
         self.access_token = self.sign_in()
         self.wire_audit()
         self.rt.alarm_engine = None
+        self.rt.state.switches[LAMP] = False
         self.sent, self.answer = [], {"ok": True}
         real = proxy.process_control_op
 
@@ -156,6 +172,37 @@ class ControlTests(_Rpc, McpHttpBase):
         await self.refused("device_not_allowed", arguments={"node": PLUG, "switch": True})
         await self.allow(LAMP, False)
         await self.refused("device_not_allowed")
+
+    async def test_a_double_switch_needs_a_channel_through_every_source_of_channels(self):
+        await self.allow(DOUBLE)
+        # Before Hestia has heard either channels or an own state, whole-device switching is refused.
+        await self.refused("not_supported", arguments={"node": DOUBLE, "switch": True})
+        # 1. Channels known only from saved endpoint_names (and partial/one channel).
+        self.rt.registry.nodes[str(DOUBLE)]["endpoint_names"] = {"1": "Synthetic left", "2": "Synthetic right"}
+        await self.refused("invalid_arguments", arguments={"node": DOUBLE, "switch": True})
+        result = await self.call(DEVICE, {"node": DOUBLE, "switch": True, "channel": 2})
+        self.assertFalse(result["isError"], result)
+        self.assertEqual(self.sent[-1], {"op": "switch", "node": DOUBLE, "endpoint": 2, "on": True})
+        self.rt.registry.nodes[str(DOUBLE)]["endpoint_names"] = {"1": "Synthetic only"}
+        await self.refused("invalid_arguments", arguments={"node": DOUBLE, "switch": False})
+        await self.refused("invalid_arguments", arguments={"node": DOUBLE, "switch": False, "channel": 2})
+        self.assertFalse((await self.call(DEVICE, {"node": DOUBLE, "switch": False, "channel": 1}))["isError"])
+        self.assertEqual(self.sent[-1], {"op": "switch", "node": DOUBLE, "endpoint": 1, "on": False})
+        del self.rt.registry.nodes[str(DOUBLE)]["endpoint_names"]
+        # 2. Channels known only from live state.gang (and level refused even if reported on the node).
+        self.rt.state.gang[DOUBLE] = {1: True}
+        self.rt.state.levels[DOUBLE] = 50
+        await self.refused("invalid_arguments", arguments={"node": DOUBLE, "switch": True})
+        await self.refused("not_supported", arguments={"node": DOUBLE, "level": 40})
+        self.assertFalse((await self.call(DEVICE, {"node": DOUBLE, "switch": True, "channel": 1}))["isError"])
+        del self.rt.state.gang[DOUBLE]
+        del self.rt.state.levels[DOUBLE]
+        # 3. Channels known only from saved whole-home opt-out (endpoint_exclude).
+        self.rt.registry.set_user(DOUBLE, exclude_from_all=True, ep=2)
+        await self.refused("invalid_arguments", arguments={"node": DOUBLE, "switch": True})
+        await self.refused("invalid_arguments", arguments={"node": DOUBLE, "switch": True, "channel": 1})
+        self.assertFalse((await self.call(DEVICE, {"node": DOUBLE, "switch": True, "channel": 2}))["isError"])
+        self.assertEqual(self.sent[-1], {"op": "switch", "node": DOUBLE, "endpoint": 2, "on": True})
 
     async def test_the_air_conditioning_and_what_can_be_controlled(self):
         await self.allow(KLIMA_KEY)
