@@ -198,6 +198,13 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads(session.get(db.AppMeta, alarm._STALE_REACHED_KEY).value), ["stale-2"])
         await self._left(2 * DAY, report=False)
         self.assertEqual(self.sent, [])
+        # When _STALE_NOTED_KEY omits the member or matches the dropped notice, _managers_told_silent is False.
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=alarm._STALE_NOTED_KEY, value=json.dumps([{"other": "stale-x"}, None])))
+        self.assertEqual(self.engine.credential_warnings()[0].force_managers, True)
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=alarm._STALE_NOTED_KEY, value=json.dumps([{"member": "stale-2"}, "stale-2"])))
+        self.assertEqual(self.engine.credential_warnings()[0].force_managers, True)
         # When stale-2 is no longer live and another auto_stale notice finishes, stale-2 is pruned.
         with self.sessions.begin() as session:
             session.merge(db.AppMeta(key=alarm._NOTICE_KEYS[alarm.PUSH_AUTO_STALE], value="stale-3"))
@@ -374,12 +381,13 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sorted(self.sent), [("p1", OWN), ("p2", OWN)])
         # Stale managers_progress is pruned when moving out, while due member progress is preserved when only
         # managers_told is pruned.
+        # Calling idle_notice for managers returns None once managers_told already records the stage.
         with self.sessions.begin() as session:
             session.merge(db.AppMeta(key=credential_warnings._KEY, value=json.dumps({
                 PHONE: {
                     "told": [],
                     "progress": [f"{PHONE}:21", self.clock(), ["p1-hash"]],
-                    "managers_told": [3],
+                    "managers_told": [21, 3],
                     "managers_progress": [f"{PHONE}:3", self.clock(), []],
                 },
             })))
@@ -387,9 +395,25 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self.engine.credential_warnings()
         entry = self._stored()[PHONE]
         self.assertEqual(entry["told"], [])
-        self.assertNotIn("managers_told", entry)
+        self.assertEqual(entry["managers_told"], [21])
         self.assertNotIn("managers_progress", entry)
         self.assertEqual(entry["progress"][0], f"{PHONE}:21")
+        with self.sessions() as session:
+            mgr_warning = credential_warnings.CredentialWarning(self.engine, PHONE, "member", 21, to_managers=True)
+            self.assertIsNone(mgr_warning.idle_notice("", session))
+        # If another writer dropped the stored entry before due() prunes it, due() leaves it absent.
+        self.clock.value = self.start + LIFE - 60 * DAY
+        orig_stored = credential_warnings._stored
+        calls = 0
+
+        def race_stored(session):
+            nonlocal calls
+            calls += 1
+            return orig_stored(session) if calls == 1 else {}
+
+        with mock.patch.object(credential_warnings, "_stored", side_effect=race_stored):
+            self.assertEqual(self.engine.credential_warnings(), [])
+        self.assertEqual(self._stored(), {})
 
     async def test_a_warning_that_is_no_longer_true_is_not_sent_and_not_counted_as_told(self):
         self._pair()

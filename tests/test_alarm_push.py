@@ -59,7 +59,7 @@ class IdleNotices:
     def idle_notice(self, target, _session=None):
         return self.notice if target == alarm.PUSH_AUTO_IDLE else self.others.get(target)
 
-    def idle_notice_sent(self, notice, target):
+    def idle_notice_sent(self, notice, target, *, reached=True):
         self.sent.append(notice)
         if target != alarm.PUSH_AUTO_IDLE:
             del self.others[target]

@@ -2568,6 +2568,7 @@ OPERATOR_ROUTE_STATUS = SPOUSE_ROUTE_STATUS | {
     ("POST", "/api/scene"): 200,
     ("PUT", "/api/alarm/mode"): 403,
     ("POST", "/api/alarm/events/ack"): 403,
+    ("GET", "/api/alarm/devices"): 400,
 }
 
 

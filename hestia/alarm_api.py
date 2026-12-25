@@ -421,36 +421,18 @@ def register(app, read_json_body) -> None:
 
     @_device_route
     async def devices(request):
-        from . import web as webmod
-        if not webmod._AUTH_ENABLED:
-            return _fail(HTTPStatus.UNAUTHORIZED, "auth_unauthenticated")
-        if request.get(device_token.REQUEST_KEY):
-            return _fail(HTTPStatus.FORBIDDEN, "auth_forbidden")
-        actor = request.get(_USER_KEY)
-        if not actor:
-            return _fail(HTTPStatus.UNAUTHORIZED, "auth_unauthenticated")
-        denied = _require_devices_contract(request)
+        denied = _require_permission(request) or _require_devices_contract(request)
         if denied is not None:
             return denied
+        actor = request.get(_USER_KEY)
         version = _version(request)
-        try:
-            with store_sql.authorization_snapshot() as session:
-                manager = alarm_mod.manager_permitted(session, actor, alarm_mod.PERMISSION_CONTROL)
-                own = (
-                    not manager
-                    and version >= api_contract.ALARM_OWN_DEVICES_VERSION
-                    and (
-                        alarm_mod.permitted(session, actor, alarm_mod.PERMISSION_VIEW)
-                        or alarm_mod.permitted(session, actor, alarm_mod.PERMISSION_REPORT)
-                    )
-                )
-        except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
-            return _fail(HTTPStatus.SERVICE_UNAVAILABLE, "authorization_bridge_incompatible")
-        if not manager and not own:
+        with store_sql.authorization_snapshot() as session:
+            manager = alarm_mod.manager_permitted(session, actor, alarm_mod.PERMISSION_CONTROL)
+        if not manager and version < api_contract.ALARM_OWN_DEVICES_VERSION:
             return _fail(HTTPStatus.FORBIDDEN, "auth_forbidden")
         payload = (
-            _engine(request).list_own_devices(actor)
-            if own else _devices_response(_engine(request).list_devices(), version)
+            _devices_response(_engine(request).list_devices(), version)
+            if manager else _engine(request).list_own_devices(actor)
         )
         response = _json(HTTPStatus.OK, payload)
         response.headers["Cache-Control"] = "no-store"
