@@ -576,9 +576,13 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         def browser(user, version=current):
             return self.cookie(user, version=version, origin=True)
 
-        async def draft(total):
-            return (await (await self.post(device_token.PARSE_PATH, {"text": receipt_text(total=total)},
-                                           browser("member"))).json())["receipt_id"]
+        async def parse(total, headers):
+            response = await self.post(device_token.PARSE_PATH, {"text": receipt_text(total=total)}, headers)
+            self.assertEqual(response.status, 200, await response.text())
+            return await response.json()
+
+        async def suggested(headers):
+            return (await parse("100", headers))["candidates"]
 
         async def detail(receipt_id, headers):
             response = await self.get(receipt_api.PREFIX + "/detail", headers, {"receipt_id": receipt_id})
@@ -592,7 +596,11 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
 
         # Nothing of the bank is shown, or the owner reads it in their own browser.
         self.assertEqual(await preview(browser("member")), [])
-        unmatched, matched = await draft("77"), await draft("100")
+        unmatched = await parse("77", browser("member"))
+        self.assertEqual(unmatched["candidates"], [])
+        older = await parse("100", browser("member", "0.113.0"))
+        self.assertTrue(older["candidates"])
+        unmatched, matched = unmatched["receipt_id"], older["receipt_id"]
         self.assertEqual(await detail(unmatched, browser("member")), [])
         self.assertTrue(await detail(matched, browser("member", "0.113.0")))
         self.assertTrue(await detail(matched, browser("owner")))
@@ -608,11 +616,17 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
              {"via": "device", "token_id": issued["token_id"]}),
             (lambda: detail(matched, self.bearer(own, current)), "owner", "detail",
              {"via": "device", "token_id": own["token_id"]}),
+            # These come last: a second draft with the same amount makes the bulk preview ambiguous.
+            (lambda: suggested(browser("member")), "member", "parse_text", {"via": "browser"}),
+            (lambda: suggested(self.bearer(issued, current)), "member", "parse_text",
+             {"via": "device", "token_id": issued["token_id"]}),
         ):
             expected.append(("owner", actor, operation, {"actor": actor, **details}))
             for _ in range(2):  # the second read within a minute adds nothing
                 self.assertTrue(await read())
                 self.assertEqual(self.audit_rows(delegated_audit.MATCH_READ), expected)
+        self.assertTrue(await suggested(browser("owner")))
+        self.assertEqual(self.audit_rows(delegated_audit.MATCH_READ), expected)
 
     async def test_bulk_preview_counts_only_the_delegate_drafts_as_its_own(self):
         self.grant(*FULL)
