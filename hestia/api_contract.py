@@ -1762,9 +1762,13 @@ class AuthDeviceTokenRequest(BaseModel):
         "and presence_opt_in, because the phone may have been removed from the alarm. "
         f"From {PHONE_RENEWAL_RETRY_VERSION_LABEL}, if an ended unrevoked token is sent again and the successor from "
         "its earlier renewal is still live, unused, and enrolled, the server rotates that successor in place instead of "
-        "creating a second device without presence.report. Calling with presence_opt_in false on an ended "
+        "creating a second device without presence.report. Send one request at a time, keep the ended token until the "
+        "new one has been accepted once, and send the ended token again after device_token_invalid (in case the first "
+        "request was handled after the retry). A lost answer to rotating a live token still cannot be repaired with "
+        f"{PHONE_RENEWAL_RETRY_VERSION_LABEL}. Calling with presence_opt_in false on an ended "
         "presence-only token (or when its unused successor still exists) drops the enrollment and revokes it before "
-        "answering 403 budget_forbidden."))] = None
+        "answering 403 budget_forbidden; a member who has lost every permission on the budget at all still gets 403 "
+        "before this runs, leaving the phone enrolled."))] = None
     presence_opt_in: Annotated[bool, Field(
         description="From 0.90.0, request presence.report and enroll the device when true. "
                     "Omit or send false to exchange without presence. A person may have several reporting "

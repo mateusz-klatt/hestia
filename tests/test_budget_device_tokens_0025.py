@@ -63,7 +63,11 @@ class DeviceTokenMigration0025Tests(unittest.TestCase):
             code_fks = conn.exec_driver_sql("PRAGMA foreign_key_list(budget_receipt_pair_codes)").all()
             self.assertEqual(compare_metadata(MigrationContext.configure(conn), db.Base.metadata), [])
         self.assertTrue(fks and code_fks)
-        self.assertTrue(all(row[2] == "users" for row in (*fks, *code_fks)))
+        self.assertEqual(
+            {(row[3], row[2]) for row in fks},
+            {("owner", "users"), ("actor", "users"), ("renewed_to_id", "budget_receipt_device_tokens")},
+        )
+        self.assertEqual({(row[3], row[2]) for row in code_fks}, {("owner", "users")})
         with engine.begin() as conn:
             conn.exec_driver_sql("INSERT INTO users (username, password_hash, role) VALUES ('owner', 'h', 'admin')")
             conn.exec_driver_sql("INSERT INTO users (username, password_hash, role) VALUES ('member', 'h', 'viewer')")
