@@ -212,10 +212,13 @@ def prefetch_nbp_quotes(sessions, now):
         if changed:
             from .receipt_reconcile import reconcile_receipt_links
 
-            owners = session.scalars(select(BudgetReceipt.owner).where(
+            rows = session.execute(select(BudgetReceipt.owner, BudgetReceipt.id).where(
                 BudgetReceipt.status == "confirmed",
                 tuple_(BudgetReceipt.receipt_date, _quote_unit()).in_(changed),
-            ).distinct()).all()
-            for owner in owners:
-                reconcile_receipt_links(session, owner, now)
+            )).all()
+            by_owner: dict[str, list[str]] = {}
+            for owner, receipt_id in rows:
+                by_owner.setdefault(owner, []).append(receipt_id)
+            for owner, receipt_ids in by_owner.items():
+                reconcile_receipt_links(session, owner, now, receipt_ids)
     return len(data)
