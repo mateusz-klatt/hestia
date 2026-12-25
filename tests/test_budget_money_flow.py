@@ -11,6 +11,7 @@ from hestia import api_contract, db
 from hestia.budget import analytics_core as core
 from hestia.budget import analytics_views as views
 from hestia.budget import money_flow, month_budget, own_transfers
+from hestia.budget import store as budget_store
 from hestia.budget.transfer_match import TransferInputError, TransferMatchLimitError
 from tests.test_budget_month_result import (CATEGORIES, KINDS, SETTINGS, StoredCase, at, came, left, number, pair, row,
                                             salary, spend)
@@ -35,15 +36,20 @@ def lines(part):
 
 class FlowCase(unittest.TestCase):
     def flow(self, *rows, period="2026-12", today="2027-01-03", balances=(), transfers=(), kinds=KINDS, selected=None,
-             closed=(), holders=None, currency="PLN"):
+             closed=(), holders=None, currency="PLN", coverages=None, fetched=None, unresolved=None):
         """The money flow. The accounts in ``kinds`` that aren't in ``selected`` are known, but not selected."""
         holders = holders or {}
+        coverages = coverages or {}
+        fetched = fetched or {}
+        unresolved = unresolved or {}
         flow = money_flow.MoneyFlow(
             owner="owner", period=period, evaluated_at=at(today), settings=SETTINGS,
             accounts=[{"id": name, "kind": kind or "unknown", "kind_confirmed_at": kind and 1.0}
                       for name, kind in kinds.items()],
             selected=[{"id": name, "bank_name": "Example Bank", "product": None, "masked_suffix": "0001",
-                       "currency": currency, "holder": holders.get(name), "closed": name in closed}
+                       "currency": currency, "holder": holders.get(name), "closed": name in closed,
+                       "ledger_coverage": coverages.get(name), "transactions_fetched_at": fetched.get(name),
+                       "unresolved": unresolved.get(name, [])}
                       for name in kinds if selected is None or name in selected],
             identities={name: [number(name)] for name in kinds}, transfers=transfers, categories=CATEGORIES)
         result = flow.evaluate(rows, balances)
@@ -350,6 +356,49 @@ class HolderTests(FlowCase):
         self.assertEqual(self.account(result, "savings", None)["check"], "not_possible")
         self.assert_part(self.total(result, None)["month"], savings=None, complete=False)
 
+    def test_covered_unused_card_and_late_first_payment_are_complete(self):
+        def cover(date_from, date_to, stamp=10.0):
+            return {"balances_at": stamp, "transactions_at": stamp, "date_from": date_from, "date_to": date_to}
+
+        kinds = {"daily": "current", "card": "credit_card"}
+        holders = {"daily": ANN, "card": ANN}
+        daily_balances = [told("2025-12-30", "100"), told("2026-11-30", "100"), told("2026-12-31", "100")]
+        # Unused card with a clean sync covering the full year does not make month or year incomplete.
+        unused = self.flow(kinds=kinds, holders=holders, balances=daily_balances,
+                           coverages={"card": cover("2025-12-26", "2026-12-31")}, fetched={"card": 10.0})
+        ann = self.total(unused, ANN)
+        self.assert_part(ann["month"], card_debt=None, complete=True)
+        self.assert_part(ann["year"], card_debt=None, complete=True)
+        self.assertIsNone(self.account(unused, "card")["known_from"])
+        # First payment after since is still complete when the clean sync covered since..cutoff.
+        late = self.flow(spend("180", "2026-03-10", account="card"), kinds=kinds, holders=holders,
+                         balances=daily_balances, coverages={"card": cover("2025-12-26", "2026-12-31")},
+                         fetched={"card": 10.0})
+        self.assert_part(self.total(late, ANN)["year"], card_debt="180", complete=True)
+        # First payment mid-month clears known_from when the whole month is covered, and keeps it when not.
+        mid_month = self.flow(spend("40", "2026-12-10", account="card"), kinds=kinds, holders=holders,
+                              balances=daily_balances, coverages={"card": cover("2026-12-01", "2026-12-31")},
+                              fetched={"card": 10.0})
+        self.assertIsNone(self.account(mid_month, "card")["known_from"])
+        self.assert_part(self.total(mid_month, ANN)["month"], card_debt="40", complete=True)
+        self.assert_part(self.total(mid_month, ANN)["year"], card_debt="40", complete=False)
+        partial_month = self.flow(spend("40", "2026-12-10", account="card"), kinds=kinds, holders=holders,
+                                  balances=daily_balances, coverages={"card": cover("2026-12-05", "2026-12-31")},
+                                  fetched={"card": 10.0})
+        self.assertEqual(self.account(partial_month, "card")["known_from"], "2026-12-10")
+        self.assert_part(self.total(partial_month, ANN)["month"], card_debt="40", complete=False)
+        # Fail closed when stale, mismatched, missing stamp, or carrying unresolved rows.
+        for label, extra in (
+                ("stale date_to", {"coverages": {"card": cover("2025-12-26", "2026-12-20")}, "fetched": {"card": 10.0}}),
+                ("mismatched stamp", {"coverages": {"card": cover("2025-12-26", "2026-12-31")}, "fetched": {"card": 9.0}}),
+                ("missing stamp", {"coverages": {"card": cover("2025-12-26", "2026-12-31")}, "fetched": {"card": None}}),
+                ("unresolved row", {"coverages": {"card": cover("2025-12-26", "2026-12-31")}, "fetched": {"card": 10.0},
+                                    "unresolved": {"card": [{"credit_debit_indicator": "DBIT"}]}})):
+            with self.subTest(label):
+                failed = self.flow(kinds=kinds, holders=holders, balances=daily_balances, **extra)
+                self.assert_part(self.total(failed, ANN)["month"], card_debt=None, complete=False)
+                self.assert_part(self.total(failed, ANN)["year"], card_debt=None, complete=False)
+
 
 class StoredFlowTests(StoredCase):
     def balance(self, name, day, amount, balance_type="ITBD", currency="PLN"):
@@ -403,6 +452,34 @@ class StoredFlowTests(StoredCase):
         flow = money_flow.MoneyFlow(owner="owner", period="2027-01", evaluated_at=self.now, settings=None, accounts=(),
                                     selected=(), identities={}, transfers=(), categories=())
         self.assertEqual(flow.balances_since, (date(2027, 1, 1) - timedelta(days=6)).isoformat())
+
+    def test_unused_card_uses_stored_ledger_coverage_and_fails_closed_on_unresolved(self):
+        b = self.accounts["b"]
+        self.balance("a", "2026-11-30", "3000")
+        self.balance("a", "2026-12-31", "650")
+        self.account("b", kind="credit_card", kind_confirmed_at=1.0)
+        for unused in ("c", "d"):
+            self.account(unused, enabled=False)
+        coverage = {"balances_at": 10.0, "transactions_at": 10.0, "date_from": "2025-12-26", "date_to": "2026-12-31"}
+        with self.sessions.begin() as session:
+            session.merge(db.BudgetAccountDisplay(
+                account_id=b, product="Synthetic Card", currency="PLN", masked_suffix="0009",
+                source="api", observed_at=10.0, imported_at=10.0, digest="d" * 64))
+            session.merge(db.BudgetComponent(account_id=b, operation="transactions", last_success=10.0))
+            session.merge(db.AppMeta(key=budget_store.ledger_coverage_meta_key(b), value=json.dumps(coverage)))
+        views.clear_projection_cache()
+        result = self.read()
+        card = next(item for item in result["accounts"] if item["account_id"] == b)
+        self.assertIsNone(card["known_from"])
+        total = next(item for item in result["holders"][0]["totals"] if item["currency"] == "PLN")
+        self.assertEqual((total["month"]["card_debt"], total["month"]["complete"]), (None, True))
+        self.assertEqual((total["year"]["card_debt"], total["year"]["complete"]), (None, False))  # a has no Jan 1 read
+        with self.sessions.begin() as session:
+            session.add(db.BudgetUnresolved(
+                account_id=b, ordinal=0, payload_json=json.dumps({"credit_debit_indicator": "DBIT"}), observed_at=10.0))
+        views.clear_projection_cache()
+        total = next(item for item in self.read()["holders"][0]["totals"] if item["currency"] == "PLN")
+        self.assertEqual((total["month"]["card_debt"], total["month"]["complete"]), (None, False))
 
 
 if __name__ == "__main__":
