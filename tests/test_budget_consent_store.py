@@ -138,6 +138,30 @@ class LifecycleTests(ConsentCase):
         accounts = {row["id"]: row for row in self.store.accounts("owner")}
         self.assertTrue(accounts[self.accounts["hash-b"]]["closed"] and accounts[self.accounts["hash-b"]]["selected"])
 
+    def test_an_account_missing_in_the_consent_cannot_be_opened_again(self):
+        closed = self.accounts["hash-b"]
+
+        def set_closed(value):
+            return self.store.set_account_closed("owner", closed, value, actor="owner")
+
+        def renew(*hashes):
+            self.now += 61
+            self.adopt(self.candidate(intent="renew", hashes=hashes)[0], ("hash-a",))
+
+        # The session of this connection is not managed yet, so Hestia doesn't know its accounts.
+        set_closed(True)
+        self.assertFalse(set_closed(False)["closed"])
+        set_closed(True)
+        self.adopt(self.candidate(hashes=("hash-a",))[0], ("hash-a",))
+        before = len(self.rows(db.BudgetAccountAudit))
+        with self.assertRaisesRegex(BudgetStoreError, "Renew the consent"):
+            set_closed(False)
+        self.assertFalse(set_closed(True)["changed"])
+        self.assertEqual(len(self.rows(db.BudgetAccountAudit)), before)
+        # The bank's new consent contains the account, although it wasn't selected.
+        renew("hash-a", "hash-b")
+        self.assertEqual((set_closed(False)["closed"], len(self.rows(db.BudgetAccountAudit))), (False, before + 1))
+
     def test_cancel_during_exchange_retains_known_candidate_but_cannot_adopt(self):
         flow = self.exchange()
         canceled = self.store.cancel("owner", flow["id"], AUTH, NONCE)

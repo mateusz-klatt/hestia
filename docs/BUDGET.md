@@ -532,7 +532,9 @@ guarded HTTP surface described above and audit the authenticated owner.
 `account close` marks an account that no longer exists at the bank, and `account
 reopen` takes that back. A closed account keeps its selection, so its history stays
 in the reports and can still be imported offline. It is never fetched, never counts
-as stale, and is left out of the card debt and of the consent's account selection.
+as stale, and is left out of the card debt and of the consent's account selection. `reopen` is
+refused if the connection's active consent doesn't contain the account, because every
+read of that bank would fail then. Renew the consent with this account first.
 
 Confirmable kinds are `current`, `savings`, `credit_card` and `other`. Kind does not
 infer currency or select an account; selecting does not confirm kind. Different
