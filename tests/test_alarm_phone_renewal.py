@@ -637,16 +637,19 @@ class PhoneHardLimitRenewalTests(unittest.IsolatedAsyncioTestCase):
         # 180 days from renewal time, nothing of the old 10 days added.
         self.assertAlmostEqual(row.hard_expires_at, now + device_token.HARD_TTL, delta=1.0)
         self.assertAlmostEqual(row.expires_at, now + device_token.SLIDE_TTL, delta=1.0)
-        # Audit row records the renewal and both old and new end dates.
+        # Audit row records the renewal under its own action so the inbox "new device" alert stays visible (#552).
         with self.sessions() as session:
             audit = session.query(db.BudgetAnalyticsAudit).filter_by(
-                subject_id=rotated["token_id"], action=device_token.DEVICE_ROTATE,
+                subject_id=rotated["token_id"], action=device_token.DEVICE_RENEW,
             ).one()
             self.assertEqual(json.loads(audit.before_json), {"hard_expires_at": old_hard})
             after = json.loads(audit.after_json)
             self.assertTrue(after["renewed"])
             self.assertAlmostEqual(after["hard_expires_at"], row.hard_expires_at, delta=0.01)
             self.assertAlmostEqual(after["expires_at"], row.expires_at, delta=0.01)
+            from hestia.budget.analytics_views import BudgetAnalyticsViews
+            inbox_entries = BudgetAnalyticsViews._inbox_device_entries(session, "admin")
+            self.assertIn(rotated["token_id"], [entry["reference"] for entry in inbox_entries])
         # Stages told start anew once the end date moved out (#555 point 4).
         self.assertEqual(engine.credential_warnings(), [])
         with self.sessions() as session:
@@ -662,7 +665,7 @@ class PhoneHardLimitRenewalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._row(rotated).hard_expires_at, old_hard)
         with self.sessions() as session:
             self.assertEqual(session.query(db.BudgetAnalyticsAudit).filter_by(
-                subject_id=rotated["token_id"], action=device_token.DEVICE_ROTATE,
+                subject_id=rotated["token_id"], action=device_token.DEVICE_RENEW,
             ).count(), 0)
 
     async def test_live_token_alone_cannot_extend_hard_limit_without_session(self):
@@ -699,3 +702,29 @@ class PhoneHardLimitRenewalTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(PRESENCE, rotated["issued_permissions"])
         self.assertEqual(self.counted(), [])
         self.assertAlmostEqual(self._row(rotated).hard_expires_at, web._now() + device_token.HARD_TTL, delta=2.0)
+
+    async def test_barred_session_rotates_live_token_without_extending_hard_limit(self):
+        # Issue a native session predating an owner's revoke, and pair two live phones with it.
+        now = web._now()
+        old_headers = self.headers("admin")
+        first = await self.paired()
+        second = await self.paired()
+        old_hard = now + 10 * 86400
+        self.change(first, expires_at=old_hard, hard_expires_at=old_hard)
+        # Owner revokes the second phone, barring the pre-revoke session from pairing or renewing hard TTL.
+        with mock.patch.object(device_token, "now", return_value=now + 1):
+            device_token.DeviceTokenStore(self.sessions, clock=lambda: now + 1, session_secret=test_alarm_api.SECRET)\
+                .revoke("admin", second["token_id"])
+        response = await self.client.post(
+            device_token.EXCHANGE_PATH,
+            json={"device_name": "Phone", "prior_token": first["token"], "presence_opt_in": True},
+            headers={**old_headers, "X-Hestia-Contract-Version": self.RENEW_LIMIT},
+        )
+        self.assertEqual(response.status, 200, await response.text())
+        rotated = await response.json()
+        self.assertEqual(rotated["token_id"], first["token_id"])
+        self.assertEqual(self._row(rotated).hard_expires_at, old_hard)
+        with self.sessions() as session:
+            self.assertEqual(session.query(db.BudgetAnalyticsAudit).filter_by(
+                subject_id=first["token_id"], action=device_token.DEVICE_RENEW,
+            ).count(), 0)

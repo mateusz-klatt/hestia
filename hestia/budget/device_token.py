@@ -110,6 +110,7 @@ MAX_ACTIVE_CODES = 3
 MAX_ACTIVE_TOKENS = 5
 NEW_DEVICE_LOGIN = "receipt_device_login"
 DEVICE_ROTATE = "receipt_device_rotate"
+DEVICE_RENEW = "receipt_device_renew"
 SLIDE_TTL = 90 * 86400
 HARD_TTL = 180 * 86400
 SLIDE_WRITE_INTERVAL = 3600
@@ -1012,14 +1013,15 @@ class DeviceTokenStore:
                     session, previous, issued, by_phone=not (ended_retry is not None and presence_opt_in),
                 )
                 old_hard_expires_at = previous.hard_expires_at
-                if extend_hard_ttl:
+                renew_hard_ttl = extend_hard_ttl and not barred
+                if renew_hard_ttl:
                     previous.hard_expires_at = moment + HARD_TTL
                 previous.expires_at = min(moment + SLIDE_TTL, previous.hard_expires_at)
                 previous.sliding_written_at = moment
                 previous.last_used_at = None
-                if extend_hard_ttl:
+                if renew_hard_ttl:
                     write_device_audit(
-                        session, owner, previous.id, DEVICE_ROTATE, moment,
+                        session, owner, previous.id, DEVICE_RENEW, moment,
                         actor=actor, device_name=name,
                         before={"hard_expires_at": old_hard_expires_at},
                         extra={
