@@ -781,6 +781,34 @@ class FXReceiptTests(fixture.AnalyticsCase):
             self.assertIsNone(rates.cached_quote(session, "CZK", date(2025, 11, 20)))
             self.assertEqual(rates.cached_quote(session, "EUR", date.fromisoformat(_DAY)), _quote())
 
+    def test_prefetch_reconciles_only_receipts_whose_quote_changed(self):
+        self.bank("fx-eur", amount="408")
+        self.bank("fx-usd", amount="250")
+        self.bank("pln-other", amount="50")
+        eur_id = self.receipt(currency="EUR", amount="100")
+        usd_id = self.receipt(currency="USD", amount="100")
+        pln_id = self.receipt(currency="PLN", amount="50")
+        with self.sessions.begin() as session:
+            _cache(session, currency="EUR", day=_DAY, quote=_quote("4.00", "2026-11-19"))
+            _cache(session, currency="USD", day=_DAY, quote=_quote("2.50", "2026-11-19"))
+        for receipt_id, ref in ((eur_id, "fx-eur"), (usd_id, "fx-usd")):
+            detail = self.detail(receipt_id)
+            candidate = next(
+                item for item in detail["candidates"]
+                if item["entry_reference"] == fixture.reference_digest(ref)
+            )
+            self.receipts.confirm("owner", _values(detail, candidate), include_fx=True)
+        pln_detail = self.detail(pln_id)
+        pln_candidate, = pln_detail["candidates"]
+        self.receipts.confirm("owner", _values(pln_detail, pln_candidate))
+        with mock.patch.object(rates, "fetch_nbp_quote", side_effect=lambda currency, _day: (
+            _quote("4.08", "2026-11-20") if currency == "EUR" else _quote("2.50", "2026-11-19")
+        )), mock.patch("hestia.budget.receipt_reconcile.reconcile_receipt_links") as reconcile:
+            self.assertEqual(rates.prefetch_nbp_quotes(self.sessions, _NOW + 3601), 2)
+        reconcile.assert_called_once()
+        _, owner, _, only = reconcile.call_args.args
+        self.assertEqual((owner, only), ("owner", [eur_id]))
+
 
 class NBPEndpointTests(unittest.TestCase):
     def _response(self, *, status=200, body=None):
