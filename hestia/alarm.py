@@ -110,6 +110,10 @@ _STALE_NOTED_KEY = "alarm_auto_stale_noted"
 # member who drops out meanwhile is held instead of missing. It is a memory, not the current state: it outlasts an
 # unknown household, in which the alarm isn't armed (see :func:`effective_armed`). Migration 0055 names it too.
 _AUTO_WAS_ARMED_KEY = "alarm_auto_was_armed"
+# ``app_meta``: members who ended their own reporting while the alarm was unarmed, mapped to when member_missing is
+# due (epoch seconds) so a quick re-pair cancels the notice (#555).
+MEMBER_MISSING_DELAY_S = 900.0
+_MISSING_DELAY_KEY = "alarm_member_missing_delay"
 _ARMED_AT_KEY = "alarm_armed_at"
 _ARMING_ORDER_KEY = "alarm_arming_order"
 _EVENT_TIMING_PREFIX = "alarm_event_timing:"
@@ -441,17 +445,21 @@ def _member_counted(session, username: str, now: float) -> bool:
     return any(member["username"] == username for member in occ["members"])
 
 
-def _phone_drops_out(session, username: str, *, auto_armed: bool, by_phone: bool, now: float) -> None:
+def _phone_drops_out(
+    session, username: str, *, auto_armed: bool, by_phone: bool, now: float, armed: "bool | None" = None,
+) -> None:
     """An enrollment just ended. Call this after removing it and before settling.
 
     ``by_phone``: the phone ends its own reporting. It works, so its person may be at home: unless Auto is armed
     right now, they are missing and not held, whatever is remembered. If another phone still counts, that is kept for
-    when it drops out too, until :func:`_phone_reports` (#544).
+    when it drops out too, until :func:`_phone_reports` (#544). When the alarm is not armed at all (``armed`` is
+    false) and this leaves the member uncounted, ``member_missing`` waits :data:`MEMBER_MISSING_DELAY_S` (#555).
 
     While Auto is armed, losing the member's last counted phone must not switch it off, whoever ends the enrollment.
     So an earlier withdrawal is forgotten only when this drop actually leaves the member uncounted; if another phone
     still counts (or the alarm was only manually armed), a remembered withdrawal stays in place. Somebody left out
     keeps what a take-back restores."""
+    is_armed = auto_armed if armed is None else armed
     if auto_armed:
         if not _member_counted(session, username, now):
             session.execute(update(AlarmHouseholdMember).where(
@@ -461,6 +469,11 @@ def _phone_drops_out(session, username: str, *, auto_armed: bool, by_phone: bool
     elif by_phone:
         session.execute(update(AlarmHouseholdMember).where(AlarmHouseholdMember.username == username)
                         .values(held=False))
+        if not is_armed and not _member_counted(session, username, now):
+            row = session.get(AppMeta, _MISSING_DELAY_KEY)
+            delayed = {} if row is None else json.loads(row.value)
+            delayed.setdefault(username, now + MEMBER_MISSING_DELAY_S)
+            session.merge(AppMeta(key=_MISSING_DELAY_KEY, value=json.dumps(delayed)))
 
 
 def _phone_reports(session, username: str) -> None:
@@ -797,7 +810,7 @@ def unenroll_device(session, device_id: str, *, clock=None, by_phone: bool = Fal
             with _optional_step(session, "alarm member hold not updated"):
                 _phone_drops_out(
                     session, username, auto_armed=_auto_armed(armed, session.get(AlarmMode, 1)),
-                    by_phone=by_phone, now=now,
+                    by_phone=by_phone, now=now, armed=bool(armed),
                 )
 
 
@@ -880,7 +893,13 @@ def event_payload(
     return payload
 
 
+def credential_ends_at(token) -> float:
+    """The earlier of the sliding limit (90 days without use) and the hard limit (180 days) (#555)."""
+    return min(token.expires_at, token.hard_expires_at)
+
+
 def device_payload(row: AlarmPresence, token, platform: "str | None", now: float, silent_s: int) -> dict:
+    ends_at = credential_ends_at(token)
     return {
         "device_id": row.device_id,
         "username": row.username,
@@ -890,8 +909,8 @@ def device_payload(row: AlarmPresence, token, platform: "str | None", now: float
         "last_seen_at": row.reported_at,
         "enrolled_at": token.created_at,
         "silent": device_inactive(row, token, now, silent_s),
-        "credential_ends_at": token.hard_expires_at,
-        "credential_ending": token.hard_expires_at - now <= max(CREDENTIAL_WARNING_DAYS) * 86400,
+        "credential_ends_at": ends_at,
+        "credential_ending": ends_at - now <= max(CREDENTIAL_WARNING_DAYS) * 86400,
     }
 
 
@@ -1170,7 +1189,9 @@ class AlarmEngine:
         with _optional_step(session, "alarm member notices not noted"):
             can_report = occ["unknown_reason"] == IDLE_LOCATION_UNKNOWN
             blocked, dropped = self._note_blocked(session, now, occ, auto=auto, armed=armed)
-            self._note_uncounted(session, now, occ, tell=can_report, auto=auto, blocked=blocked, dropped=dropped)
+            self._note_uncounted(
+                session, now, occ, tell=can_report, auto=auto, armed=armed, blocked=blocked, dropped=dropped,
+            )
             self._note_quiet_phones(session, occ, tell=can_report, idle=auto and not armed)
 
     def _note_blocked(
@@ -1228,18 +1249,30 @@ class AlarmEngine:
         return bool(reached) and notice_base(tried) == notice_base(notice)
 
     def _note_uncounted(
-        self, session, now: float, occ: dict, *, tell: bool, auto: bool, blocked: "str | None", dropped: "str | None",
+        self, session, now: float, occ: dict, *, tell: bool, auto: bool, armed: bool = False,
+        blocked: "str | None", dropped: "str | None",
     ) -> None:
         """Journal each member who drops out of the count, and note each one who starts to block.
 
         Two other notices win over this one, as they say more about the same event: ``blocked``, queued just now,
         and the idle notice, sent when no device can report (``tell`` is false then). If ``blocked`` is dropped
-        unsent, or a device can report again, a member who still blocks gets a notice of their own.
+        unsent, or a device can report again, a member who still blocks gets a notice of their own. A member who
+        ended their own reporting while unarmed waits :data:`MEMBER_MISSING_DELAY_S` unless armed meanwhile (#555).
         """
         row = session.get(AppMeta, _UNCOUNTED_KEY)
         before = {} if row is None else json.loads(row.value)
+        delay_row = session.get(AppMeta, _MISSING_DELAY_KEY)
+        delayed_before = {} if delay_row is None else json.loads(delay_row.value)
+        delayed = dict(delayed_before)
+        missing_now = {
+            member["username"] for member in occ["uncounted_members"] if member["status"] == MEMBER_MISSING
+        }
+        for username in list(delayed):
+            if username not in missing_now:
+                del delayed[username]
         noted: dict[str, str | None] = {}
         new = []
+        armed_delayed = False
         for member in occ["uncounted_members"]:
             username, status = member["username"], member["status"]
             if status == MEMBER_NEVER_COUNTED:
@@ -1250,9 +1283,20 @@ class AlarmEngine:
             notice = before.get(username)
             noted[username] = None if status != MEMBER_MISSING or notice == dropped else notice
             if status == MEMBER_MISSING and noted[username] is None:
+                if username in delayed:
+                    if not auto and not armed:
+                        del delayed[username]
+                    elif armed or blocked is not None or now >= delayed[username]:
+                        if armed and not auto:
+                            armed_delayed = True
+                        del delayed[username]
+                    else:
+                        if delayed[username] - now > MEMBER_MISSING_DELAY_S:
+                            delayed[username] = now + MEMBER_MISSING_DELAY_S
+                        continue
                 new.append(username)
         unsent = session.get(AppMeta, _NOTICE_KEYS[PUSH_MEMBER_MISSING])
-        if not auto:
+        if not auto and not armed_delayed:
             noted.update(dict.fromkeys(new, ""))
         elif blocked is not None:
             noted.update(dict.fromkeys(new, blocked))
@@ -1261,8 +1305,13 @@ class AlarmEngine:
             waiting = [] if unsent is None else [name for name, notice in noted.items() if notice == unsent.value]
             notice = self._queue_notice(session, PUSH_MEMBER_MISSING)
             noted.update(dict.fromkeys([*new, *waiting], notice))
-        if unsent is not None and (not auto or unsent.value not in noted.values()):
+        if unsent is not None and (not (auto or armed) or unsent.value not in noted.values()):
             session.delete(unsent)
+        if delayed != delayed_before:
+            if delayed:
+                session.merge(AppMeta(key=_MISSING_DELAY_KEY, value=json.dumps(delayed)))
+            elif delay_row is not None:
+                session.delete(delay_row)
         if noted != before:
             session.merge(AppMeta(key=_UNCOUNTED_KEY, value=json.dumps(noted)))
 
@@ -1397,6 +1446,33 @@ class AlarmEngine:
             ]
         return {"devices": devices, "silent_device_threshold_s": silent_s}
 
+    def list_own_devices(self, username: str) -> dict:
+        """Read one member's own enrolled presence devices: name, counted flag, and end date only (#555)."""
+        from .budget.device_token import _issued_mask
+
+        now = self._clock()
+        with self._factory().begin() as session:
+            session.execute(text("BEGIN"))
+            silent_s = session.scalar(select(AlarmSettings.silent_device_threshold_s)) or DEFAULT_SILENT_DEVICE_S
+            phase = authz.require_supported_policy_phase(session)
+            devices = []
+            for row, token in session.execute(
+                _presence_enrollments(phase).where(AlarmPresence.username == username)
+                .order_by(AlarmPresence.device_id)
+            ):
+                ends_at = credential_ends_at(token)
+                devices.append({
+                    "device_name": token.device_name,
+                    "counted": (
+                        device_token_live(token, now)
+                        and PERMISSION_REPORT in _issued_mask(token)
+                        and not device_inactive(row, token, now, silent_s)
+                    ),
+                    "credential_ends_at": ends_at,
+                    "credential_ending": ends_at - now <= max(CREDENTIAL_WARNING_DAYS) * 86400,
+                })
+        return {"own_only": True, "devices": devices}
+
     def remove_device(
         self, device_id: str, actor: str, check: "Callable[[object], None] | None" = None,
     ) -> dict:
@@ -1527,7 +1603,7 @@ class AlarmEngine:
             if withdrawn:
                 session.flush()
                 _phone_drops_out(session, username, auto_armed=_auto_armed(armed_before, mode_row),
-                                 by_phone=True, now=now)
+                                 by_phone=True, now=now, armed=bool(armed_before))
                 armed, _occ, _settings, _mode = self._settle(session, now)
                 _note_armed_at(session, self._clock, before=armed_before, armed=armed)
                 cancelled = self._cancel_pending_locked(session, armed=armed_before and armed)

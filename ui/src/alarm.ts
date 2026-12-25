@@ -1,7 +1,7 @@
 import type {
   AlarmAckAllResult,
   AlarmAckResult,
-  AlarmDevicesPage,
+  AlarmDevicesResponse,
   AlarmDeviceUnenrollResult,
   AlarmEventRecord,
   AlarmEventsPage,
@@ -9,6 +9,7 @@ import type {
   AlarmMemberLeaveOutResult,
   AlarmMemberPresence,
   AlarmModeResult,
+  AlarmOwnPresenceDevice,
   AlarmPresenceDevice,
   AlarmSensor,
   AlarmSettings,
@@ -51,8 +52,8 @@ export interface AlarmApi {
   fetchEvents: (limit?: number, cursor?: string) => Promise<AlarmEventsPage | null>;
   ackEvent: (id: string) => Promise<AlarmAckResult | AlarmRateLimit | null>;
   ackAllEvents: (through: string) => Promise<AlarmAckAllResult | AlarmRateLimit | null>;
-  /** Contract 0.94.0 presence-device management; the section is omitted without both. */
-  fetchDevices?: () => Promise<AlarmDevicesPage | null>;
+  /** Contract 0.94.0 presence-device management; from 0.127.0 also read-only own phones for members. */
+  fetchDevices?: () => Promise<AlarmDevicesResponse | null>;
   unenrollDevice?: (deviceId: string) => Promise<AlarmDeviceUnenrollResult | null>;
   /** Contract 0.104.0: let Auto arm without a member who is no longer counted, or take that back. */
   leaveMemberOut?: (username: string, leftOut: boolean) => Promise<AlarmMemberLeaveOutResult | null>;
@@ -328,10 +329,11 @@ class AlarmActivity {
 export function mountAlarm(
   els: AlarmEls,
   api: AlarmApi,
-  { canControl, canManage, canViewSettings = canManage }: {
+  { canControl, canManage, canViewSettings = canManage, canViewOwnDevices = false }: {
     canControl: boolean;
     canManage: boolean;
     canViewSettings?: boolean;
+    canViewOwnDevices?: boolean;
   },
 ): AlarmHandle {
   const showSettings = canManage || canViewSettings;
@@ -495,7 +497,9 @@ export function mountAlarm(
   loadMore.hidden = true;
   const devicesApi = canManage && api.fetchDevices !== undefined && api.unenrollDevice !== undefined
     ? { fetch: api.fetchDevices, unenroll: api.unenrollDevice }
-    : null;
+    : canViewOwnDevices && api.fetchDevices !== undefined
+      ? { fetch: api.fetchDevices, unenroll: undefined }
+      : null;
   const confirm = api.confirm ?? ((message: string): boolean => window.confirm(message));
   const devicesSection = el("section", "alarm-devices");
   const devicesTitle = el("h3");
@@ -1149,6 +1153,25 @@ export function mountAlarm(
     return removeButtons().find((button) => button.closest<HTMLElement>(".alarm-device")?.dataset.id === deviceId);
   }
 
+  function ownDeviceRow(device: AlarmOwnPresenceDevice): HTMLLIElement {
+    const row = el("li", "alarm-device");
+    row.dataset.silent = device.counted ? "false" : "true";
+    const name = el("bdi", "alarm-device-name");
+    name.textContent = device.device_name;
+    row.append(name, deviceTime("alarm-device-ends", "alarm.devices.endsAt", device.credential_ends_at));
+    if (device.credential_ending) {
+      const badge = el("span", "alarm-device-ending");
+      badge.textContent = t("alarm.devices.pairAgain");
+      row.appendChild(badge);
+    }
+    if (!device.counted) {
+      const badge = el("span", "alarm-device-silent");
+      badge.textContent = t("alarm.devices.silent");
+      row.appendChild(badge);
+    }
+    return row;
+  }
+
   function paintDevices(devices: AlarmPresenceDevice[]): void {
     // Keep unchanged rows, so clicks and focus survive a reload that brings nothing new.
     const key = JSON.stringify(devices);
@@ -1162,6 +1185,15 @@ export function mountAlarm(
     if (focused !== undefined) (rowButton(focusedId) ?? devicesRefresh).focus();
   }
 
+  function paintOwnDevices(devices: AlarmOwnPresenceDevice[]): void {
+    const key = JSON.stringify({ own_only: true, devices });
+    if (key === devicesPaintKey) return;
+    devicesPaintKey = key;
+    shownDevices = [];
+    devicesList.replaceChildren(...devices.map(ownDeviceRow));
+    devicesEmpty.hidden = devices.length !== 0;
+  }
+
   function setRemoving(active: boolean): void {
     removing = active;
     for (const button of removeButtons()) button.disabled = active;
@@ -1170,7 +1202,7 @@ export function mountAlarm(
   async function refreshDevices(): Promise<void> {
     if (stopped || devicesApi === null) return;
     const gen = ++devicesGen;
-    let page: AlarmDevicesPage | null;
+    let page: AlarmDevicesResponse | null;
     try {
       page = await devicesApi.fetch();
     } catch (err) {
@@ -1187,11 +1219,13 @@ export function mountAlarm(
     }
     devicesStatus.textContent = "";
     devicesStatus.className = "status";
-    paintDevices(page.devices);
+    if ("own_only" in page) paintOwnDevices(page.devices);
+    else paintDevices(page.devices);
   }
 
   async function unenroll(device: AlarmPresenceDevice): Promise<void> {
-    if (devicesApi === null || stopped || removing) return;
+    if (devicesApi?.unenroll === undefined || stopped || removing) return;
+    const doUnenroll = devicesApi.unenroll;
     const question = t("alarm.devices.unenrollConfirm", { device: device.device_name, user: device.username });
     // Always warn: occupancy can change between the last reload and the write.
     if (!confirm(`${question}\n\n${t("alarm.devices.unenrollArmWarning")}`)) return;
@@ -1199,7 +1233,7 @@ export function mountAlarm(
     removalStatus.textContent = "";
     removalStatus.className = "status";
     setRemoving(true);
-    const result = await callApi("write", () => devicesApi.unenroll(device.device_id));
+    const result = await callApi("write", () => doUnenroll(device.device_id));
     if (isStopped()) return;
     // Released as soon as the write settles: a reload that hangs must not lock the other rows.
     setRemoving(false);

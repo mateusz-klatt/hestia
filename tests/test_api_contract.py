@@ -62,6 +62,40 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.128.0 (#555): members without system.manage_users read their own phones from GET /api/alarm/devices.
+        own_label = api_contract.ALARM_OWN_DEVICES_VERSION_LABEL
+        self.assertNotIn("alarm_own_devices", schemas["MeCapabilities"]["required"])
+        added = schemas["MeCapabilities"]["properties"].pop("alarm_own_devices")
+        self.assertNotIn("default", added)
+        self.assertIn(own_label, added["description"])
+        cap_header = paths["/api/me/capabilities"]["get"]["parameters"][0]
+        self.assertTrue(cap_header["description"].endswith(api_contract._ALARM_OWN_DEVICES_CAPABILITY_NOTE))
+        cap_header["description"] = cap_header["description"].removesuffix(api_contract._ALARM_OWN_DEVICES_CAPABILITY_NOTE)
+        dev_get = paths["/api/alarm/devices"]["get"]
+        self.assertTrue(dev_get["description"].endswith(api_contract._ALARM_OWN_DEVICES_NOTE))
+        dev_get["description"] = dev_get["description"].removesuffix(api_contract._ALARM_OWN_DEVICES_NOTE)
+        self.assertEqual(
+            dev_get["x-required-permission"],
+            "alarm.control + system.manage_users or alarm.view or presence.report",
+        )
+        dev_get["x-required-permission"] = "alarm.control + system.manage_users"
+        self.assertEqual(
+            dev_get["responses"]["200"]["content"]["application/json"]["schema"],
+            {"anyOf": [
+                {"$ref": "#/components/schemas/AlarmDevicesPage"},
+                {"$ref": "#/components/schemas/AlarmOwnDevicesPage"},
+            ]},
+        )
+        dev_get["responses"]["200"]["content"]["application/json"]["schema"] = {
+            "$ref": "#/components/schemas/AlarmDevicesPage",
+        }
+        del schemas["AlarmOwnPresenceDevice"], schemas["AlarmOwnDevicesPage"]
+        self.assertIn("90 days", schemas["AlarmPresenceDevice"]["properties"]["credential_ends_at"]["description"])
+        schemas["AlarmPresenceDevice"]["properties"]["credential_ends_at"]["description"] = (
+            "Epoch seconds of the credential's hard limit, which neither use nor rotation extends. After it the "
+            "device can report only with a new credential: unpair it and pair it again. "
+            f"Omitted before {api_contract.ALARM_CREDENTIAL_VERSION_LABEL}."
+        )
         # 0.127.0 (#578): the receipts of given bank entries.
         listing = schemas["BudgetReceiptListRequest"]
         self.assertNotIn("row_keys", listing.get("required", []))

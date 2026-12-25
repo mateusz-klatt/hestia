@@ -357,7 +357,11 @@ PHONE_RENEWAL_RETRY_VERSION = tuple(int(part) for part in PHONE_RENEWAL_RETRY_VE
 #          budget.receipts.match. Negotiated via X-Hestia-Contract-Version. No migration.
 RECEIPTS_BY_ROW_KEYS_VERSION_LABEL = "0.127.0"
 RECEIPTS_BY_ROW_KEYS_VERSION = tuple(int(part) for part in RECEIPTS_BY_ROW_KEYS_VERSION_LABEL.split("."))
-CONTRACT_VERSION = RECEIPTS_BY_ROW_KEYS_VERSION_LABEL
+# 0.128.0: members without system.manage_users may read their own phones from GET /api/alarm/devices (#555).
+#          GET /api/me/capabilities adds alarm_own_devices. Negotiated. No migration.
+ALARM_OWN_DEVICES_VERSION_LABEL = "0.128.0"
+ALARM_OWN_DEVICES_VERSION = tuple(int(part) for part in ALARM_OWN_DEVICES_VERSION_LABEL.split("."))
+CONTRACT_VERSION = ALARM_OWN_DEVICES_VERSION_LABEL
 _AUTOMATION_VERSION_DESC = (
     "An opaque digest of the rule, for expected_version. Omitted before "
     f"{AUTOMATION_VERSION_VERSION_LABEL} in X-Hestia-Contract-Version.")
@@ -370,6 +374,11 @@ _PHONE_RENEWAL_RETRY_NOTE = (
     f" From {PHONE_RENEWAL_RETRY_VERSION_LABEL}, retrying a lost renewal answer rotates the unused successor in place.")
 _PHONE_RENEWAL_RETRY_FEATURE_NOTE = (
     f" Request device_token_renewal_retry from {PHONE_RENEWAL_RETRY_VERSION_LABEL} in the same way.")
+_ALARM_OWN_DEVICES_CAPABILITY_NOTE = (
+    f" Request alarm_own_devices from {ALARM_OWN_DEVICES_VERSION_LABEL} in the same way.")
+_ALARM_OWN_DEVICES_NOTE = (
+    f" From {ALARM_OWN_DEVICES_VERSION_LABEL}, a member with alarm.view or presence.report (outside the legacy "
+    "policy phase) receives only their own phones as AlarmOwnDevicesPage.")
 _MONTH_FORECAST_NOTE = (
     f" From {MONTH_FORECAST_VERSION_LABEL}, X-Hestia-Contract-Version adds forecast to the current month: what will be "
     "left of the budget when the month ends, and what can go to savings. pace stays as it was for older clients.")
@@ -1349,9 +1358,9 @@ class AlarmPresenceDevice(BaseModel):
     )]
     credential_ends_at: Annotated[float, Field(
         default=None, json_schema_extra=_OMIT,
-        description="Epoch seconds of the credential's hard limit, which neither use nor rotation extends. After it the "
-                    "device can report only with a new credential: unpair it and pair it again. "
-                    f"Omitted before {ALARM_CREDENTIAL_VERSION_LABEL}.",
+        description="Epoch seconds of the earlier of the credential's sliding limit (90 days without use) and hard "
+                    "limit (180 days). After it the device can report only with a new credential: unpair it and pair "
+                    f"it again. Omitted before {ALARM_CREDENTIAL_VERSION_LABEL}.",
     )] = None
     credential_ending: Annotated[bool, Field(
         default=None, json_schema_extra=_OMIT,
@@ -1364,6 +1373,22 @@ class AlarmDevicesPage(BaseModel):
     model_config = _READ
     devices: list[AlarmPresenceDevice]
     silent_device_threshold_s: int
+
+
+class AlarmOwnPresenceDevice(BaseModel):
+    """One of the signed-in member's own enrolled presence devices (contract 0.127.0)."""
+
+    model_config = _READ
+    device_name: str
+    counted: bool
+    credential_ends_at: float
+    credential_ending: bool
+
+
+class AlarmOwnDevicesPage(BaseModel):
+    model_config = _READ
+    own_only: Literal[True]
+    devices: list[AlarmOwnPresenceDevice]
 
 
 class AlarmDeviceUnenrollRequest(BaseModel):
@@ -1478,7 +1503,8 @@ _ALARM_MODELS = (
     AlarmSettings, AlarmEventsPage, AlarmOk, AlarmPresenceResult, AlarmModeResult,
     AlarmSettingsResult, AlarmAckResult, AlarmAckAllRequest, AlarmAckAllResult,
     AlarmPushRegisterRequest, AlarmPushUnregisterRequest,
-    AlarmPresenceDevice, AlarmDevicesPage, AlarmDeviceUnenrollRequest, AlarmDeviceUnenrollResult,
+    AlarmPresenceDevice, AlarmDevicesPage, AlarmOwnPresenceDevice, AlarmOwnDevicesPage,
+    AlarmDeviceUnenrollRequest, AlarmDeviceUnenrollResult,
     AlarmPresenceWithdrawal, AlarmUncountedMember, AlarmMemberLeaveOutRequest, AlarmMemberLeaveOutResult,
     AlarmPresenceSpan, AlarmPresenceHistoryPerson, AlarmPresenceHistory, AlarmPresenceHistoryConsent,
 )
@@ -1674,6 +1700,11 @@ class MeCapabilities(BaseModel):
         description="Delegated budget.* grants on the actor's sole target ledger, or null. Sent only when "
                     "X-Hestia-Contract-Version is 0.87.0 or later; older or absent versions omit the key.",
     )] = None
+    alarm_own_devices: Annotated[bool, Field(
+        default=False, json_schema_extra=_OMIT,
+        description="Whether GET /api/alarm/devices answers this session with at least its own enrolled presence "
+                    f"devices. Sent only from {ALARM_OWN_DEVICES_VERSION_LABEL}.",
+    )] = False
 
 
 class AuthFeatures(BaseModel):
@@ -6761,7 +6792,7 @@ def build_openapi() -> dict:
                     "summary": "Enrolled presence devices with last report and silent flag",
                     "description": "Requires a session with alarm.control and system.manage_users. "
                     "Includes silent enrollments. "
-                    f"Available from {ALARM_DEVICES_VERSION_LABEL}.",
+                    f"Available from {ALARM_DEVICES_VERSION_LABEL}." + _ALARM_OWN_DEVICES_NOTE,
                     "parameters": [{
                         "name": "X-Hestia-Contract-Version", "in": "header", "required": True,
                         "schema": {"type": "string"}, "description": f"At least {ALARM_DEVICES_VERSION_LABEL}.",
@@ -6769,7 +6800,9 @@ def build_openapi() -> dict:
                     "responses": {
                         "200": {"description": "enrolled devices",
                                 "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-store"}}},
-                                "content": {_APP_JSON: {"schema": _ref("AlarmDevicesPage")}}},
+                                "content": {_APP_JSON: {"schema": {
+                                    "anyOf": [_ref("AlarmDevicesPage"), _ref("AlarmOwnDevicesPage")],
+                                }}}},
                         "400": {"description": "invalid contract version", **err},
                         "401": {"description": "authentication required", **err},
                         "403": {"description": "permission denied", **err},
@@ -6973,7 +7006,8 @@ def build_openapi() -> dict:
                     "parameters": [{
                         "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
                         "description": "Request delegated_budget from 0.87.0. An omitted, invalid, or unsupported "
-                                       "version omits the field." + _DELEGATED_EDIT_NOTES["capabilities"],
+                                       "version omits the field." + _DELEGATED_EDIT_NOTES["capabilities"]
+                                       + _ALARM_OWN_DEVICES_CAPABILITY_NOTE,
                         "schema": contract_version_schema,
                     }],
                     "responses": {

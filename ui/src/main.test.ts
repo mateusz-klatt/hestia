@@ -178,6 +178,52 @@ it.each([
   expect(alarmRequests.some((path) => path.endsWith("/alarm/devices"))).toBe(manage);
 });
 
+it("loads own alarm devices when capabilities advertise alarm_own_devices", async () => {
+  vi.resetModules();
+  document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
+  const storage = new Map([["hestia.locale", "en"], ["hestia.view", "rooms"]]);
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => { storage.set(key, value); },
+  });
+  vi.spyOn(window, "setInterval").mockReturnValue(0);
+  vi.stubGlobal("EventSource", EventTarget);
+  vi.stubGlobal("fetch", (url: URL, init: RequestInit = {}) => {
+    const version = new Headers(init.headers).get("X-Hestia-Contract-Version");
+    if (url.pathname.endsWith("/whoami")) return Promise.resolve(Response.json({ user: "alex", role: "operator" }));
+    if (url.pathname.endsWith("/me/capabilities")) {
+      return Promise.resolve(Response.json({
+        user: "alex", actor_tag: "a".repeat(43), installation_permissions: ["alarm.view"],
+        own_budget: null, delegated_receipts: null, household_available: false,
+        ...(version === "0.127.0" ? { alarm_own_devices: true } : {}),
+      }));
+    }
+    if (url.pathname.endsWith("/alarm/status")) {
+      return Promise.resolve(Response.json({
+        mode: "auto", mode_set_by: null, mode_set_at: 0, effective_armed: false,
+        household: "occupied", members: [{ username: "alex", presence: "home" }], last_event: null,
+      }));
+    }
+    if (url.pathname.includes("/alarm/events")) {
+      return Promise.resolve(Response.json({ events: [], next_cursor: null }));
+    }
+    if (url.pathname.endsWith("/alarm/devices")) {
+      return Promise.resolve(Response.json({
+        own_only: true,
+        devices: [{ device_name: "Alex Phone", counted: true, credential_ends_at: 1_815_552_000, credential_ending: false }],
+      }));
+    }
+    return Promise.resolve(new Response(null, { status: 404 }));
+  });
+  await act(async () => {
+    await import("./main");
+    await vi.waitFor(() => {
+      expect(document.querySelector("#alarm-view .alarm-device-name")?.textContent).toBe("Alex Phone");
+    });
+  });
+  expect(document.querySelector("#alarm-view .alarm-device-remove")).toBeNull();
+});
+
 it.each([
   { role: "operator", permissions: ["system.manage_users"], showRefresh: false },
   { role: "operator", permissions: ["system.manage_users", "ioc.view"], showRefresh: true },

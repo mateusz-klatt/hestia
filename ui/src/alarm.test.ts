@@ -637,6 +637,39 @@ describe("mountAlarm", () => {
     expect(setMode).toHaveBeenCalledWith("armed");
   });
 
+  it("shows read-only own devices for a member without management rights", async () => {
+    const els = harness();
+    const fetchDevices = vi.fn(() => Promise.resolve({
+      own_only: true as const,
+      devices: [
+        {
+          device_name: "Phone A", counted: true,
+          credential_ends_at: 1_815_552_000, credential_ending: false,
+        },
+        {
+          device_name: "Phone B", counted: false,
+          credential_ends_at: 1_800_086_400, credential_ending: true,
+        },
+      ],
+    }));
+    mountAlarm(els, api({ fetchDevices }), {
+      canControl: false, canManage: false, canViewSettings: false, canViewOwnDevices: true,
+    });
+    await flush();
+    expect(fetchDevices).toHaveBeenCalledTimes(1);
+    const rows = [...els.panel.querySelectorAll(".alarm-device")];
+    expect(rows).toHaveLength(2);
+    expect(rows[0]?.textContent).toContain("Phone A");
+    expect(rows[0]?.querySelector(".alarm-device-silent")).toBeNull();
+    expect(rows[0]?.querySelector(".alarm-device-ending")).toBeNull();
+    expect(rows[0]?.querySelector(".alarm-device-remove")).toBeNull();
+    expect(rows[0]?.querySelector(".alarm-device-user")).toBeNull();
+    expect(rows[1]?.textContent).toContain("Phone B");
+    expect(rows[1]?.querySelector(".alarm-device-silent")?.textContent).toBe("Silent");
+    expect(rows[1]?.querySelector(".alarm-device-ending")?.textContent).toBe("Unpair and pair again");
+    expect(rows[1]?.querySelector(".alarm-device-remove")).toBeNull();
+  });
+
   it("shows presence device details and removes a device only after confirmation", async () => {
     const els = harness();
     const enrolled: AlarmDevicesPage["devices"] = [

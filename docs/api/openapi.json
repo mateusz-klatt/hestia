@@ -575,6 +575,57 @@
         "title": "AlarmOk",
         "type": "object"
       },
+      "AlarmOwnDevicesPage": {
+        "properties": {
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/AlarmOwnPresenceDevice"
+            },
+            "title": "Devices",
+            "type": "array"
+          },
+          "own_only": {
+            "const": true,
+            "title": "Own Only",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "own_only",
+          "devices"
+        ],
+        "title": "AlarmOwnDevicesPage",
+        "type": "object"
+      },
+      "AlarmOwnPresenceDevice": {
+        "description": "One of the signed-in member's own enrolled presence devices (contract 0.127.0).",
+        "properties": {
+          "counted": {
+            "title": "Counted",
+            "type": "boolean"
+          },
+          "credential_ending": {
+            "title": "Credential Ending",
+            "type": "boolean"
+          },
+          "credential_ends_at": {
+            "title": "Credential Ends At",
+            "type": "number"
+          },
+          "device_name": {
+            "title": "Device Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_name",
+          "counted",
+          "credential_ends_at",
+          "credential_ending"
+        ],
+        "title": "AlarmOwnPresenceDevice",
+        "type": "object"
+      },
       "AlarmPresenceDevice": {
         "description": "One enrolled presence device (contract 0.94.0). No coordinates; no credential material.",
         "properties": {
@@ -584,7 +635,7 @@
             "type": "boolean"
           },
           "credential_ends_at": {
-            "description": "Epoch seconds of the credential's hard limit, which neither use nor rotation extends. After it the device can report only with a new credential: unpair it and pair it again. Omitted before 0.107.0.",
+            "description": "Epoch seconds of the earlier of the credential's sliding limit (90 days without use) and hard limit (180 days). After it the device can report only with a new credential: unpair it and pair it again. Omitted before 0.107.0.",
             "title": "Credential Ends At",
             "type": "number"
           },
@@ -22961,6 +23012,11 @@
             ],
             "title": "Actor Tag"
           },
+          "alarm_own_devices": {
+            "description": "Whether GET /api/alarm/devices answers this session with at least its own enrolled presence devices. Sent only from 0.127.0.",
+            "title": "Alarm Own Devices",
+            "type": "boolean"
+          },
           "delegated_budget": {
             "anyOf": [
               {
@@ -24587,7 +24643,7 @@
   "paths": {
     "/api/alarm/devices": {
       "get": {
-        "description": "Requires a session with alarm.control and system.manage_users. Includes silent enrollments. Available from 0.94.0.",
+        "description": "Requires a session with alarm.control and system.manage_users. Includes silent enrollments. Available from 0.94.0. From 0.127.0, a member with alarm.view or presence.report (outside the legacy policy phase) receives only their own phones as AlarmOwnDevicesPage.",
         "operationId": "listAlarmPresenceDevices",
         "parameters": [
           {
@@ -24605,7 +24661,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AlarmDevicesPage"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AlarmDevicesPage"
+                    },
+                    {
+                      "$ref": "#/components/schemas/AlarmOwnDevicesPage"
+                    }
+                  ]
                 }
               }
             },
@@ -24661,7 +24724,7 @@
           }
         },
         "summary": "Enrolled presence devices with last report and silent flag",
-        "x-required-permission": "alarm.control + system.manage_users",
+        "x-required-permission": "alarm.control + system.manage_users or alarm.view or presence.report",
         "x-required-role": "admin"
       }
     },
@@ -41647,7 +41710,7 @@
         "operationId": "meCapabilities",
         "parameters": [
           {
-            "description": "Request delegated_budget from 0.87.0. An omitted, invalid, or unsupported version omits the field. From 0.95.0, delegated_budget adds can_edit and may list budget.edit.",
+            "description": "Request delegated_budget from 0.87.0. An omitted, invalid, or unsupported version omits the field. From 0.95.0, delegated_budget adds can_edit and may list budget.edit. Request alarm_own_devices from 0.127.0 in the same way.",
             "in": "header",
             "name": "X-Hestia-Contract-Version",
             "required": false,

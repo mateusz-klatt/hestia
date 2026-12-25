@@ -134,7 +134,7 @@ class DeviceEngineTests(unittest.TestCase):
         self.assertEqual(by_id["owner-iphone"], {
             "device_id": "owner-iphone", "username": "owner", "device_name": "Synthetic iPhone",
             "platform": "ios", "state": None, "last_seen_at": None, "enrolled_at": self.clock(),
-            "silent": False, "credential_ends_at": self.clock() + 10 ** 8, "credential_ending": False,
+            "silent": False, "credential_ends_at": self.clock() + 10 ** 7, "credential_ending": False,
         })
         self.assertIsNone(by_id["owner-tablet"]["platform"])
         self.assertEqual((by_id["spouse-pixel"]["platform"], by_id["spouse-pixel"]["state"],
@@ -291,7 +291,7 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
             ("POST", api_contract.ALARM_PUSH_PATH, registration, view, 200),
             ("DELETE", api_contract.ALARM_PUSH_PATH, {"device_install_id": registration["device_install_id"]}, view, 200),
             ("PUT", alarm.PATH_SETTINGS, {"entry_delay_s": 1}, manager, 200),
-            ("GET", alarm.PATH_DEVICES, None, manager, 200),
+            ("GET", alarm.PATH_DEVICES, None, view, 200),
             ("POST", alarm.PATH_DEVICES_UNENROLL, {"device_id": "missing"}, manager, 404),
             ("POST", alarm.PATH_MEMBERS_LEAVE_OUT, {"username": "missing", "left_out": True}, manager, 404),
         )
@@ -850,6 +850,88 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
             result = api_contract.AlarmSettingsResult.model_validate(await saved.json())
             self.assertEqual(result.silent_device_threshold_s, value)
         self.assertEqual((await (await self._list()).json())["silent_device_threshold_s"], 90 * DAY)
+
+    async def test_members_see_only_their_own_devices_from_0_127_0(self):
+        own_hdr = {"X-Hestia-Contract-Version": api_contract.ALARM_OWN_DEVICES_VERSION_LABEL}
+        admin_phone = self._hdt1()
+        with self.sessions.begin() as session:
+            session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
+            session.add(db.User(username="other", password_hash="unused", role="operator", disabled=False))
+            session.flush()
+            session.add(db.BudgetHouseholdMember(member_username="operator", owner="admin", grant_id="4" * 64))
+            session.add(db.PermissionGrant(username="operator", permission_id="budget.view", target_owner="admin"))
+            session.add(db.PermissionGrant(username="operator", permission_id=alarm.PERMISSION_VIEW))
+            session.add(db.PermissionGrant(username="other", permission_id=alarm.PERMISSION_REPORT))
+        op_store = device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=test_alarm_api.SECRET)
+        op_phone = op_store.exchange(
+            "operator", "Member Phone", generation=0, delegated=True, presence_opt_in=True,
+        )
+        # Another phone belonging to admin must not leak anywhere in operator's response.
+        self.assertNotEqual(op_phone["token_id"], admin_phone["token_id"])
+        # Capabilities advertise alarm_own_devices only from 0.127.0.
+        old_cap = await (await self.client.get("/api/me/capabilities", headers=self._h("operator", NEW))).json()
+        self.assertNotIn("alarm_own_devices", old_cap)
+        for user, expected in (("operator", True), ("other", True), ("viewer", False)):
+            cap = await (await self.client.get("/api/me/capabilities", headers=self._h(user, own_hdr))).json()
+            self.assertIs(cap.get("alarm_own_devices"), expected, user)
+        self.assertEqual((await self.client.get("/api/me/capabilities", headers=own_hdr)).status, 401)
+        with mock.patch.object(web, "_AUTH_ENABLED", False):
+            unauth_cap = await (await self.client.get("/api/me/capabilities", headers=own_hdr)).json()
+            self.assertIs(unauth_cap.get("alarm_own_devices"), False)
+        # Operator (alarm.view) gets only their own phone with minimal fields.
+        resp = await self._list("operator", own_hdr)
+        self.assertEqual(resp.status, 200, await resp.text())
+        self.assertEqual(resp.headers["Cache-Control"], "no-store")
+        body = await resp.json()
+        page = api_contract.AlarmOwnDevicesPage.model_validate(body)
+        self.assertTrue(page.own_only)
+        self.assertEqual(len(page.devices), 1)
+        row, = page.devices
+        self.assertEqual(row.device_name, "Member Phone")
+        self.assertTrue(row.counted)
+        self.assertNotIn(admin_phone["token_id"], json.dumps(body))
+        self.assertNotIn("admin", json.dumps(body))
+        self.assertNotIn("Vesta", json.dumps(body))
+        # Member with only presence.report also gets 200 with only their own phones (empty here).
+        other_resp = await self._list("other", own_hdr)
+        self.assertEqual(other_resp.status, 200)
+        self.assertEqual((await other_resp.json()), {"own_only": True, "devices": []})
+        # Viewer with neither permission gets 403.
+        self.assertEqual((await self._list("viewer", own_hdr)).status, 403)
+        # Device tokens and older versions stay 403.
+        self.assertEqual((await self.client.get(alarm.PATH_DEVICES, headers={
+            **self._auth_device(op_phone), **own_hdr})).status, 403)
+        self.assertEqual((await self._list("operator", NEW)).status, 403)
+        # Sliding limit earlier than hard limit drives credential_ends_at and credential_ending.
+        soon = web._now() + 5 * DAY
+        with self.sessions.begin() as session:
+            tok = session.get(db.BudgetReceiptDeviceToken, op_phone["token_id"])
+            tok.expires_at = soon
+            tok.hard_expires_at = soon + 100 * DAY
+        body = await (await self._list("operator", own_hdr)).json()
+        row, = api_contract.AlarmOwnDevicesPage.model_validate(body).devices
+        self.assertEqual((row.credential_ends_at, row.credential_ending), (soon, True))
+        # Manager still gets full AlarmDevicesPage at 0.127.0 with min(expires_at, hard_expires_at).
+        mgr = api_contract.AlarmDevicesPage.model_validate(await (await self._list("admin", own_hdr)).json())
+        self.assertEqual(len(mgr.devices), 2)
+        op_mgr_row = next(d for d in mgr.devices if d.device_id == op_phone["token_id"])
+        self.assertEqual((op_mgr_row.credential_ends_at, op_mgr_row.credential_ending), (soon, True))
+        # Legacy policy phase keeps non-admins refused.
+        with self.sessions.begin() as session:
+            session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_LEGACY
+        self.assertEqual((await self._list("operator", own_hdr)).status, 403)
+
+    async def test_devices_route_refuses_unauthenticated_and_auth_off_at_0_127_0(self):
+        own_hdr = {"X-Hestia-Contract-Version": api_contract.ALARM_OWN_DEVICES_VERSION_LABEL}
+        self.assertEqual((await self.client.get(alarm.PATH_DEVICES, headers=own_hdr)).status, 401)
+        with mock.patch.object(web, "_AUTH_ENABLED", False):
+            self.assertEqual((await self.client.get(alarm.PATH_DEVICES, headers=own_hdr)).status, 401)
+
+    async def test_devices_route_reports_incompatible_phase_as_503(self):
+        own_hdr = {"X-Hestia-Contract-Version": api_contract.ALARM_OWN_DEVICES_VERSION_LABEL}
+        with mock.patch.object(alarm, "manager_permitted", side_effect=authz.PolicyPhaseUnsupported("unsupported")):
+            self.assertEqual((await self._list("admin", own_hdr)).status, 503)
+
 
 if __name__ == "__main__":
     unittest.main()
