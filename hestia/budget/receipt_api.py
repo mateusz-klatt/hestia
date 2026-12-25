@@ -173,8 +173,11 @@ def _run(owner, operation, values, secret, device_id, actor=None, *,
     store = _store(secret, device_id, actor, extended_matching=extended_matching or operation == "confirm",
                    similar_amount_matching=similar_amount_matching, candidate_texts=include_candidate_texts)
     if operation == "parse-text":
-        return store.parse_text(owner, values["text"], source_kind=values["source_kind"], include_fx=include_fx,
-                                include_account_label=include_account_label)
+        result = store.parse_text(owner, values["text"], source_kind=values["source_kind"], include_fx=include_fx,
+                                  include_account_label=include_account_label)
+        if include_candidate_texts and result["candidates"]:
+            store.note_bank_text_read("parse_text")
+        return result
     if operation == "confirm":
         return store.confirm(owner, values, include_fx=include_fx)
     if operation == _ATTACH_EVIDENCE:
