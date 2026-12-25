@@ -6,6 +6,7 @@ import { t, tPlural } from "../../i18n";
 import type { BudgetApi, BudgetResult } from "../api";
 import { when } from "../model";
 import type { BudgetConnection } from "../model";
+import { StatusLine } from "../status_line";
 import { CategorySwatch } from "./category_badge";
 import { buildCategoryColors } from "./category_colors";
 import type { CategoryColorResolver } from "./category_colors";
@@ -271,9 +272,8 @@ export function InboxView({
           </span>
         </div>
       )}
-      {notice === null ? null : (
-        <p className="budget-notice" role={notice.kind === "error" ? "alert" : "status"}>{notice.text}</p>
-      )}
+      <StatusLine text={notice?.kind === "info" ? notice.text : null} />
+      {notice?.kind === "error" ? <p className="budget-notice" role="alert">{notice.text}</p> : null}
       {shown.state === "loading" ? <p className="budget-muted" role="status">{t("budget.inbox.loading")}</p> : null}
       {shown.state === "error" ? <p className="budget-notice" role="alert">{t("budget.inbox.error")}</p> : null}
       {data === null ? null : (

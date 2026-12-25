@@ -307,10 +307,13 @@ describe("InboxView", () => {
       await Promise.resolve();
     });
     await settle();
+    const region = host.querySelector('[role="status"]');
+    expect(region?.textContent).toBe("");
     await click(button("Mark all unread read"));
     const lastCall = api.markInbox.mock.calls.at(-1)?.[0];
     expect(lastCall?.items).toHaveLength(100);
-    expect(host.querySelector('[role="status"]')?.textContent).toContain("Marked 100 of 105 unread alerts");
+    expect(host.querySelector('[role="status"]')).toBe(region);
+    expect(region?.textContent).toContain("Marked 100 of 105 unread alerts");
   });
 
   it("invokes onAccessLoss barrier before generation check even when superseded or unmounted", async () => {
