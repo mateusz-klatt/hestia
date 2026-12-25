@@ -352,6 +352,45 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.engine.credential_warnings(), [])
         self.assertEqual(self._stored()[PHONE], {"told": [], "progress": None})
 
+    async def test_incomplete_progress_is_pruned_when_end_moves_out_and_kept_while_stage_is_due(self):
+        self._pair()
+        self._register("member", "p1")
+        self._register("member", "p2", SECOND)
+        self.replies["p2"] = 403
+        # Partial delivery leaves told=[] and progress set for stage 21.
+        await self._left(20 * DAY)
+        self.assertEqual(self.sent, [("p1", OWN)])
+        self.assertEqual(self._stored()[PHONE]["told"], [])
+        self.assertIsNotNone(self._stored()[PHONE]["progress"])
+        # Moving out to 60d left (e.g. renewal or clock rollback) prunes stale progress even though told is still [].
+        self.sent.clear()
+        self.clock.value = self.start + LIFE - 60 * DAY
+        self._restart()
+        self.assertEqual(self.engine.credential_warnings(), [])
+        self.assertIsNone(self._stored()[PHONE]["progress"])
+        # When stage 21 genuinely arrives again, p1 receives the new cycle's warning.
+        self.replies.clear()
+        await self._left(20 * DAY)
+        self.assertEqual(sorted(self.sent), [("p1", OWN), ("p2", OWN)])
+        # Stale managers_progress is pruned when moving out, while due member progress is preserved when only
+        # managers_told is pruned.
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=credential_warnings._KEY, value=json.dumps({
+                PHONE: {
+                    "told": [],
+                    "progress": [f"{PHONE}:21", self.clock(), ["p1-hash"]],
+                    "managers_told": [3],
+                    "managers_progress": [f"{PHONE}:3", self.clock(), []],
+                },
+            })))
+        self.clock.value = self.start + LIFE - 15 * DAY
+        self.engine.credential_warnings()
+        entry = self._stored()[PHONE]
+        self.assertEqual(entry["told"], [])
+        self.assertNotIn("managers_told", entry)
+        self.assertNotIn("managers_progress", entry)
+        self.assertEqual(entry["progress"][0], f"{PHONE}:21")
+
     async def test_a_warning_that_is_no_longer_true_is_not_sent_and_not_counted_as_told(self):
         self._pair()
         self._register("member", "first")

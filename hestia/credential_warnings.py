@@ -120,6 +120,12 @@ class CredentialWarning:
             session.merge(AppMeta(key=_KEY, value=json.dumps(kept)))
 
 
+def _progress_due(device_id: str, progress, due_stages: list[int]) -> bool:
+    return progress is None or any(
+        alarm.notice_base(progress[0]) == f"{device_id}:{stage}" for stage in due_stages
+    )
+
+
 def due(engine: alarm.AlarmEngine) -> list[CredentialWarning]:
     """The warnings still to be sent, at most one for each device: a later stage replaces an earlier one."""
     with engine._factory()() as session:
@@ -129,7 +135,7 @@ def due(engine: alarm.AlarmEngine) -> list[CredentialWarning]:
             session.execute(text("BEGIN IMMEDIATE"))
             stored = _stored(session)
             enrolled = set(session.scalars(select(AlarmPresence.device_id)))
-            for device_id, (active_told, active_managers_told) in pruned.items():
+            for device_id, (active_told, active_managers_told, due_stages) in pruned.items():
                 if device_id in stored:
                     entry = stored[device_id]
                     entry["told"] = active_told
@@ -137,22 +143,18 @@ def due(engine: alarm.AlarmEngine) -> list[CredentialWarning]:
                         entry["managers_told"] = active_managers_told
                     else:
                         entry.pop("managers_told", None)
-                    progress = entry["progress"]
-                    if progress is not None and not any(
-                        alarm.notice_base(progress[0]) == f"{device_id}:{stage}" for stage in active_told
-                    ):
+                    if not _progress_due(device_id, entry["progress"], due_stages):
                         entry["progress"] = None
-                    mgr_progress = entry.get("managers_progress")
-                    if mgr_progress is not None and not any(
-                        alarm.notice_base(mgr_progress[0]) == f"{device_id}:{stage}" for stage in active_managers_told
-                    ):
+                    if not _progress_due(device_id, entry.get("managers_progress"), due_stages):
                         entry.pop("managers_progress", None)
             kept = {device_id: entry for device_id, entry in stored.items() if device_id in enrolled}
             session.merge(AppMeta(key=_KEY, value=json.dumps(kept)))
     return warnings
 
 
-def _due(engine: alarm.AlarmEngine, session, *conditions) -> tuple[list[CredentialWarning], dict[str, tuple[list[int], list[int]]]]:
+def _due(
+    engine: alarm.AlarmEngine, session, *conditions,
+) -> tuple[list[CredentialWarning], dict[str, tuple[list[int], list[int], list[int]]]]:
     now = engine._clock()
     phase = authz.require_supported_policy_phase(session)
     silent_s = session.scalar(select(AlarmSettings.silent_device_threshold_s)) or alarm.DEFAULT_SILENT_DEVICE_S
@@ -163,16 +165,22 @@ def _due(engine: alarm.AlarmEngine, session, *conditions) -> tuple[list[Credenti
     ]
     stored = _stored(session)
     warnings = []
-    pruned: dict[str, tuple[list[int], list[int]]] = {}
+    pruned: dict[str, tuple[list[int], list[int], list[int]]] = {}
     last_stage = min(alarm.CREDENTIAL_WARNING_DAYS)
     for row, token in reporting:
         left = alarm.credential_ends_at(token) - now
         entry = stored.get(row.device_id, _NOTHING_TOLD)
+        due_stages = [stage for stage in alarm.CREDENTIAL_WARNING_DAYS if left <= stage * 86400]
         active_told = [stage for stage in entry["told"] if left <= stage * 86400]
         raw_managers_told = entry.get("managers_told", [])
         active_managers_told = [stage for stage in raw_managers_told if left <= stage * 86400]
-        if active_told != entry["told"] or active_managers_told != raw_managers_told:
-            pruned[row.device_id] = (active_told, active_managers_told)
+        if (
+            active_told != entry["told"]
+            or active_managers_told != raw_managers_told
+            or not _progress_due(row.device_id, entry["progress"], due_stages)
+            or not _progress_due(row.device_id, entry.get("managers_progress"), due_stages)
+        ):
+            pruned[row.device_id] = (active_told, active_managers_told, due_stages)
         days = next((days for days in alarm.CREDENTIAL_WARNING_DAYS if left <= days * 86400), None)
         if days is None or days in active_told or _replaced(row, token, reporting):
             continue
