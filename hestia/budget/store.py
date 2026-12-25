@@ -963,13 +963,13 @@ class BudgetStore:
             accounts = self._snapshot_accounts(session, row, snapshot, expected_selection=expected_selection)
             if snapshot.valid_until <= now:
                 raise BudgetStoreError("Bank session has expired")
+            stale_plan = planned_owner != row.owner or planned_stamp != _projection_stamp(session, row.owner)
             for error in snapshot.errors:
                 if error.code != "limit_exceeded":
                     raise BudgetStoreError("Invalid global acquisition failure")
                 account = accounts[error.identification_hash]
                 # A global resource cap can skip an account without any HTTP.
                 account.last_error = safe_error(error.code)
-            stale_plan = planned_owner != row.owner or planned_stamp != _projection_stamp(session, row.owner)
             completed, errors = 0, len(snapshot.errors)
             for observation in snapshot.accounts:
                 account = accounts[observation.identification_hash]

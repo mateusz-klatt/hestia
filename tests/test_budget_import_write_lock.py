@@ -167,6 +167,31 @@ class BankImportWriteLockTests(unittest.TestCase):
             self.assertEqual(upgraded_meta.source, "api")
             self.assertEqual(json.loads(upgraded_meta.provenance_json)["creditor_name"]["source"], "api")
 
+    def test_limit_exceeded_error_on_sibling_account_does_not_invalidate_unlocked_plan(self):
+        fixtures.prepare_selected(self.store, fixtures.configuration(accounts=("synthetic-hash", "second-hash")))
+        tx = fixtures.transaction("ref-1", amount="10.00")
+        base = self.snapshot_with_metadata([tx])
+        snapshot = SimpleNamespace(
+            valid_until=base.valid_until,
+            accounts=base.accounts,
+            errors=(SimpleNamespace(identification_hash="second-hash", code="limit_exceeded"),),
+            date_from=base.date_from,
+            date_to=base.date_to,
+        )
+        free_during_plan = []
+        real_plan = store_module._plan_account_import
+
+        def observe_plan(*args, **kwargs):
+            free_during_plan.append(self.write_lock_is_free())
+            return real_plan(*args, **kwargs)
+
+        with mock.patch.object(store_module, "_plan_account_import", observe_plan):
+            self.store.commit_snapshot("bank", snapshot)
+
+        self.assertEqual(free_during_plan, [True])
+        accounts = {row.identification_hash: row for row in self.rows(db.BudgetAccount)}
+        self.assertEqual(accounts["second-hash"].last_error, "limit_exceeded")
+
 
 if __name__ == "__main__":
     unittest.main()
