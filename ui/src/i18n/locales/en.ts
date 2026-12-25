@@ -886,6 +886,7 @@ const en = {
   "budget.receipts.autoAdvanceLabel": "Go to next after confirming",
   "budget.receipts.allConfirmed": "All confirmed.",
   "budget.receipts.refreshing": "Refreshing…",
+  "budget.receipts.dateAssumed": "The date could not be read, so today's date was filled in. Please check it.",
 
   "budget.consent.title": "Consent status & renewal overview",
   "budget.consent.intro": "Read-only summary of bank consent validity and stored authorization records. No remote closure, deletion or bank request runs here.",

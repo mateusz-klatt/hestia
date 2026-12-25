@@ -16474,6 +16474,11 @@
             ],
             "title": "Currency"
           },
+          "date_assumed": {
+            "description": "True when parse-text could not read a date and filled in today's date in Warsaw. Cleared when the receipt is confirmed or another date is saved. Hint only. From 0.131.0.",
+            "title": "Date Assumed",
+            "type": "boolean"
+          },
           "display_shop_name": {
             "anyOf": [
               {
@@ -24652,7 +24657,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.130.0"
+    "version": "0.131.0"
   },
   "openapi": "3.1.0",
   "paths": {

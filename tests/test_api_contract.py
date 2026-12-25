@@ -62,6 +62,13 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.131.0 (#565): date_assumed on BudgetReceiptDetail when parse-text filled in today's date.
+        assumed_label = api_contract.RECEIPT_DATE_ASSUMED_VERSION_LABEL
+        self.assertNotIn("date_assumed", schemas["BudgetReceiptDetail"]["required"])
+        added = schemas["BudgetReceiptDetail"]["properties"].pop("date_assumed")
+        self.assertNotIn("default", added)
+        self.assertIn(assumed_label, added["description"])
+        self.assertEqual(added["type"], "boolean")
         # 0.130.0 (#634): whether an account no longer exists at the bank.
         for name in ("BudgetAccount", "BudgetAccountChanged"):
             self.assertNotIn("closed", schemas[name]["required"])

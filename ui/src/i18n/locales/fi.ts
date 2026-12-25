@@ -863,6 +863,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.autoAdvanceLabel": "Siirry seuraavaan vahvistuksen jälkeen",
   "budget.receipts.allConfirmed": "Kaikki vahvistettu.",
   "budget.receipts.refreshing": "Päivitetään…",
+  "budget.receipts.dateAssumed": "Päivämäärää ei voitu lukea, joten tilalle täytettiin tämä päivä. Tarkista se.",
   "budget.consent.title": "Suostumusten tila & uusimisen yleiskatsaus",
   "budget.consent.intro": "Vain luettavissa oleva yhteenveto pankkisuostumusten voimassaolosta ja tallennetuista valtuutustiedoista. Tässä ei tehdä etäsulkemisia, poistoja tai pankkipyyntöjä.",
   "budget.consent.loading": "Ladataan suostumusten yleiskatsausta…",

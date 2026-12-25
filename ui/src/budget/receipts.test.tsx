@@ -1014,6 +1014,20 @@ describe("manual bank transaction picker", () => {
     else expect(text).toContain(`An unconfirmed draft is deleted automatically after ${day}`);
   });
 
+  it.each([
+    ["assumed draft date", { status: "draft", date_assumed: true }, true],
+    ["read draft date", { status: "draft", date_assumed: false }, false],
+    ["older server without date_assumed", { status: "draft" }, false],
+    ["confirmed receipt", { status: "confirmed", date_assumed: true }, false],
+  ] as const)("warns about an assumed date only on an unconfirmed draft: %s", async (_, changes, shown) => {
+    const detail = receiptDetail({ ...changes });
+    await renderReceipts(fakeClients([detail], detail));
+    await click(openDetailButton(0));
+    const text = dialog().textContent;
+    if (shown) expect(text).toContain("The date could not be read, so today's date was filled in. Please check it.");
+    else expect(text).not.toContain("The date could not be read");
+  });
+
   it("knows how long the server keeps a draft", async () => {
     const fsModule = "node:fs";
     const { readFileSync } = (await import(/* @vite-ignore */ fsModule)) as {

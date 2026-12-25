@@ -864,6 +864,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.autoAdvanceLabel": "Téigh go dtí an chéad cheann eile tar éis deimhniú",
   "budget.receipts.allConfirmed": "Deimhníodh gach ceann.",
   "budget.receipts.refreshing": "Ag athnuachan…",
+  "budget.receipts.dateAssumed": "Níorbh fhéidir an dáta a léamh, mar sin líonadh dáta an lae inniu isteach. Seiceáil é, le do thoil.",
   "budget.consent.title": "Forbhreathnú ar stádas toilithe & athnuachan",
   "budget.consent.intro": "Achoimre inléite amháin ar bhailíocht toilithe bainc agus ar thaifid údaraithe stóráilte. Ní dhéantar ciandúnadh, scriosadh ná iarratas bainc anseo.",
   "budget.consent.loading": "Forbhreathnú toilithe á lódáil…",

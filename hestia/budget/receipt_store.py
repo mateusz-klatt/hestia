@@ -1224,7 +1224,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
 
     def __init__(self, sessions, *, clock, cursor_secret, device_id=None, actor=None,
                  ref_hmac_secret=None, card_accounts=None, extended_matching=True, similar_amount_matching=False,
-                 candidate_texts=False):
+                 candidate_texts=False, include_date_assumed=False):
         super().__init__(sessions, clock=clock, cursor_secret=cursor_secret)
         self._device_id = device_id
         self._session_actor = actor
@@ -1236,6 +1236,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
         self._extended_matching = extended_matching
         self._similar_amount_matching = similar_amount_matching
         self._candidate_texts = candidate_texts
+        self._include_date_assumed = include_date_assumed
         self._ref_hmac_secret = ref_hmac_secret
         self._card_accounts = (
             normalize_card_accounts(card_accounts, allow_tuples=True) if card_accounts is not None else {}
@@ -1402,6 +1403,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
         detail = {**self._summary(session, row, group_link=group_link, now=now),
                   "lines": [_line_dict(line) for line in lines],
                   "payment_evidence": payment_evidence}
+        if self._include_date_assumed:
+            detail["date_assumed"] = bool(row.date_assumed)
         if row.gmail_review_reason is not None and row.status == "needs_review":
             detail["review_reason"] = row.gmail_review_reason
         if self._extended_matching and self._match_allowed and row.status == "confirmed":
@@ -1554,12 +1557,13 @@ class BudgetReceiptStore(BudgetHTTPStore):
         ):
             raise ReceiptError("budget_receipt_quota_exceeded", 413)
 
-    def _new_draft(self, session, owner, identifier, values, source_kind, now):
+    def _new_draft(self, session, owner, identifier, values, source_kind, now, *, date_assumed=False):
         row = Receipt(
             id=identifier, owner=owner, submitted_by=self._session_actor,
             shop_id=self._shop_id(session, owner, values),
             raw_shop_name=values["raw_shop_name"], raw_nip=values["raw_nip"],
             receipt_kind=values["receipt_kind"], receipt_date=values["receipt_date"],
+            date_assumed=bool(date_assumed),
             receipt_time=values["receipt_time"], total_amount=values["total_amount"],
             currency=values["currency"], payment_method=values["payment_method"], status="draft",
             source_kind=source_kind, image_relpath=None, image_expires_at=None,
@@ -1625,7 +1629,8 @@ class BudgetReceiptStore(BudgetHTTPStore):
         if stored_kind is None:
             raise ReceiptError()
         parsed = parse_receipt(text)
-        if parsed["receipt_date"] is None:
+        date_assumed = parsed["receipt_date"] is None
+        if date_assumed:
             # Matching and saving both need a date. The reader sees this one in the draft and can correct it.
             parsed["receipt_date"] = datetime.fromtimestamp(self._now(), _WARSAW).date().isoformat()
         with self.sessions() as session:
@@ -1643,7 +1648,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             now = self._now()
             self._purge(session, owner, now)
             self._check_draft_quota(session, owner, now)
-            row = self._new_draft(session, owner, identifier, parsed, stored_kind, now)
+            row = self._new_draft(session, owner, identifier, parsed, stored_kind, now, date_assumed=date_assumed)
             if self._match_allowed and candidates and candidates[0].get("match_rule") == "rounded_up":
                 # A concurrent parse may have inserted a competing receipt since the read snapshot.
                 candidates = self._candidates(
@@ -2602,6 +2607,7 @@ class BudgetReceiptStore(BudgetHTTPStore):
             for key in ("raw_shop_name", "raw_nip", "receipt_kind", "receipt_date", "receipt_time",
                         "total_amount", "currency", "payment_method"):
                 setattr(row, key, effective[key])
+            row.date_assumed = False
             if effective["lines"] is not None:
                 session.execute(delete(Line).where(Line.receipt_id == row.id, Line.owner == owner))
                 for line in effective["lines"]:

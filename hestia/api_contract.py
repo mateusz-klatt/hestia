@@ -368,7 +368,11 @@ CREDENTIAL_RENEW_LIMIT_VERSION = tuple(int(part) for part in CREDENTIAL_RENEW_LI
 # 0.130.0: ``closed`` on the bank accounts (#634): an account that no longer exists at the bank. Negotiated. No migration.
 ACCOUNT_CLOSED_VERSION_LABEL = "0.130.0"
 ACCOUNT_CLOSED_VERSION = tuple(int(part) for part in ACCOUNT_CLOSED_VERSION_LABEL.split("."))
-CONTRACT_VERSION = ACCOUNT_CLOSED_VERSION_LABEL
+# 0.131.0: ``date_assumed`` on a receipt detail (including parse-text's draft) when no date could be read and today's
+#          date in Warsaw was filled in (#565). Negotiated via X-Hestia-Contract-Version. (Migration 0065.)
+RECEIPT_DATE_ASSUMED_VERSION_LABEL = "0.131.0"
+RECEIPT_DATE_ASSUMED_VERSION = tuple(int(part) for part in RECEIPT_DATE_ASSUMED_VERSION_LABEL.split("."))
+CONTRACT_VERSION = RECEIPT_DATE_ASSUMED_VERSION_LABEL
 _AUTOMATION_VERSION_DESC = (
     "An opaque digest of the rule, for expected_version. Omitted before "
     f"{AUTOMATION_VERSION_VERSION_LABEL} in X-Hestia-Contract-Version.")
@@ -5052,6 +5056,12 @@ class BudgetReceiptDetail(BudgetReceiptSummary):
     fx_link: Annotated[BudgetReceiptFx | None, Field(
         default=None, json_schema_extra=_OMIT, description="Explicitly accepted FX link evidence from 0.70.0.",
     )] = None
+    date_assumed: Annotated[bool, Field(
+        default=False, json_schema_extra=_OMIT,
+        description="True when parse-text could not read a date and filled in today's date in Warsaw. Cleared when "
+                    f"the receipt is confirmed or another date is saved. Hint only. From "
+                    f"{RECEIPT_DATE_ASSUMED_VERSION_LABEL}.",
+    )] = False
 
 
 class BudgetReceiptCandidate(BaseModel):

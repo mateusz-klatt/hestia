@@ -863,6 +863,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.autoAdvanceLabel": "Prijeđi na sljedeći nakon potvrde",
   "budget.receipts.allConfirmed": "Sve je potvrđeno.",
   "budget.receipts.refreshing": "Osvježavanje…",
+  "budget.receipts.dateAssumed": "Datum nije bilo moguće očitati, pa je upisan današnji datum. Provjerite ga.",
   "budget.consent.title": "Pregled stanja i obnove privola",
   "budget.consent.intro": "Pregled valjanosti privola banci i spremljenih zapisa autorizacije samo za čitanje. Ovdje se ne pokreću udaljeno zatvaranje, brisanje ni zahtjevi banci.",
   "budget.consent.loading": "Učitavanje pregleda privola…",

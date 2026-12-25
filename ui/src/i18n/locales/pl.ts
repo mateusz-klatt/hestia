@@ -867,6 +867,7 @@ const pl: Partial<Messages> = {
   "budget.receipts.autoAdvanceLabel": "Przejdź do następnego po zatwierdzeniu",
   "budget.receipts.allConfirmed": "Wszystko zatwierdzone.",
   "budget.receipts.refreshing": "Odświeżanie…",
+  "budget.receipts.dateAssumed": "Nie udało się odczytać daty, więc wpisano dzisiejszą. Sprawdź ją.",
 
   "budget.consent.title": "Stan zgód i przypomnienia o odnowieniu",
   "budget.consent.intro": "Wyłącznie podgląd ważności zgód bankowych oraz zapisanych prób autoryzacji. Nie zamyka sesji w banku, niczego nie usuwa i nie wysyła żądań do banku.",

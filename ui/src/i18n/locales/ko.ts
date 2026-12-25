@@ -864,6 +864,7 @@ const messages: Partial<Messages> = {
   "budget.receipts.autoAdvanceLabel": "확정 후 다음으로 이동",
   "budget.receipts.allConfirmed": "모두 확정되었습니다.",
   "budget.receipts.refreshing": "새로고침 중…",
+  "budget.receipts.dateAssumed": "날짜를 읽을 수 없어 오늘 날짜로 입력되었습니다. 확인해 주세요.",
   "budget.consent.title": "동의 상태 및 갱신 개요",
   "budget.consent.intro": "은행 동의 유효 기간과 저장된 인증 기록의 읽기 전용 요약입니다. 여기에서는 원격 종료, 삭제 또는 은행 요청을 실행하지 않습니다.",
   "budget.consent.loading": "동의 개요 불러오는 중…",
