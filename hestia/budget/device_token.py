@@ -878,9 +878,10 @@ class DeviceTokenStore:
         rotation of the successor clears ``renewed_to_id``. An ended presence-only phone calling without
         ``presence_opt_in`` also drops its enrollment before answering 403 ``budget_forbidden``.
 
-        ``extend_hard_ttl`` is set only when the request negotiated 0.128.0 (#552). Rotating a live credential
-        together with a verified native session starts its 180-day hard limit anew from the renewal time (nothing
-        of the old term is added) and records the old and new end dates in the device audit.
+        ``extend_hard_ttl`` is set only when the request negotiated 0.129.0 (#552). Rotating a live credential
+        together with a verified native session (that does not predate an owner's revoke) starts its 180-day hard
+        limit anew from the renewal time (nothing of the old term is added) and records the old and new end dates
+        in the device audit under ``receipt_device_renew`` (leaving the owner's "new device" alert visible).
         """
         result = self._exchange(
             actor, name, prior_token, generation=generation, jti=jti, session_expires_at=session_expires_at,

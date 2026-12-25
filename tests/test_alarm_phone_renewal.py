@@ -603,7 +603,7 @@ class PhoneHardLimitRenewalTests(unittest.IsolatedAsyncioTestCase):
         with self.sessions() as session:
             return session.get(db.BudgetReceiptDeviceToken, device["token_id"])
 
-    async def test_features_advertise_hard_ttl_renewal_only_from_0_128_0(self):
+    async def test_features_advertise_hard_ttl_renewal_only_from_0_129_0(self):
         async def feature(version):
             response = await self.client.get("/api/auth/features", headers={"X-Hestia-Contract-Version": version})
             payload = await response.json()
@@ -614,7 +614,7 @@ class PhoneHardLimitRenewalTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.dict("os.environ", {device_token.FLAG: "0"}):
             self.assertIs(await feature(self.RENEW_LIMIT), False)
 
-    async def test_live_rotation_under_0_128_0_resets_hard_limit_audits_and_resets_warnings(self):
+    async def test_live_rotation_under_0_129_0_resets_hard_limit_audits_and_resets_warnings(self):
         from hestia import credential_warnings
 
         now = web._now()
