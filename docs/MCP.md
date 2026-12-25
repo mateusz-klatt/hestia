@@ -392,8 +392,9 @@ devices of an unknown type and everything that the alarm uses, also for an admin
 > tell the difference.
 
 - **A target state, not "switch over".** `device_set` takes one device and the state it should have, so a repeated
-  call does no harm. A double switch requires `channel`, and a light or plug whose channels and own state Hestia has
-  not heard yet is refused (`not_supported`) so a double switch is never switched as a whole. `level` is 0 (closed or
+  call does no harm. A double switch requires `channel`, and a light or plug whose channels and own state (or plug
+  meter reading) Hestia has not heard yet is refused (`not_supported`) so a double switch is never switched as a
+  whole. `level` is 0 (closed or
   dark) to 99, `setpoint` is 4 to 28 °C and also turns the thermostat on.
   `switch: false` turns a thermostat off and first sets it to 4 °C, as the web page does. Only a `setpoint` turns it
   on again.
@@ -485,9 +486,10 @@ the automation and sends back only what should be different.
 - **Known devices only.** A new trigger, condition or action can only name a device that Hestia lists (seen on the
   gateway or kept in the registry, and not marked inactive), a channel known on it, or a phone that an automation
   already uses. Otherwise the answer is `unknown_device`. A new action on a double switch must be a `switch` with
-  `endpoint`, and a new `switch` action without `endpoint` needs Hestia to know the device's own state first
-  (`invalid_arguments`); a whole-switch action that a person saved earlier can still be switched on if the device is
-  ticked. Triggers and conditions that stay the same are not checked, and switching an automation off skips the
+  `endpoint`, and a new `cover` (except on a blind), `level`, `lights` or whole-device `switch` action needs Hestia
+  to know the device's own state (or a plug's meter reading) first (`invalid_arguments`); a whole-device action that
+  a person saved earlier can still be switched on if the device is ticked. Triggers and conditions that stay the same
+  are not checked, and switching an automation off skips the
   device checks, so an automation whose device is gone can still be switched off.
 - **Phones without their address.** An automation can wait for a phone to come or go. The assistant only gets a
   reference such as `phone-3f9c01d2a4b7` for it, never its MAC address. The reference is new after every restart of

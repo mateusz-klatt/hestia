@@ -24,7 +24,7 @@ import time
 
 from . import mcp_oauth
 from .alarm import QuotaTable
-from .mcp_automations import _answer, _authorize, _Refused, _require_current_accounts
+from .mcp_automations import _answer, _authorize, _Refused, _require_current_accounts, _whole_switch_known
 from .registry import KLIMA_KEY
 
 CONTROL = "ioc.control"
@@ -58,7 +58,7 @@ def _device_ops(node, entry, args, channels) -> list:
             if channel is None or channel not in channels:
                 raise _Refused("invalid_arguments", "channel")
             return [{"op": "switch", "node": node, "endpoint": channel, "on": value}]
-        if entry["switch"] is None and entry["level"] is None:
+        if not _whole_switch_known(entry):
             raise _Refused("not_supported", "switch")
         if kind == "light" and entry["level"] is not None:
             return [{"op": "level", "node": node, "value": 99 if value else 0}]
