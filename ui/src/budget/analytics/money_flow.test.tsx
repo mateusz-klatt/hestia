@@ -165,6 +165,24 @@ describe("MoneyFlowView", () => {
     expect(texts(card ?? "")).toEqual(["Payments before Nov 6 can be missing."]);
   });
 
+  it("leads from a card repayment to what was bought with the card", async () => {
+    const scroll = vi.fn();
+    HTMLElement.prototype.scrollIntoView = scroll;  // jsdom has none.
+    const repayment = line({ kind: "own_transfer", account_id: "card", account_kind: "credit_card", amount: "500" });
+    const card = { ...account, account_id: "card", product: "Card", kind: "credit_card" as const, money_out: "10", lines: [line({ name: "Food" })] };
+    await show(reader(ok(flow({
+      holders: [{ holder: null, totals: [total({ lines: [
+        repayment, line({ kind: "own_transfer", account_id: "savings", account_kind: "savings" }), line({ name: "Food" })] })] }],
+      // The savings account has nothing to show, and the other card is in another currency.
+      accounts: [account, { ...card, currency: "EUR" }, card],
+    }))));
+    const links = [...host.querySelectorAll<HTMLButtonElement>("dt button")];
+    expect(links.map((link) => link.textContent)).toEqual(["To: Example Bank Card ••0002"]);
+    await act(async () => { links[0]?.click(); await Promise.resolve(); });
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Example Bank Card ••0002 (PLN)");
+    expect(scroll.mock.contexts).toEqual([document.activeElement]);
+  });
+
   it("keeps a person apart who has the same name as the joint accounts", async () => {
     const problems = vi.spyOn(console, "error");
     await show(reader(ok(flow({ holders: [
