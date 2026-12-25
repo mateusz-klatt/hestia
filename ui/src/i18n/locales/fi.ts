@@ -562,6 +562,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "pankki pyysi taukoa ajankohtaan {when} asti",
   "budget.main.lastTry": "viimeisin yritys: {when}",
   "budget.main.excluded": "jätetty pois",
+  "budget.main.closed": "Suljettu pankissa",
   "budget.main.observed": "saldoja havaittu valuutoissa: {currencies}",
   "budget.main.badRange": "Alkamispäivä ei saa olla päättymispäivän jälkeen.",
   "budget.main.presets.30": "Viimeiset 30 päivää",

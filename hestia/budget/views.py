@@ -174,7 +174,7 @@ class BudgetHTTPStore(BudgetJobStore):
                 "display": None if display is None else {field: getattr(display, field) for field in _DISPLAY_FIELDS},
                 "observed_balance_currencies": currencies,
                 "credit_limit": load_account_credit_limit(session, account.id),
-                "holder": load_holders(session, [account.id]).get(account.id)}
+                "holder": load_holders(session, [account.id]).get(account.id), "closed": account.closed}
 
     def _connection_view(self, session, row):
         item = self._connection_dict(row)

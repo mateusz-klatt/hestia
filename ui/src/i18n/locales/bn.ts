@@ -563,6 +563,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "ব্যাংক {when} পর্যন্ত বিরতি চেয়েছে",
   "budget.main.lastTry": "শেষ চেষ্টা: {when}",
   "budget.main.excluded": "বাদ দেওয়া",
+  "budget.main.closed": "ব্যাংকে বন্ধ করা হয়েছে",
   "budget.main.observed": "এই মুদ্রায় স্থিতি পাওয়া গেছে: {currencies}",
   "budget.main.badRange": "শুরুর তারিখ শেষের তারিখের পরে হতে পারবে না।",
   "budget.main.presets.30": "গত 30 দিন",

@@ -563,6 +563,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "ngân hàng yêu cầu tạm dừng đến {when}",
   "budget.main.lastTry": "lần thử gần nhất: {when}",
   "budget.main.excluded": "đã loại trừ",
+  "budget.main.closed": "Đã đóng tại ngân hàng",
   "budget.main.observed": "số dư ghi nhận bằng: {currencies}",
   "budget.main.badRange": "Ngày bắt đầu không được sau ngày kết thúc.",
   "budget.main.presets.30": "30 ngày qua",

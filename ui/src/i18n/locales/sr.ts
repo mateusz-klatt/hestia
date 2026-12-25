@@ -562,6 +562,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "банка је затражила паузу до {when}",
   "budget.main.lastTry": "последњи покушај: {when}",
   "budget.main.excluded": "искључено",
+  "budget.main.closed": "Затворен у банци",
   "budget.main.observed": "стања забележена у: {currencies}",
   "budget.main.badRange": "Почетни датум не сме бити након завршног датума.",
   "budget.main.presets.30": "Последњих 30 дана",

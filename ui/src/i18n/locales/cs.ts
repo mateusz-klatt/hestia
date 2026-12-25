@@ -562,6 +562,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "banka požádala o přestávku do {when}",
   "budget.main.lastTry": "poslední pokus: {when}",
   "budget.main.excluded": "vyloučeno",
+  "budget.main.closed": "Zrušený v bance",
   "budget.main.observed": "zůstatky zjištěny v: {currencies}",
   "budget.main.badRange": "Počáteční datum nesmí být po koncovém datu.",
   "budget.main.presets.30": "Posledních 30 dní",

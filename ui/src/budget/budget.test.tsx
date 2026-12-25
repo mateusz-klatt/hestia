@@ -1057,6 +1057,12 @@ describe("controls", () => {
     expect(api.setSelected).toHaveBeenCalledTimes(1);
   });
 
+  it("marks an account that no longer exists at the bank", async () => {
+    await render(fakeApi([account({ id: "local-a", closed: true }), account({ id: "local-b", closed: false }), account({ id: "local-c" })]));
+    expect([...host.querySelectorAll(".budget-account")].map((row) => row.querySelector(".budget-chip")?.textContent))
+      .toEqual(["Closed at the bank", undefined, undefined]);
+  });
+
   it("saves whose account it is as joint, an existing name, or a typed one", async () => {
     const api = fakeApi([
       account({ id: "local-a", display, holder: { kind: "person", name: "Junior" } }),

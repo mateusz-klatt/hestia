@@ -563,6 +563,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "banka kërkoi pauzë deri më {when}",
   "budget.main.lastTry": "tentativa e fundit: {when}",
   "budget.main.excluded": "përjashtuar",
+  "budget.main.closed": "Mbyllur në bankë",
   "budget.main.observed": "gjendje të gjetura në: {currencies}",
   "budget.main.badRange": "Data e fillimit nuk duhet të jetë pas datës së mbarimit.",
   "budget.main.presets.30": "30 ditët e fundit",

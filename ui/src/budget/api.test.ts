@@ -375,17 +375,25 @@ describe("budget api", () => {
     expect([8, 9, 10].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
       .toEqual(["0.110.0", "0.109.0", null]);
 
-    fetchMock.mockImplementationOnce(() => Promise.resolve(
+    const rejectAccounts = () => Promise.resolve(
       new Response(JSON.stringify({ error: "budget_contract_version_invalid" }), { status: 400 }),
-    ));
+    );
+    fetchMock.mockImplementationOnce(rejectAccounts).mockImplementationOnce(rejectAccounts);
     expect(await budgetApi.accounts()).toEqual({ ok: true, data: {} });
-    expect([11, 12].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
-      .toEqual(["0.110.0", null]);
+    expect([11, 12, 13].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
+      .toEqual(["0.130.0", "0.110.0", null]);
 
     fetchMock.mockImplementationOnce(rejectVersion);
     expect(await budgetApi.connections()).toEqual({ ok: true, data: {} });
-    expect([13, 14].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
+    expect([14, 15].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
       .toEqual(["0.121.0", null]);
+
+    // A change asks for what the server has sent before.
+    await budgetApi.setKind(account({ closed: true }), "savings");
+    await budgetApi.setKind(account({ holder: null }), "savings");
+    await budgetApi.setKind(account(), "savings");
+    expect([16, 17, 18].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
+      .toEqual(["0.130.0", "0.110.0", null]);
   });
 
   it("sends every control with the entity's current version", async () => {

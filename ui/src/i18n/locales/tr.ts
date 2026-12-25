@@ -562,6 +562,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "banka {when} tarihine kadar beklenmesini istedi",
   "budget.main.lastTry": "son deneme: {when}",
   "budget.main.excluded": "hariç tutuldu",
+  "budget.main.closed": "Bankada kapatıldı",
   "budget.main.observed": "bakiyesi görülen para birimleri: {currencies}",
   "budget.main.badRange": "Başlangıç tarihi bitiş tarihinden sonra olamaz.",
   "budget.main.presets.30": "Son 30 gün",

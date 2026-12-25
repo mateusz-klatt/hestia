@@ -62,6 +62,12 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.130.0 (#634): whether an account no longer exists at the bank.
+        for name in ("BudgetAccount", "BudgetAccountChanged"):
+            self.assertNotIn("closed", schemas[name]["required"])
+            added = schemas[name]["properties"].pop("closed")
+            self.assertIn(api_contract.ACCOUNT_CLOSED_VERSION_LABEL, added["description"])
+            self.assertNotIn("default", added)
         # 0.129.0 (#552): rotating a live device token resets its 180-day hard limit.
         hard_label = api_contract.CREDENTIAL_RENEW_LIMIT_VERSION_LABEL
         self.assertNotIn("device_token_hard_ttl_renewal", schemas["AuthFeatures"]["required"])

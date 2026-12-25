@@ -562,6 +562,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "a bank szünetet kért eddig: {when}",
   "budget.main.lastTry": "utolsó kísérlet: {when}",
   "budget.main.excluded": "kizárva",
+  "budget.main.closed": "Megszüntetve a banknál",
   "budget.main.observed": "egyenlegek pénznemei: {currencies}",
   "budget.main.badRange": "A kezdő dátum nem lehet a záró dátum után.",
   "budget.main.presets.30": "Elmúlt 30 nap",

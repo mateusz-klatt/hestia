@@ -562,6 +562,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "bankinn óskaði eftir hléi til {when}",
   "budget.main.lastTry": "síðasta tilraun: {when}",
   "budget.main.excluded": "undanskilið",
+  "budget.main.closed": "Lokað hjá bankanum",
   "budget.main.observed": "reikningsstöður sáust í: {currencies}",
   "budget.main.badRange": "Upphafsdagur má ekki vera á eftir lokadegi.",
   "budget.main.presets.30": "Síðustu 30 dagar",

@@ -85,6 +85,11 @@ const DELEGATED_READ_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: DELEGATED_R
 export const ACCOUNT_HOLDER_CONTRACT_VERSION = "0.110.0";
 const MONEY_FLOW_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.119.0" } as const;
 const ACCOUNT_HOLDER_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: ACCOUNT_HOLDER_CONTRACT_VERSION } as const;
+/** Says which accounts no longer exist at the bank (#634). */
+const ACCOUNT_CLOSED_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.130.0" } as const;
+/** A change to an account asks for the same fields that the server has sent before. */
+const accountHeaders = (account: BudgetAccount): Record<string, string> => account.closed !== undefined
+  ? ACCOUNT_CLOSED_CONTRACT_HEADERS : account.holder === undefined ? {} : ACCOUNT_HOLDER_CONTRACT_HEADERS;
 /** Adds the month-end forecast to the current month (#561). */
 const MONTH_FORECAST_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.111.0" } as const;
 const MONTH_RESULT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.113.0" } as const;
@@ -395,14 +400,18 @@ export function createBudgetApi(expectedActor: string | null = null) {
   accounts: (connectionId?: string) =>
     runGated<{ accounts: BudgetAccount[] }>(
       url("accounts", { connection_id: connectionId }),
-      { headers: ACCOUNT_HOLDER_CONTRACT_HEADERS },
+      { headers: ACCOUNT_CLOSED_CONTRACT_HEADERS },
       false,
       async (finalTarget, finalInit) => {
-        const result = await request<{ accounts: BudgetAccount[] }>(finalTarget, finalInit);
-        if (result.ok || result.status !== 400 || finalInit.signal?.aborted) return result;
-        const headers = new Headers(finalInit.headers);
-        headers.delete(RECEIPT_CONTRACT_HEADER);
-        return request<{ accounts: BudgetAccount[] }>(finalTarget, { ...finalInit, headers });
+        let result = await request<{ accounts: BudgetAccount[] }>(finalTarget, finalInit);
+        for (const version of [ACCOUNT_HOLDER_CONTRACT_VERSION, undefined]) {
+          if (result.ok || result.status !== 400 || finalInit.signal?.aborted) return result;
+          const headers = new Headers(finalInit.headers);
+          if (version === undefined) headers.delete(RECEIPT_CONTRACT_HEADER);
+          else headers.set(RECEIPT_CONTRACT_HEADER, version);
+          result = await request<{ accounts: BudgetAccount[] }>(finalTarget, { ...finalInit, headers });
+        }
+        return result;
       },
     ),
   transactions: (accountId: string,
@@ -610,19 +619,19 @@ export function createBudgetApi(expectedActor: string | null = null) {
   setSelected: (account: BudgetAccount, selected: boolean) =>
     post<{ account: BudgetAccount }>("account-selection",
       { account_id: account.id, selected, expected_version: account.control_version },
-      account.holder === undefined ? {} : ACCOUNT_HOLDER_CONTRACT_HEADERS),
+      accountHeaders(account)),
   setKind: (account: BudgetAccount, kind: BudgetKind) =>
     post<{ account: BudgetAccount }>("account-kind",
       { account_id: account.id, kind, expected_version: account.control_version },
-      account.holder === undefined ? {} : ACCOUNT_HOLDER_CONTRACT_HEADERS),
+      accountHeaders(account)),
   setCreditLimit: (account: BudgetAccount, creditLimit: BudgetCreditLimitValue | null) =>
     post<{ account: BudgetAccount }>("account-credit-limit",
       { account_id: account.id, credit_limit: creditLimit, expected_version: account.control_version },
-      account.holder === undefined ? {} : ACCOUNT_HOLDER_CONTRACT_HEADERS),
+      accountHeaders(account)),
   setHolder: (account: BudgetAccount, holder: BudgetAccountHolderValue | null) =>
     post<{ account: BudgetAccount }>("account-holder",
       { account_id: account.id, holder, expected_version: account.control_version },
-      ACCOUNT_HOLDER_CONTRACT_HEADERS),
+      accountHeaders(account)),
   setPaused: (connection: BudgetConnection, paused: boolean) =>
     post<{ connection: BudgetConnection }>("connection-state",
       { connection_id: connection.id, paused, expected_version: connection.control_version }),

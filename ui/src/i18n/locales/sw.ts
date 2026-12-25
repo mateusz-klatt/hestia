@@ -562,6 +562,7 @@ const messages: Partial<Messages> = {
   "budget.main.limitRetry": "benki imeomba kusubiri hadi {when}",
   "budget.main.lastTry": "jaribio la mwisho: {when}",
   "budget.main.excluded": "imetengwa",
+  "budget.main.closed": "Imefungwa benki",
   "budget.main.observed": "salio lililoonekana katika: {currencies}",
   "budget.main.badRange": "Tarehe ya kuanza haipaswi kuwa baada ya tarehe ya mwisho.",
   "budget.main.presets.30": "Siku 30 zilizopita",

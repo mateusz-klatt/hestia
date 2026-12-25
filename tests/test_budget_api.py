@@ -445,6 +445,34 @@ class BudgetAPITests(unittest.IsolatedAsyncioTestCase):
                     else:
                         self.assertNotIn("holder", payload)
 
+    async def test_a_closed_account_says_so_to_clients_that_know_it(self):
+        async def everywhere(version):
+            headers = self.headers(origin=True) | ({} if version is None else {"X-Hestia-Contract-Version": version})
+            listed = await self.get("accounts", headers=headers)
+            self.assertEqual(listed.status, 200, await listed.text())
+            api_contract.BudgetAccounts.model_validate(await listed.json())
+            account, = (await listed.json())["accounts"]
+            answers = [account]
+            for path, field, value in (("account-selection", "selected", account["selected"]),
+                                       ("account-holder", "holder", account.get("holder"))):
+                body = {"account_id": self.alice_id, field: value, "expected_version": account["control_version"]}
+                saved = await self.post(path, body, headers=headers)
+                self.assertEqual(saved.status, 200, await saved.text())
+                answers.append((await saved.json())["account"])
+            other = {"account_id": self.alice_id, "holder": {"kind": "joint", "name": None}, "expected_version": 999}
+            stale = await self.post("account-holder", other, headers=headers)
+            self.assertEqual(stale.status, 409, await stale.text())
+            return [*answers, (await stale.json())["current"]]
+
+        for closed in (False, True):
+            self.store.set_account_closed("alice", self.alice_id, closed, actor="alice")
+            for answer in await everywhere(api_contract.ACCOUNT_CLOSED_VERSION_LABEL):
+                self.assertIs(answer["closed"], closed)
+            for older in (None, api_contract.ACCOUNT_HOLDER_VERSION_LABEL,
+                          api_contract.PHONE_RENEWAL_RETRY_VERSION_LABEL):
+                for answer in await everywhere(older):
+                    self.assertNotIn("closed", answer)
+
     async def test_a_failing_receipt_link_check_is_sent_to_clients_that_know_it(self):
         async def read(version=api_contract.RECEIPT_LINK_CHECK_VERSION_LABEL, user="alice"):
             headers = self.headers(user) | ({} if version is None else {"X-Hestia-Contract-Version": version})
