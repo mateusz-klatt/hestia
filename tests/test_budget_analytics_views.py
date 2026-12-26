@@ -2609,6 +2609,54 @@ class MonthlyBudgetProjectionTests(ProjectionCase):
         after_inbox = next(item for item in self.store.inbox("owner")["items"] if item["kind"] == "mortgage_due")
         self.assertTrue(after_inbox["params"]["freshness_stale"])
 
+    def test_all_selected_accounts_closed_reports_last_read_day_without_stale_warning(self):
+        self.store.save_mortgage_schedule(
+            "owner", label="Synthetic mortgage", amount="2000", currency="PLN", due_day=10,
+            start_date="2026-11-01", remind_days_before=5, destination_kind="owner_inbox",
+            enabled=True, expected_version=0,
+        )
+        read_ts = self.now - 30 * 86400
+        expected_day = datetime.fromtimestamp(read_ts, timezone.utc).date().isoformat()
+        self.add_transaction("a", "closed-history", amount="45", booking_date="2026-10-20")
+        with self.sessions.begin() as session:
+            session.get(db.BudgetTransaction, (self.accounts["a"], "closed-history")).observed_at = read_ts
+        for key in ("a", "b", "c", "d"):
+            self.store.set_account_closed("owner", self.accounts[key], True, actor="owner")
+
+        forecast = self.store.forecast("owner", months="1")
+        loans = self.store.loans("owner", months="1")
+        mortgages = self.store.mortgages("owner")
+        inbox_item = next(item for item in self.store.inbox("owner")["items"] if item["kind"] == "mortgage_due")
+        self.assertEqual((forecast["ledger_as_of"], forecast["freshness_stale"]), (expected_day, False))
+        self.assertEqual((loans["ledger_as_of"], loans["freshness_stale"]), (expected_day, False))
+        self.assertEqual((mortgages["ledger_as_of"], mortgages["reminders"][0]["freshness_stale"]),
+                         (expected_day, False))
+        self.assertFalse(inbox_item["params"]["freshness_stale"])
+
+        # Reopening an unread account restores the stale warning instead of masking it with closed accounts.
+        self.store.set_account_closed("owner", self.accounts["b"], False, actor="owner")
+        self.assertEqual((self.store.forecast("owner", months="1")["ledger_as_of"],
+                          self.store.forecast("owner", months="1")["freshness_stale"]), (None, True))
+        self.assertEqual((self.store.loans("owner", months="1")["ledger_as_of"],
+                          self.store.loans("owner", months="1")["freshness_stale"]), (None, True))
+        self.assertEqual((self.store.mortgages("owner")["ledger_as_of"],
+                          self.store.mortgages("owner")["reminders"][0]["freshness_stale"]), (None, True))
+        reopened_inbox = next(item for item in self.store.inbox("owner")["items"] if item["kind"] == "mortgage_due")
+        self.assertTrue(reopened_inbox["params"]["freshness_stale"])
+
+        # If all selected accounts are closed and nothing was ever read, the stale warning remains.
+        self.store.set_account_closed("owner", self.accounts["b"], True, actor="owner")
+        with self.sessions.begin() as session:
+            session.delete(session.get(db.BudgetTransaction, (self.accounts["a"], "closed-history")))
+        self.assertEqual((self.store.forecast("owner", months="1")["ledger_as_of"],
+                          self.store.forecast("owner", months="1")["freshness_stale"]), (None, True))
+        self.assertEqual((self.store.loans("owner", months="1")["ledger_as_of"],
+                          self.store.loans("owner", months="1")["freshness_stale"]), (None, True))
+        self.assertEqual((self.store.mortgages("owner")["ledger_as_of"],
+                          self.store.mortgages("owner")["reminders"][0]["freshness_stale"]), (None, True))
+        unread_inbox = next(item for item in self.store.inbox("owner")["items"] if item["kind"] == "mortgage_due")
+        self.assertTrue(unread_inbox["params"]["freshness_stale"])
+
     def test_end_to_end_rules_passthrough_moved_salary_category_rename_and_error_mappings(self):
         salary = self.store.create_category("owner", "Wynagrodzenie")
         zus = self.store.create_category("owner", "Świadczenia ZUS")

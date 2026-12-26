@@ -221,6 +221,8 @@ class MortgageRemindersTests(unittest.TestCase):
             lambda: evaluate_mortgage_reminders("owner", "1899-12-31", []),
             lambda: evaluate_mortgage_reminders("owner", 20261121, []),
             lambda: evaluate_mortgage_reminders("owner", "2026-11-21", [], ledger_as_of="2026-11-22"),
+            lambda: evaluate_mortgage_reminders("owner", "2026-11-21", [], has_open_accounts=1),
+            lambda: evaluate_mortgage_reminders("owner", "2026-11-21", [], has_open_accounts="no"),
             lambda: evaluate_mortgage_reminders("owner", "2026-11-21", [], stale_after_days=True),
             lambda: evaluate_mortgage_reminders("owner", "2026-11-21", [], stale_after_days=-1),
             lambda: evaluate_mortgage_reminders("owner", "2026-11-21", [], stale_after_days=366),
@@ -289,6 +291,18 @@ class MortgageRemindersTests(unittest.TestCase):
             [(item.schedule_id, item.due_date, item.status) for item in reminders],
             [("s-auto", "2026-12-05", "upcoming"), ("s-both", "2026-12-05", "upcoming")],
         )
+
+    def test_closed_only_accounts_report_last_read_day_without_stale_warning(self):
+        schedule = _schedule("s-closed", start_date="2026-10-01", due_day=15)
+        read_months_ago = evaluate_mortgage_reminders(
+            "owner", "2026-11-21", [schedule], ledger_as_of="2026-01-10", has_open_accounts=False,
+        )
+        self.assertEqual((read_months_ago[0].ledger_as_of, read_months_ago[0].freshness_stale), ("2026-01-10", False))
+
+        never_read = evaluate_mortgage_reminders(
+            "owner", "2026-11-21", [schedule], ledger_as_of=None, has_open_accounts=False,
+        )
+        self.assertEqual((never_read[0].ledger_as_of, never_read[0].freshness_stale), (None, True))
 
     def test_repr_redacts_all_private_financial_fields(self):
         sched = _schedule(

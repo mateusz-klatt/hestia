@@ -1410,7 +1410,8 @@ def evaluate_forecast(*, owner: str, evaluation_date: str, months: int, currency
                       baseline_expenses: Sequence[tuple] = (),
                       baseline_evidence: Mapping = MappingProxyType({}),
                       baseline_conflicts: Sequence[Mapping] = (), include_schedule_links: bool = False,
-                      include_late_paid_links: bool = False, reference_secret: bytes | None = None) -> dict:
+                      include_late_paid_links: bool = False, reference_secret: bytes | None = None,
+                      closed_ledger_as_of: str | None = None) -> dict:
     """Evaluate validated horizon and currency values against gathered owner data.
 
     ``reference_secret`` keys bank-label references for schedule links (#373). Schedules must carry
@@ -1429,7 +1430,14 @@ def evaluate_forecast(*, owner: str, evaluation_date: str, months: int, currency
     horizon = [_month_name(number) for number in range(start, start + months)]
     m0 = horizon[0]
 
+    closed_as_of = None
+    if closed_ledger_as_of is not None:
+        if _iso_day(closed_ledger_as_of) > evaluation:
+            raise ForecastDataError()
+        closed_as_of = closed_ledger_as_of
     ledger_as_of, stale_accounts = _freshness(account_timestamps, evaluation)
+    if not account_timestamps:
+        ledger_as_of = closed_as_of
     enabled = [schedule for schedule in schedules if schedule.enabled and (currency is None or schedule.currency == currency)]
     if reference_secret is None:
         # Without the rule key, stored references are unusable. Match like the keyless API path,
@@ -1499,7 +1507,7 @@ def evaluate_forecast(*, owner: str, evaluation_date: str, months: int, currency
     return {
         "evaluation_date": evaluation_date, "evaluation_timezone": "UTC", "horizon_months": months,
         "start_month": m0, "end_month": horizon[-1], "ledger_as_of": ledger_as_of,
-        "freshness_stale": not account_timestamps or bool(stale_accounts),
+        "freshness_stale": (ledger_as_of is None) if not account_timestamps else bool(stale_accounts),
         "stale_account_ids": sorted(stale_accounts)[:MAX_STALE_ACCOUNT_IDS],
         "stale_account_ids_truncated": len(stale_accounts) > MAX_STALE_ACCOUNT_IDS,
         "snapshot_digest": snapshot_digest, "schedules_version": schedules_version, "rule_version": RULE_VERSION,

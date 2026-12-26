@@ -108,6 +108,41 @@ class LoansPureTests(unittest.TestCase):
         self.assertEqual(result["unlinked_loan_series"], [])
         self.assertEqual(result["totals_by_currency"], [])
 
+    def test_closed_only_accounts_report_last_read_day_without_stale_warning(self):
+        schedule = _schedule("loan-closed", due_day=15)
+        closed_read = loans.evaluate_loans(
+            owner="alice",
+            evaluation_date=EVAL_DATE,
+            ledger_as_of="2026-01-10",
+            months=2,
+            currency=None,
+            account_timestamps={},
+            excluded_accounts=0,
+            schedules=(schedule,),
+            hints=(),
+            snapshot_digest="a" * 64,
+            schedules_version="b" * 64,
+        )
+        self.assertEqual(
+            (closed_read["ledger_as_of"], closed_read["freshness_stale"], closed_read["stale_account_ids"]),
+            ("2026-01-10", False, []),
+        )
+
+        never_read = loans.evaluate_loans(
+            owner="alice",
+            evaluation_date=EVAL_DATE,
+            ledger_as_of=None,
+            months=2,
+            currency=None,
+            account_timestamps={},
+            excluded_accounts=0,
+            schedules=(schedule,),
+            hints=(),
+            snapshot_digest="a" * 64,
+            schedules_version="b" * 64,
+        )
+        self.assertEqual((never_read["ledger_as_of"], never_read["freshness_stale"]), (None, True))
+
     def test_schedules_linked_insurance_unlinked_series_privacy_stripping_and_currency_filter(self):
         # Reference-linked schedule with instalment (2200) + linked insurance (200) + February month-end clamping (31 -> Feb 28)
         ref_cand = loan_references.loan_reference_candidates(
