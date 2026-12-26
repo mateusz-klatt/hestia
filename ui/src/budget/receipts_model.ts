@@ -1671,7 +1671,8 @@ export function buildPlainBulkConfirmRequest(
   summaryFallbackName: string,
 ): { ok: true; request: ReceiptConfirmRequest } | { ok: false; errorCode: string } {
   const { receipt, candidates, group_candidates: groups, evidence_target: evidence } = result;
-  if (!isBulkPreviewSelectable(receipt) || receipt.linked || receipt.linked_account_id !== null
+  // A filled-in date needs a person who sees the warning in the receipt's own view (#740).
+  if (!isBulkPreviewSelectable(receipt) || receipt.date_assumed === true || receipt.linked || receipt.linked_account_id !== null
     || receipt.linked_entry_ref !== null || !Array.isArray(candidates) || candidates.length !== 0
     || evidence != null || (groups?.length ?? 0) > 0) {
     return { ok: false, errorCode: "budget_receipt_invalid_request" };

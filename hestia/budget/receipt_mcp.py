@@ -15,7 +15,7 @@ from .receipt_store import BudgetReceiptStore
 DEFAULT_LIMIT = 20
 _FIELDS = ("receipt_id", "status", "document_kind", "receipt_kind", "raw_shop_name", "raw_nip", "receipt_date",
            "receipt_time", "total_amount", "currency", "payment_method", "invoice_number", "due_date", "linked",
-           "line_count")
+           "line_count", "date_assumed")
 _LINKED = {"all": None, "linked": True, "unlinked": False}
 
 LIST_PROPERTIES = {
@@ -42,7 +42,8 @@ class AssistantReceiptStore(BudgetReceiptStore):
     def _summary(self, session, row, **options):
         # Without the number of lines, the difference of a receipt that has none looks like an error in reading it.
         lines = session.scalar(select(func.count()).where(Line.receipt_id == row.id, Line.owner == row.owner))
-        return {**super()._summary(session, row, **options), "line_count": lines}
+        return {**super()._summary(session, row, **options), "line_count": lines,
+                "date_assumed": bool(row.date_assumed)}
 
 
 def _shown(receipt):

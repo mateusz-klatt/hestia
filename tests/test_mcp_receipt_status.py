@@ -16,7 +16,7 @@ from tests.test_mcp_rpc import _Rpc
 
 LISTED = {"receipt_id", "status", "document_kind", "receipt_kind", "raw_shop_name", "display_shop_name", "raw_nip",
           "receipt_date", "receipt_time", "total_amount", "currency", "payment_method", "invoice_number", "due_date",
-          "linked", "line_count", "difference"}
+          "linked", "line_count", "difference", "date_assumed"}
 
 
 def identifier(number):
@@ -170,7 +170,7 @@ class ReceiptReadTests(_Rpc, unittest.IsolatedAsyncioTestCase):
             "raw_shop_name": "Alpha Bakery", "display_shop_name": "Alpha Bakery", "raw_nip": NIP,
             "receipt_date": "2026-11-20", "receipt_time": "08:15", "total_amount": "10.00", "currency": "PLN",
             "payment_method": "card", "invoice_number": None, "due_date": None, "linked": True, "difference": "-0.5",
-            "line_count": 2, "lines_total": "9.5",
+            "line_count": 2, "lines_total": "9.5", "date_assumed": False,
         })
         self.assertEqual([listed[INVOICE][name] for name in ("invoice_number", "due_date", "display_shop_name")],
                          ["FV 1/12/2026", "2026-12-15", None])
@@ -186,6 +186,12 @@ class ReceiptReadTests(_Rpc, unittest.IsolatedAsyncioTestCase):
                         {"receipt_id": BAKERY, "lines": True}):
             with self.subTest(refused=refused):
                 self.assert_error(await self.call("get_receipt_status", refused), "invalid_arguments")
+
+    async def test_a_filled_in_date_is_marked_as_one(self):
+        self.save(DRAFT, status="draft", date_assumed=True)
+        listed, = (await self.read("list_receipts"))["receipts"]
+        status = await self.read("get_receipt_status", {"receipt_id": DRAFT})
+        self.assertEqual([listed["date_assumed"], status["date_assumed"]], [True, True])
 
     async def test_an_assistant_never_reads_what_the_bank_calls_a_suggested_payment(self):
         texts = {"counterparty": "Synthetic Shop Centre", "title": "Purchase 4711"}
