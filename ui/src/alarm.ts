@@ -326,6 +326,116 @@ class AlarmActivity {
   }
 }
 
+/** A device text with the moment in place of `{time}`. */
+function deviceTime(className: string, key: "alarm.devices.lastSeen" | "alarm.devices.endsAt", epochS: number): HTMLElement {
+  const text = el("span", className);
+  const when = el("time");
+  when.dateTime = new Date(epochS * 1000).toISOString();
+  when.dir = "ltr";
+  when.textContent = formatTs(epochS);
+  const [before = "", after = ""] = t(key, { time: "\u0000" }).split("\u0000");
+  text.append(before, when, after);
+  return text;
+}
+
+function ownDeviceRow(device: AlarmOwnPresenceDevice): HTMLLIElement {
+  const row = el("li", "alarm-device");
+  row.dataset.silent = device.counted ? "false" : "true";
+  const name = el("bdi", "alarm-device-name");
+  name.textContent = device.device_name;
+  row.append(name, deviceTime("alarm-device-ends", "alarm.devices.endsAt", device.credential_ends_at));
+  if (device.credential_ending) {
+    const badge = el("span", "alarm-device-ending");
+    badge.textContent = t("alarm.devices.pairAgain");
+    row.appendChild(badge);
+  }
+  if (!device.counted) {
+    const badge = el("span", "alarm-device-silent");
+    badge.textContent = t("alarm.devices.silent");
+    row.appendChild(badge);
+  }
+  return row;
+}
+
+/** What an answer lets the person see: nothing, their own phones, or everybody's. */
+const DEVICE_ACCESS = { none: 0, own: 1, all: 2 } as const;
+type DeviceAccess = keyof typeof DEVICE_ACCESS;
+
+/** Asks for the phones. `null` is no answer, which says nothing about the rights. */
+async function askDevices(
+  fetchDevices: NonNullable<AlarmApi["fetchDevices"]>,
+): Promise<{ page: AlarmDevicesResponse | null; access: DeviceAccess | null }> {
+  try {
+    const page = await fetchDevices();
+    return { page, access: page === null ? null : "own_only" in page ? "own" : "all" };
+  } catch {
+    return { page: null, access: "none" };
+  }
+}
+
+/**
+ * Which answer counts if requests overlap. Never one that is older than the last that counted. Less access counts at
+ * once. More access counts only from a request sent after it went down. Anything else has to be the newest request.
+ */
+class DeviceAnswers {
+  private asked = 0;
+  private answered = 0;
+  private access: number = DEVICE_ACCESS.all;
+  private loweredAt = 0;
+
+  next(): number {
+    return ++this.asked;
+  }
+
+  accept(request: number, answer: DeviceAccess | null): boolean {
+    if (request < this.answered) return false;
+    const access = answer === null ? this.access : DEVICE_ACCESS[answer];
+    const lower = access < this.access;
+    if (!lower && request !== this.asked) return false;
+    if (access > this.access && request <= this.loweredAt) return false;
+    if (lower) this.loweredAt = this.asked;
+    this.answered = request;
+    this.access = access;
+    return true;
+  }
+}
+
+/** The own phones of a member who reports presence but may not see the alarm: read-only, without the rest of the page. */
+export function mountOwnAlarmDevices(
+  panel: HTMLElement, fetchDevices: NonNullable<AlarmApi["fetchDevices"]>,
+): { refresh: () => Promise<void> } {
+  const section = el("section", "alarm-devices");
+  const title = el("h2");
+  title.textContent = t("alarm.devices.title");
+  const list = el("ul", "alarm-device-list");
+  const empty = el("p", "alarm-devices-empty");
+  empty.textContent = t("alarm.devices.empty");
+  empty.hidden = true;
+  const status = statusRegion();
+  const reload = el("button");
+  reload.type = "button";
+  reload.textContent = t("common.refresh");
+  reload.addEventListener("click", () => { void refresh(); });
+  section.append(title, list, empty, status, reload);
+  panel.replaceChildren(section);
+  panel.hidden = false;
+  const answers = new DeviceAnswers();
+
+  async function refresh(): Promise<void> {
+    const request = answers.next();
+    const { page, access } = await askDevices(fetchDevices);
+    if (!answers.accept(request, access)) return;
+    // Show only what the last answer allows: after a refusal or a failure the right may be gone.
+    const phones = page !== null && "own_only" in page ? page.devices : null;
+    list.replaceChildren(...(phones ?? []).map(ownDeviceRow));
+    empty.hidden = phones?.length !== 0;
+    status.textContent = phones === null ? t("alarm.devices.loadError") : "";
+    status.className = phones === null ? "status err" : "status";
+  }
+
+  return { refresh };
+}
+
 export function mountAlarm(
   els: AlarmEls,
   api: AlarmApi,
@@ -516,7 +626,7 @@ export function mountAlarm(
   devicesRefresh.addEventListener("click", () => { void refreshDevices(); });
   devicesSection.append(devicesTitle, devicesList, devicesEmpty, devicesStatus, removalStatus, devicesRefresh);
   devicesSection.hidden = true;
-  let devicesGen = 0;
+  const deviceAnswers = new DeviceAnswers();
   let devicesPaintKey: string | null = null;
   let shownDevices: AlarmPresenceDevice[] = [];
   let removing = false;
@@ -1091,18 +1201,6 @@ export function mountAlarm(
     await Promise.all(updates);
   }
 
-  /** A device text with the moment in place of `{time}`. */
-  function deviceTime(className: string, key: "alarm.devices.lastSeen" | "alarm.devices.endsAt", epochS: number): HTMLElement {
-    const text = el("span", className);
-    const when = el("time");
-    when.dateTime = new Date(epochS * 1000).toISOString();
-    when.dir = "ltr";
-    when.textContent = formatTs(epochS);
-    const [before = "", after = ""] = t(key, { time: "\u0000" }).split("\u0000");
-    text.append(before, when, after);
-    return text;
-  }
-
   function deviceRow(device: AlarmPresenceDevice): HTMLLIElement {
     const row = el("li", "alarm-device");
     row.dataset.id = device.device_id;
@@ -1153,25 +1251,6 @@ export function mountAlarm(
     return removeButtons().find((button) => button.closest<HTMLElement>(".alarm-device")?.dataset.id === deviceId);
   }
 
-  function ownDeviceRow(device: AlarmOwnPresenceDevice): HTMLLIElement {
-    const row = el("li", "alarm-device");
-    row.dataset.silent = device.counted ? "false" : "true";
-    const name = el("bdi", "alarm-device-name");
-    name.textContent = device.device_name;
-    row.append(name, deviceTime("alarm-device-ends", "alarm.devices.endsAt", device.credential_ends_at));
-    if (device.credential_ending) {
-      const badge = el("span", "alarm-device-ending");
-      badge.textContent = t("alarm.devices.pairAgain");
-      row.appendChild(badge);
-    }
-    if (!device.counted) {
-      const badge = el("span", "alarm-device-silent");
-      badge.textContent = t("alarm.devices.silent");
-      row.appendChild(badge);
-    }
-    return row;
-  }
-
   function paintDevices(devices: AlarmPresenceDevice[]): void {
     // Keep unchanged rows, so clicks and focus survive a reload that brings nothing new.
     const key = JSON.stringify(devices);
@@ -1188,10 +1267,19 @@ export function mountAlarm(
   function paintOwnDevices(devices: AlarmOwnPresenceDevice[]): void {
     const key = JSON.stringify({ own_only: true, devices });
     if (key === devicesPaintKey) return;
+    clearDevices();
     devicesPaintKey = key;
-    shownDevices = [];
     devicesList.replaceChildren(...devices.map(ownDeviceRow));
     devicesEmpty.hidden = devices.length !== 0;
+  }
+
+  function clearDevices(): void {
+    const hadFocus = devicesList.contains(document.activeElement);
+    devicesPaintKey = null;
+    shownDevices = [];
+    devicesList.replaceChildren();
+    devicesEmpty.hidden = true;
+    if (hadFocus) devicesRefresh.focus();
   }
 
   function setRemoving(active: boolean): void {
@@ -1201,18 +1289,14 @@ export function mountAlarm(
 
   async function refreshDevices(): Promise<void> {
     if (stopped || devicesApi === null) return;
-    const gen = ++devicesGen;
-    let page: AlarmDevicesResponse | null;
-    try {
-      page = await devicesApi.fetch();
-    } catch (err) {
-      // Losing device management must not hide the rest of the alarm panel.
-      if (err instanceof AlarmAccessError && !isStopped() && gen === devicesGen) devicesSection.hidden = true;
-      return;
-    }
-    if (isStopped() || gen !== devicesGen) return;
+    const request = deviceAnswers.next();
+    // Losing device management must not hide the rest of the alarm panel.
+    const { page, access } = await askDevices(devicesApi.fetch);
+    if (isStopped() || !deviceAnswers.accept(request, access)) return;
     devicesSection.hidden = false;
     if (page === null) {
+      // The rights may have changed meanwhile, so nothing stays that no answer has confirmed.
+      clearDevices();
       devicesStatus.textContent = t("alarm.devices.loadError");
       devicesStatus.className = "status err";
       return;
@@ -1243,7 +1327,10 @@ export function mountAlarm(
     } else {
       removalStatus.textContent = t("alarm.devices.unenrolled", { device: device.device_name });
       removalStatus.className = "status ok";
-      paintDevices(shownDevices.filter((shown) => shown.device_id !== device.device_id));
+      // A refresh meanwhile may have failed or shown less: only a list that still has the phone loses it here.
+      if (shownDevices.some((shown) => shown.device_id === device.device_id)) {
+        paintDevices(shownDevices.filter((shown) => shown.device_id !== device.device_id));
+      }
       void refreshStatus();
     }
     // Disabling or removing the row's button drops keyboard focus; hand it back unless it moved elsewhere.

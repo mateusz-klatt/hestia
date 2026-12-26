@@ -173,29 +173,32 @@ it.each([
     expect(inputs.every((input) => input.disabled === !manage)).toBe(true);
     expect(settingsForm.querySelector<HTMLFieldSetElement>("fieldset.alarm-sensors")?.disabled).toBe(!manage);
   }
-  expect(document.querySelector("#alarm-view .alarm-devices") !== null).toBe(manage);
+  expect(document.querySelector("#alarm-view .alarm-devices") !== null).toBe(visible);
   expect(alarmRequests.some((path) => path.endsWith("/alarm/settings"))).toBe(viewSettings);
-  expect(alarmRequests.some((path) => path.endsWith("/alarm/devices"))).toBe(manage);
+  expect(alarmRequests.some((path) => path.endsWith("/alarm/devices"))).toBe(visible);
 });
 
-it("loads own alarm devices when capabilities advertise alarm_own_devices", async () => {
+it.each([
+  { permissions: ["alarm.view"], panelOnly: false },
+  { permissions: ["presence.report"], panelOnly: true },
+])("shows a member with $permissions their own phones, and no alarm without alarm.view", async ({ permissions, panelOnly }) => {
   vi.resetModules();
   document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
-  const storage = new Map([["hestia.locale", "en"], ["hestia.view", "rooms"]]);
+  const storage = new Map([["hestia.locale", "en"], ["hestia.view", "alarm"]]);
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => storage.get(key) ?? null,
     setItem: (key: string, value: string) => { storage.set(key, value); },
   });
   vi.spyOn(window, "setInterval").mockReturnValue(0);
   vi.stubGlobal("EventSource", EventTarget);
-  vi.stubGlobal("fetch", (url: URL, init: RequestInit = {}) => {
-    const version = new Headers(init.headers).get("X-Hestia-Contract-Version");
+  const requested: string[] = [];
+  vi.stubGlobal("fetch", (url: URL) => {
+    requested.push(url.pathname);
     if (url.pathname.endsWith("/whoami")) return Promise.resolve(Response.json({ user: "alex", role: "operator" }));
     if (url.pathname.endsWith("/me/capabilities")) {
       return Promise.resolve(Response.json({
-        user: "alex", actor_tag: "a".repeat(43), installation_permissions: ["alarm.view"],
+        user: "alex", actor_tag: "a".repeat(43), installation_permissions: permissions,
         own_budget: null, delegated_receipts: null, household_available: false,
-        ...(version === "0.128.0" ? { alarm_own_devices: true } : {}),
       }));
     }
     if (url.pathname.endsWith("/alarm/status")) {
@@ -222,6 +225,9 @@ it("loads own alarm devices when capabilities advertise alarm_own_devices", asyn
     });
   });
   expect(document.querySelector("#alarm-view .alarm-device-remove")).toBeNull();
+  expect(document.querySelector<HTMLElement>("#alarm-home")?.hidden).toBe(panelOnly);
+  expect(document.querySelector("#alarm-view .alarm-events") === null).toBe(panelOnly);
+  expect(requested.some((path) => /\/alarm\/(status|events|settings|presence)/.test(path))).toBe(!panelOnly);
 });
 
 it.each([
