@@ -11,7 +11,7 @@ from unittest import mock
 from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import func, select
 
-from hestia import auth, authz, db, store_sql, web
+from hestia import alarm, auth, authz, db, store_sql, web
 from hestia.budget import device_token
 from tests.app_startup import quiet_startup
 
@@ -314,6 +314,70 @@ class DeviceExchangeStoreTests(unittest.TestCase):
         self.moment += 60
         self.store.revoke("owner", phone["token_id"])   # a repeated revoke doesn't reach the new sign-in
         self.assertIn("budget.view", self.exchange(**new)["issued_permissions"])
+
+    def grant_presence(self, *usernames):
+        with self.sessions.begin() as session:
+            for username in usernames:
+                if session.scalar(select(db.PermissionGrant).where(
+                    db.PermissionGrant.username == username,
+                    db.PermissionGrant.permission_id == alarm.PERMISSION_REPORT,
+                )) is None:
+                    session.add(db.PermissionGrant(username=username, permission_id=alarm.PERMISSION_REPORT))
+
+    def test_a_revoke_on_another_ledger_bars_a_new_reporting_phone_but_not_the_budget(self):
+        self.grant_presence("owner")
+        old = {"jti": "phone", **self.sign_in(self.moment)}
+        phone = self.exchange(presence_opt_in=True, **old)
+        self.assertIn(alarm.PERMISSION_REPORT, phone["issued_permissions"])
+        self.moment += 60
+        with self.sessions.begin() as session:   # the other ledger's owner revoked a phone of this person
+            session.add(db.BudgetReceiptDeviceToken(
+                id="elsewhere", owner="other", actor="owner", device_name="Phone", token_hmac="0" * 64,
+                created_at=1, expires_at=2, hard_expires_at=3, sliding_written_at=1,
+                revoked_at=self.moment, owner_revoked_at=self.moment,
+            ))
+            hard = session.get(db.BudgetReceiptDeviceToken, phone["token_id"]).hard_expires_at
+        # The live phone goes on with its old limit, also if this very rotation cuts it down to presence.
+        rotated = self.exchange(prior=phone["token"], presence_opt_in=True, extend_hard_ttl=True, **old)
+        with mock.patch.object(device_token, "_resolve_exchange_target", return_value=("owner", None, frozenset())):
+            rotated = self.exchange(
+                prior=rotated["token"], presence_opt_in=True, extend_hard_ttl=True, presence_without_budget=True, **old,
+            )
+        self.assertEqual(rotated["issued_permissions"], [alarm.PERMISSION_REPORT])
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetReceiptDeviceToken, phone["token_id"])
+            self.assertEqual(row.hard_expires_at, hard)
+            row.expires_at = self.moment
+        before = self.stored(phone)
+        for label, extra in (("fresh", {}), ("ended", {"prior": rotated["token"], "renew": True})):
+            with self.subTest(label), self.assertRaises(device_token.DeviceTokenError) as caught:
+                self.exchange(presence_opt_in=True, **extra, **old)
+            self.assertEqual((caught.exception.status, caught.exception.code), (401, "native_session_required"))
+        self.assertEqual(self.stored(phone), before)
+        self.assertIn("budget.view", self.exchange(name="Budget only", **old)["issued_permissions"])
+        self.moment += 60
+        new = {"jti": "new", **self.sign_in(self.moment)}
+        renewed = self.exchange(prior=rotated["token"], renew=True, presence_opt_in=True, **new)
+        self.assertIn(alarm.PERMISSION_REPORT, renewed["issued_permissions"])
+
+    def stored(self, device):
+        with self.sessions() as session:
+            row = session.get(db.BudgetReceiptDeviceToken, device["token_id"])
+            return row.token_hmac, row.issued_permissions, row.expires_at, row.renewed_to_id, row.revoked_at
+
+    def test_an_owners_phone_that_only_reports_presence_is_no_new_budget_device(self):
+        self.grant_presence("owner")
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter(
+                db.PermissionGrant.username == "owner",
+                db.PermissionGrant.permission_id.in_(authz.DEVICE_ELIGIBLE_PERMISSIONS),
+            ).delete()
+        with self.sessions() as session:
+            self.assertEqual(authz.resolve_budget_target(session, "owner"), "owner")
+        phone = self.exchange(presence_opt_in=True, **self.sign_in(self.moment))
+        self.assertEqual((phone["owner"], phone["issued_permissions"]), ("owner", [alarm.PERMISSION_REPORT]))
+        with self.sessions() as session:
+            self.assertEqual(session.query(db.BudgetAnalyticsAudit).filter_by(subject_id=phone["token_id"]).count(), 0)
 
     def test_an_ended_or_revoked_token_gives_no_more_than_the_sign_in(self):
         session = self.sign_in(self.moment)
@@ -845,6 +909,33 @@ class DeviceExchangeWebTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(session.get(db.BudgetReceiptDeviceToken, alarm_only["token_id"]).revoked_at)
                 self.assertEqual(session.scalar(select(func.count()).select_from(db.BudgetAnalyticsAudit)), 0)
 
+            # A budget owner's revoke bars a new reporting phone without any budget too, and the refusal writes nothing.
+            with self.sessions.begin() as session:
+                session.get(db.User, "owner").budget_owner = True
+                session.add(db.BudgetReceiptDeviceToken(
+                    id="00000000-0000-4000-8000-000000000736", owner="owner", actor="reporter", device_name="Old phone",
+                    token_hmac="0" * 64, created_at=1, expires_at=2, hard_expires_at=3, sliding_written_at=1,
+                ))
+            device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=self.secret).revoke(
+                "owner", "00000000-0000-4000-8000-000000000736",
+            )
+
+            def written():
+                with self.sessions() as session:
+                    return [session.scalar(select(func.count()).select_from(table)) for table in (
+                        db.BudgetReceiptDeviceToken, db.AlarmPresence, db.BudgetAnalyticsAudit, db.Audit,
+                    )]
+
+            before = written()
+            barred = await self.client.post(
+                device_token.EXCHANGE_PATH,
+                json={"device_name": "Alarm-only phone", "presence_opt_in": True},
+                headers={"Authorization": f"Bearer {reporter_session}", "X-Hestia-Contract-Version": new_version},
+            )
+            self.assertEqual(barred.status, 401)
+            self.assertEqual((await barred.json())["error"]["code"], "native_session_required")
+            self.assertEqual(written(), before)
+
     async def test_presence_only_transitions_across_delegated_budget_grant_changes(self):
         from hestia import alarm
 
@@ -1009,6 +1100,26 @@ class DeviceExchangeWebTests(unittest.IsolatedAsyncioTestCase):
             rebound_row = session.get(db.BudgetReceiptDeviceToken, rotated_barred["token_id"])
             self.assertEqual(rebound_row.hard_expires_at, capped_hard)
             self.assertIsNone(rebound_row.owner_revoked_at)
+        # A second rotation sees only the member's own ledger, but the same sign-in still moves no limit (#736).
+        rotated_again = store.exchange(
+            "member", "Phone 3", rotated_barred["token"], generation=0, jti="j3",
+            session_expires_at=pre_revoke_exp, **flags,
+        )
+        self.assertEqual(rotated_again["token_id"], kept_phone["token_id"])
+        with self.sessions() as session:
+            self.assertEqual(
+                session.get(db.BudgetReceiptDeviceToken, rotated_again["token_id"]).hard_expires_at, capped_hard,
+            )
+        # A sign-in from after the revoke starts the limit anew.
+        rotated_later = store.exchange(
+            "member", "Phone 3", rotated_again["token"], generation=0, jti="j4",
+            session_expires_at=pre_revoke_exp + 1, **flags,
+        )
+        with self.sessions() as session:
+            self.assertEqual(
+                session.get(db.BudgetReceiptDeviceToken, rotated_later["token_id"]).hard_expires_at,
+                1_700_000_000.0 + device_token.HARD_TTL,
+            )
         # Re-granting second_owner budget still bars the pre-revoke session from minting a fresh budget device on second_owner.
         with self.sessions.begin() as session:
             session.add(db.PermissionGrant(username="member", permission_id="budget.view", target_owner="second_owner"))

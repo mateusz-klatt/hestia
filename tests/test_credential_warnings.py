@@ -135,10 +135,10 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.sent, [("first", OWN)])
                 self.assertEqual(self._stored(), {PHONE: {"told": [stage], "progress": None}})
 
-    def test_the_texts_name_no_period_and_ask_to_unpair_first(self):
+    def test_the_texts_name_no_period_and_ask_to_sign_in_then_unpair_then_pair(self):
         for alert in (OWN, MANAGERS):
             self.assertNotRegex(alert.body, r"\d|hour|day|week|month")
-            self.assertRegex(alert.body, "ends soon.*[Uu]npair.* now, then pair.* again")
+            self.assertRegex(alert.body, "ends soon.*[Ss]ign in again.* now, then unpair.* and pair it again")
         self.assertIn("Hestia's alarm page shows which phone it is.", OWN.body)
 
     async def test_a_clock_that_steps_back_prunes_told_and_warns_again_when_due(self):

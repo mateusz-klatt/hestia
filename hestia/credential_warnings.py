@@ -1,8 +1,9 @@
 """Warn before a phone's presence credential reaches its end (#541, #555).
 
-Rotation doesn't extend the 180-day hard limit, and inactivity ends a credential after 90 days. What is due follows
-from the stored credentials, and the push worker asks for it. No evaluation runs this, so it can't change or break the
-arming. Only what has been told is stored.
+A credential keeps its 180-day hard limit unless a phone rotates it while live under contract 0.129.0 or later (#552),
+and inactivity ends a credential after 90 days. What is due follows from the stored credentials,
+and the push worker asks for it. No evaluation runs this, so it can't change or break the arming. Only what has been
+told is stored.
 """
 from __future__ import annotations
 
