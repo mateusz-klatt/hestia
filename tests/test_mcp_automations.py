@@ -886,9 +886,21 @@ class AssistantTargetTests(_Automations):
         store, before = self.rt.engine.store, self.live()
         write, grant_id = store.write_payload, mcp_oauth.authenticate_access(self.access_token).grant_id
 
+        def revoke(held):
+            with mcp_oauth._write() as session:
+                mcp_oauth._revoke_grants(session, db.McpOAuthGrant.id == grant_id, mcp_oauth.REASON_USER, time.time())
+                held.set()
+                time.sleep(0.5)  # the save waits for the lock; what it read before that would still allow it
+
         def revoked_first(payload, check):
-            self.assertTrue(mcp_oauth.revoke_grant(grant_id, actor="admin"))
-            write(payload, check)
+            held = threading.Event()
+            revoking = threading.Thread(target=revoke, args=(held,))
+            revoking.start()
+            try:
+                self.assertTrue(held.wait(10))
+                write(payload, check)
+            finally:
+                revoking.join()
 
         with mock.patch.object(store, "write_payload", revoked_first):
             await self.refused("unauthorized", EVENING, {"debounce": 12})

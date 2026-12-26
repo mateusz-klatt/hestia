@@ -122,18 +122,22 @@ def _ops(rt, target, args) -> list:
     return _device_ops(target, proxy._merged_discovery(rt)[str(target)], args, channels)
 
 
-def _record(rt, actor, target, op, result=None):
-    """Start to write a row about ``op`` to the history."""
+async def _recorded(rt, actor, target, op, result=None) -> bool:
+    """Write a row about ``op`` to the history. Returns whether it is there.
+
+    A cancelled call waits for the row too: the write can't be stopped, and a later row must not overtake it."""
     from . import proxy
 
     detail = json.dumps({name: value for name, value in op.items() if name != "op"}, sort_keys=True)
-    return proxy._audit(rt, actor, op["op"], target=str(target), detail=detail[:_AUDIT_DETAIL_MAX], result=result)
-
-
-async def _recorded(rt, actor, target, op, result=None) -> bool:
-    """Write a row about ``op`` to the history. Returns whether it is there."""
-    row = _record(rt, actor, target, op, result)
-    await asyncio.wait({row})
+    row = proxy._audit(rt, actor, op["op"], target=str(target), detail=detail[:_AUDIT_DETAIL_MAX], result=result)
+    cancelled = None
+    while not row.done():
+        try:
+            await asyncio.wait({row})
+        except asyncio.CancelledError as exc:  # NOSONAR S7497: raised again below, once the row is settled
+            cancelled = exc
+    if cancelled is not None:
+        raise cancelled
     return row.exception() is None
 
 
@@ -189,7 +193,7 @@ def _controller(target_of):
                     # nothing waits between it and the command.
                     ended = await _ended(access, tool)
                 except asyncio.CancelledError:
-                    _record(rt, actor, target, op, "cancelled")  # its row may be there already, and nothing was sent
+                    await _recorded(rt, actor, target, op, "cancelled")  # its row may be there, and nothing was sent
                     raise
                 if ended is not None:
                     await _recorded(rt, actor, target, op, "cancelled")

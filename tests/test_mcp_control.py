@@ -5,6 +5,7 @@ import itertools
 import json
 import os
 from types import SimpleNamespace
+import threading
 import unittest
 from unittest import mock
 
@@ -417,24 +418,34 @@ class ControlTests(_Rpc, McpHttpBase):
                 self.assertEqual((len(self.sent), rows), (written - 1, [None] * written + ["cancelled"]))
 
     async def test_a_call_cancelled_before_its_command_says_so_in_the_history(self):
+        """Cancelled while its row is being written, and while the access is checked again."""
         await self.allow(LAMP)
-        access, reached = mcp_oauth.authenticate_access(self.access_token), asyncio.Event()
+        access, append = mcp_oauth.authenticate_access(self.access_token), store_sql.append_audit
+        for where in ("row", "check"):
+            reached, release, before = threading.Event(), threading.Event(), len(self.history())
 
-        async def hang(_access, _tool):
-            reached.set()
-            await asyncio.Event().wait()
+            def slow_append(*args, where=where, reached=reached, release=release, **kwargs):
+                if where == "row" and kwargs["result"] is None:
+                    reached.set()
+                    release.wait(10)
+                append(*args, **kwargs)
 
-        with mock.patch.object(mcp_control, "_ended", hang):
-            task = asyncio.create_task(mcp_tools.call(access, DEVICE, {"node": LAMP, "switch": True}, secret=None,
-                                                      alarm_engine=None, rt=self.rt))
-            await asyncio.wait_for(reached.wait(), 10)
-            task.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await task
-        async with asyncio.timeout(10):
-            while len(self.history()) < 2:
-                await asyncio.sleep(0.01)
-        self.assertEqual([row["result"] for row in self.history()], ["cancelled", None])
+            async def ended(_access, _tool, reached=reached):
+                reached.set()
+                await asyncio.Event().wait()
+
+            with (self.subTest(where=where), mock.patch.object(store_sql, "append_audit", slow_append),
+                  mock.patch.object(mcp_control, "_ended", ended)):
+                task = asyncio.create_task(mcp_tools.call(access, DEVICE, {"node": LAMP, "switch": True}, secret=None,
+                                                          alarm_engine=None, rt=self.rt))
+                self.assertTrue(await asyncio.to_thread(reached.wait, 10))
+                task.cancel()
+                await asyncio.sleep(0.05)
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                rows = self.history()
+                self.assertEqual([row["result"] for row in rows[:len(rows) - before]], ["cancelled", None])
         self.assertEqual(self.sent, [])
 
     async def test_access_that_ends_while_the_alarm_is_asked_sends_nothing(self):
