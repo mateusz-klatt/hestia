@@ -882,6 +882,18 @@ class AssistantTargetTests(_Automations):
         self.assertTrue((await proxy.process_control_op(self.rt, {"op": "automation_set", "rule": rule}))["ok"])
         self.assertEqual(self.rules[EVENING].debounce, 15)
 
+    async def test_access_that_ends_while_the_save_waits_for_the_database_refuses_it(self):
+        store, before = self.rt.engine.store, self.live()
+        write, grant_id = store.write_payload, mcp_oauth.authenticate_access(self.access_token).grant_id
+
+        def revoked_first(payload, check):
+            self.assertTrue(mcp_oauth.revoke_grant(grant_id, actor="admin"))
+            write(payload, check)
+
+        with mock.patch.object(store, "write_payload", revoked_first):
+            await self.refused("unauthorized", EVENING, {"debounce": 12})
+        self.assertEqual((self.live(), self.stored()), (before, before))
+
     async def test_access_that_ends_while_the_alarm_is_asked_refuses_the_save(self):
         grant_id = mcp_oauth.authenticate_access(self.access_token).grant_id
 
@@ -967,10 +979,10 @@ class AuditTests(_Automations):
             return asyncio.create_task(mcp_tools.call(access, "automation_update", arguments, secret=None,
                                                       alarm_engine=None, rt=self.rt))
 
-        def slow(payload):
+        def slow(payload, check):
             started.set()
             release.wait()
-            write(payload)
+            write(payload, check)
 
         async with self.rt.save_lock:
             waiting = start()

@@ -1,4 +1,5 @@
 """The MCP tools that control devices, with made-up devices: nothing here reaches a real home."""
+import asyncio
 import copy
 import itertools
 import json
@@ -414,6 +415,27 @@ class ControlTests(_Rpc, McpHttpBase):
                 result = await self.call(DEVICE, {"node": THERMOSTAT, "setpoint": 21}, token=token)
                 self.assertEqual(result["structuredContent"]["error"]["code"], code)
                 self.assertEqual((len(self.sent), rows), (written - 1, [None] * written + ["cancelled"]))
+
+    async def test_a_call_cancelled_before_its_command_says_so_in_the_history(self):
+        await self.allow(LAMP)
+        access, reached = mcp_oauth.authenticate_access(self.access_token), asyncio.Event()
+
+        async def hang(_access, _tool):
+            reached.set()
+            await asyncio.Event().wait()
+
+        with mock.patch.object(mcp_control, "_ended", hang):
+            task = asyncio.create_task(mcp_tools.call(access, DEVICE, {"node": LAMP, "switch": True}, secret=None,
+                                                      alarm_engine=None, rt=self.rt))
+            await asyncio.wait_for(reached.wait(), 10)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        async with asyncio.timeout(10):
+            while len(self.history()) < 2:
+                await asyncio.sleep(0.01)
+        self.assertEqual([row["result"] for row in self.history()], ["cancelled", None])
+        self.assertEqual(self.sent, [])
 
     async def test_access_that_ends_while_the_alarm_is_asked_sends_nothing(self):
         await self.allow(LAMP)

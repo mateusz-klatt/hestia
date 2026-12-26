@@ -40,7 +40,7 @@ import secrets
 import time
 from zoneinfo import ZoneInfo
 
-from . import mcp_oauth, store_sql
+from . import authz, mcp_oauth, store_sql
 from .alarm import QuotaTable, configured_zone
 from .automations import Rule, rule_vocab, spec_version
 from .budget import ingress_credential
@@ -485,13 +485,17 @@ def _merge(known, rule, patch) -> "tuple[Rule, list]":
 
 def _authorize(access, permission, scope) -> None:
     """The live checks, in one snapshot: the token, its grant, the client and the user, then the permission."""
+    with store_sql.authorization_snapshot() as session:
+        _verify(session, access, permission, scope)
+
+
+def _verify(session, access, permission, scope) -> None:
     from . import mcp_tools
 
-    with store_sql.authorization_snapshot() as session:
-        credential = mcp_tools._credential(access, scope)
-        ingress_credential.verify_ingress_credential(session, credential)
-        if permission not in mcp_tools.permissions_in(session, access.username) & credential.mcp_ceiling:
-            raise BudgetAccessDenied(403)
+    credential = mcp_tools._credential(access, scope)
+    ingress_credential.verify_ingress_credential(session, credential)
+    if permission not in mcp_tools.permissions_in(session, access.username) & credential.mcp_ceiling:
+        raise BudgetAccessDenied(403)
 
 
 def _require_current_accounts() -> None:
@@ -665,9 +669,15 @@ async def _save(access, args, rt, attempt) -> dict:
         rules[rule.id] = attempt.rule = merged
         return rule.id
 
+    def check(session):  # the access may end while the save waits for the database
+        authz.require_supported_policy_phase(session)
+        _verify(session, access, CONFIGURE, mcp_oauth.SCOPE_AUTOMATIONS_WRITE)
+
     try:
-        await _commit_automation(rt, change, guard=guard)
+        await _commit_automation(rt, change, guard=guard, check=check)
     except OSError as exc:
+        if isinstance(exc.__cause__, BudgetAccessDenied):
+            raise exc.__cause__ from None
         _log.warning("automation_update could not save (%s)", type(exc.__cause__ or exc).__name__)
         raise _Refused("save_failed") from None
     return result

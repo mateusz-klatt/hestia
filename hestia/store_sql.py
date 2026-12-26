@@ -27,7 +27,7 @@ import time
 
 from sqlalchemy import delete, event, func, select, text, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from . import auth, authz
 from .automations import AutomationStore, Rule
@@ -195,17 +195,22 @@ def shadow_import(registry: Registry, store: AutomationStore, users: dict, *, pa
 # existing `except OSError` handler (autosave, graduate) treats it exactly like a failed file write.
 
 
-def _payload_to_db(engine, payload: bytes, mirror) -> None:
+def _payload_to_db(engine, payload: bytes, mirror, check=None) -> None:
     """Apply a serialized store payload to the DB in one SYNCHRONOUS, blocking transaction —
     returns only after the commit lands, so the executor-thread completion semantics match
     ``os.replace``. This is the hard persistence boundary: ANY failure (DB error, bad JSON, or a
     malformed payload shape) is re-raised as
     ``OSError`` — chained, so the real cause is still logged — so the cancel-safe write path
     (``_persist_obj`` re-arms ``dirty``; autosave logs+retries) handles it exactly like a failed
-    file write and a leaked non-OSError can never kill the autosave loop."""
+    file write and a leaked non-OSError can never kill the autosave loop.
+
+    ``check(session)`` runs first in that transaction, which then holds the writer lock from its start: what it reads
+    stays true until the commit. What it raises aborts the write and is the cause of the ``OSError``."""
     try:
         data = json.loads(payload)
-        with Session(engine) as session, session.begin():
+        with sessionmaker(engine).begin() if check is None else _immediate_transaction(engine) as session:
+            if check is not None:
+                check(session)
             mirror(session, data)
     except Exception as exc:   # hard boundary: never leak a non-OSError into the OSError-only handlers
         raise OSError(f"SQLite persist failed: {exc!r}") from exc
@@ -235,7 +240,7 @@ def registry_db_writer(engine):
 
 def automations_db_writer(engine):
     """A ``write_payload`` backend for an AutomationStore that lands the payload in the DB."""
-    return lambda payload: _payload_to_db(engine, payload, _mirror_automations_payload)
+    return lambda payload, check=None: _payload_to_db(engine, payload, _mirror_automations_payload, check)
 
 
 def read_mode(engine) -> str:

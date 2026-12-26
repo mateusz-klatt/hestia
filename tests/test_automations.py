@@ -466,6 +466,12 @@ class StoreTests(unittest.TestCase):
         self.assertFalse(store.dirty)
         self.assertTrue(self.path.exists())
 
+    def test_a_checked_save_is_refused_without_a_database(self):
+        store = AutomationStore(self.path)
+        with self.assertRaises(OSError):
+            store.write_payload(b"{}", check=lambda _session: None)
+        self.assertFalse(self.path.exists())
+
     def test_write_payload_cleans_tmp_on_oserror(self):
         store = AutomationStore(self.path)
         with mock.patch("hestia.automations.os.replace", side_effect=OSError("disk full")):
