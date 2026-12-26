@@ -909,6 +909,33 @@ class DeviceExchangeWebTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(session.get(db.BudgetReceiptDeviceToken, alarm_only["token_id"]).revoked_at)
                 self.assertEqual(session.scalar(select(func.count()).select_from(db.BudgetAnalyticsAudit)), 0)
 
+            # A budget owner's revoke bars a new reporting phone without any budget too, and the refusal writes nothing.
+            with self.sessions.begin() as session:
+                session.get(db.User, "owner").budget_owner = True
+                session.add(db.BudgetReceiptDeviceToken(
+                    id="00000000-0000-4000-8000-000000000736", owner="owner", actor="reporter", device_name="Old phone",
+                    token_hmac="0" * 64, created_at=1, expires_at=2, hard_expires_at=3, sliding_written_at=1,
+                ))
+            device_token.DeviceTokenStore(self.sessions, clock=web._now, session_secret=self.secret).revoke(
+                "owner", "00000000-0000-4000-8000-000000000736",
+            )
+
+            def written():
+                with self.sessions() as session:
+                    return [session.scalar(select(func.count()).select_from(table)) for table in (
+                        db.BudgetReceiptDeviceToken, db.AlarmPresence, db.BudgetAnalyticsAudit, db.Audit,
+                    )]
+
+            before = written()
+            barred = await self.client.post(
+                device_token.EXCHANGE_PATH,
+                json={"device_name": "Alarm-only phone", "presence_opt_in": True},
+                headers={"Authorization": f"Bearer {reporter_session}", "X-Hestia-Contract-Version": new_version},
+            )
+            self.assertEqual(barred.status, 401)
+            self.assertEqual((await barred.json())["error"]["code"], "native_session_required")
+            self.assertEqual(written(), before)
+
     async def test_presence_only_transitions_across_delegated_budget_grant_changes(self):
         from hestia import alarm
 

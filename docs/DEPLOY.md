@@ -162,8 +162,9 @@ The same managers get three more notices, also without names, sent and retried l
   so arm it by hand if nobody is home.
 
 A phone's credential ends 180 days after pairing (or 90 days after its last use, whichever comes first). `credential_ending` warns of that
-21 days before and again 3 days before, in every mode. Unpairing the phone in the app and pairing it again always helps.
-Pairing again without unpairing only rotates the credential. From contract 0.129.0 that starts the 180 days anew, unless
+21 days before and again 3 days before, in every mode. The person signs in again in the app, then unpairs the phone
+and pairs it again. The order matters: after a budget owner revoked one of their phones, a phone that was unpaired with
+the old sign-in can't report again until they sign in. Pairing again without unpairing only rotates the credential. From contract 0.129.0 that starts the 180 days anew, unless
 the person signed in before a budget owner revoked one of their phones; then they sign in again first. With an older app
 it keeps the 180-day limit and moves only the 90 days of inactivity, up to that limit. Both warnings use the same text, which asks for that
 at once and names no period. The warning goes to the phones of the member
