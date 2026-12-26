@@ -94,6 +94,8 @@ const accountHeaders = (account: BudgetAccount): Record<string, string> => accou
 /** Adds the month-end forecast to the current month (#561). */
 const MONTH_FORECAST_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.111.0" } as const;
 const MONTH_RESULT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.113.0" } as const;
+/** Checks that the settled mark of an ended month has not changed since it was shown (#639). */
+const MONTH_SETTLED_EXPECTED_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.135.0" } as const;
 /** Adds the month that an income counts towards, and lets somebody change it (#562). */
 /** The largest page the server gives. With its default of 50 a month needs four times as many requests, one after another. */
 const TRANSACTION_PAGE_LIMIT = 200;
@@ -525,7 +527,8 @@ export function createBudgetApi(expectedActor: string | null = null) {
       MONTH_PACE_EVIDENCE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
   /** Marks an ended month as settled with savings, or takes the mark back (amount null). It moves no money. */
   settleMonth: (request: MonthSettledRequest) =>
-    post<{ settlement: AnalyticsMonthSettlement }>("analytics/month-settled", request),
+    post<{ settlement: AnalyticsMonthSettlement }>("analytics/month-settled", request,
+      request.expected_settled === undefined ? {} : MONTH_SETTLED_EXPECTED_CONTRACT_HEADERS),
   /** Creates (schedule_id=null, expected_version=0) or updates one private mortgage schedule. */
   saveMortgage: (request: MortgageSaveRequest) =>
     post<{ schedule: MortgageScheduleSaved }>("analytics/mortgage-save", request,

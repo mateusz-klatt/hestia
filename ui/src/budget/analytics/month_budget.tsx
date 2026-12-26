@@ -29,8 +29,13 @@ type Shown =
 
 /** Whether something is being saved, and what became of the last save: a notice for the result, or an answer about an
  *  income. */
-interface Saving { busy: boolean; notice: string | null; answer: IncomeAnswer | null }
-const NOT_SAVING: Saving = { busy: false, notice: null, answer: null };
+interface Saving {
+  busy: boolean;
+  notice: string | null;
+  answer: IncomeAnswer | null;
+  conflictAmount: string | null;
+}
+const NOT_SAVING: Saving = { busy: false, notice: null, answer: null, conflictAmount: null };
 
 export interface OpenMonthOptions {
   currency?: string;
@@ -277,7 +282,16 @@ export function MonthBudgetView({ api, accounts, connections = [], locale, revis
     void api.monthlyBudgetCharts(period, currency, history).then((result) => {
       // Run the access barrier before dropping superseded answers so a 401/403/disabled always clears the view.
       if (onAccessLoss(result) || token !== generation.current) return;
-      setSaving((current) => ({ ...current, busy: false }));
+      setSaving((current) => {
+        const sameAmount = result.ok && current.conflictAmount !== null
+          && result.data.budget.month_result?.amount === current.conflictAmount;
+        return {
+          ...current,
+          busy: false,
+          conflictAmount: null,
+          notice: sameAmount ? t("budget.main.conflict") : current.notice,
+        };
+      });
       if (!result.ok) {
         const state = result.status === 400 ? "badRequest" : result.status === 413 ? "limit" : "error";
         setShown({ state });
@@ -329,10 +343,17 @@ export function MonthBudgetView({ api, accounts, connections = [], locale, revis
     });
   };
   const saveSettled = (result: AnalyticsMonthResult, amount: string | null) => {
-    save(api.settleMonth({ period: result.period, currency, amount }), monthLabel(result.period, locale), (error) => ({
-      notice: error === null ? null
-        : t(RELOAD_ERRORS.has(error) ? "budget.monthBudget.resultConflict" : "budget.main.saveError"),
-    }));
+    save(
+      api.settleMonth({ period: result.period, currency, amount, expected_settled: result.settled }),
+      monthLabel(result.period, locale),
+      (error) => {
+        if (error === null) return { notice: null };
+        if (!RELOAD_ERRORS.has(error)) return { notice: t("budget.main.saveError") };
+        return amount === null
+          ? { notice: t("budget.main.conflict") }
+          : { notice: t("budget.monthBudget.resultConflict"), conflictAmount: result.amount };
+      },
+    );
   };
   const saveIncomeMonth = (income: AnalyticsIncomeSuggestion, month: string) => {
     const about = `${formatShortDate(income.posted_on, locale)} · ${formatAmount(income.amount, currency, locale)}`;
