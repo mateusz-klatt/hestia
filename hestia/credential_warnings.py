@@ -47,7 +47,13 @@ def _managers_told_silent(session, username: str) -> bool:
     if not notice or notice == dropped:
         return False
     reached_raw = session.scalar(select(AppMeta.value).where(AppMeta.key == alarm._STALE_REACHED_KEY))
-    return reached_raw is not None and notice in json.loads(reached_raw)
+    if reached_raw is not None and notice in json.loads(reached_raw):
+        return True
+    progress_raw = session.scalar(select(AppMeta.value).where(AppMeta.key == alarm._PROGRESS_KEYS[alarm.PUSH_AUTO_STALE]))
+    if progress_raw is None:
+        return False
+    progress_notice, _since, reached = json.loads(progress_raw)
+    return progress_notice == notice and bool(reached)
 
 
 @dataclass(frozen=True)

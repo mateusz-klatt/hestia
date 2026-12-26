@@ -144,9 +144,10 @@ if the audit log still shows when that was. Otherwise a new account that reuses 
 manager can then leave the person out.
 
 The same managers get three more notices, also without names, sent and retried like the one above:
-- `member_missing`, when a member starts to keep Auto mode from arming. If a member ends their own reporting while the
-  alarm is disarmed and no other phone counts for them, this notice waits 15 minutes so a quick re-pair cancels it. If
-  the alarm is armed by hand during that wait, the notice is sent at once and stays queued until delivered or disarmed.
+- `member_missing`, when a member starts to keep Auto mode from arming. If a member ends their own reporting while Auto
+  mode is unarmed and no other phone counts for them, this notice waits 15 minutes so a quick re-pair cancels it;
+  switching to `disarmed` cancels the wait and sends nothing. If the alarm is armed by hand during that wait, the notice
+  is sent at once and stays queued until delivered, disarmed, or the member becomes counted or left out again.
   An ordinary unsent `member_missing` notice from Auto mode is dropped when the alarm is armed by hand or disarmed.
 - `auto_blocked`, when everyone counted is away and a missing member keeps Auto mode from being armed. That includes
   an armed alarm that goes idle because an account was enabled again, a role or permission was given back, or leaving
