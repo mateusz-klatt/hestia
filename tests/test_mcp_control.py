@@ -1,9 +1,11 @@
 """The MCP tools that control devices, with made-up devices: nothing here reaches a real home."""
+import asyncio
 import copy
 import itertools
 import json
 import os
 from types import SimpleNamespace
+import threading
 import unittest
 from unittest import mock
 
@@ -394,6 +396,67 @@ class ControlTests(_Rpc, McpHttpBase):
                 result = await self.call(DEVICE, {"node": THERMOSTAT, "setpoint": 21})
             self.assertEqual(result["structuredContent"]["error"]["code"], code)
             self.assertEqual((len(self.sent), rows), (written - 1, [None] * written + ["cancelled"]))
+
+    async def test_access_that_ends_during_a_call_stops_the_next_command(self):
+        """Revoked while the row was written: before the first command, and between two."""
+        await self.allow(THERMOSTAT)
+        for written, code in ((1, "unauthorized"), (2, "command_failed")):
+            token = self.sign_in()
+            grant_id = mcp_oauth.authenticate_access(token).grant_id
+            self.sent.clear()
+            real, rows = mcp_control._recorded, []
+
+            async def recorded(rt, actor, target, op, result=None):
+                rows.append(result)
+                if len(rows) == written:
+                    self.assertTrue(mcp_oauth.revoke_grant(grant_id, actor="admin"))
+                return await real(rt, actor, target, op, result)
+
+            with self.subTest(written=written), mock.patch.object(mcp_control, "_recorded", recorded):
+                result = await self.call(DEVICE, {"node": THERMOSTAT, "setpoint": 21}, token=token)
+                self.assertEqual(result["structuredContent"]["error"]["code"], code)
+                self.assertEqual((len(self.sent), rows), (written - 1, [None] * written + ["cancelled"]))
+
+    async def test_a_call_cancelled_before_its_command_says_so_in_the_history(self):
+        """Cancelled while its row is being written, and while the access is checked again."""
+        await self.allow(LAMP)
+        access, append = mcp_oauth.authenticate_access(self.access_token), store_sql.append_audit
+        for where in ("row", "check"):
+            reached, release, before = threading.Event(), threading.Event(), len(self.history())
+
+            def slow_append(*args, where=where, reached=reached, release=release, **kwargs):
+                if where == "row" and kwargs["result"] is None:
+                    reached.set()
+                    release.wait(10)
+                append(*args, **kwargs)
+
+            async def ended(_access, _tool, reached=reached):
+                reached.set()
+                await asyncio.Event().wait()
+
+            with (self.subTest(where=where), mock.patch.object(store_sql, "append_audit", slow_append),
+                  mock.patch.object(mcp_control, "_ended", ended)):
+                task = asyncio.create_task(mcp_tools.call(access, DEVICE, {"node": LAMP, "switch": True}, secret=None,
+                                                          alarm_engine=None, rt=self.rt))
+                self.assertTrue(await asyncio.to_thread(reached.wait, 10))
+                task.cancel()
+                await asyncio.sleep(0.05)
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+                rows = self.history()
+                self.assertEqual([row["result"] for row in rows[:len(rows) - before]], ["cancelled", None])
+        self.assertEqual(self.sent, [])
+
+    async def test_access_that_ends_while_the_alarm_is_asked_sends_nothing(self):
+        await self.allow(LAMP)
+        grant_id = mcp_oauth.authenticate_access(self.access_token).grant_id
+
+        async def objection(_rt, _target):
+            self.assertTrue(mcp_oauth.revoke_grant(grant_id, actor="admin"))
+
+        with mock.patch.object(proxy, "_alarm_objection", objection):
+            await self.refused("unauthorized")
 
     async def test_the_limit_per_hour(self):
         await self.allow(LAMP)

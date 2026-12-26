@@ -123,12 +123,21 @@ def _ops(rt, target, args) -> list:
 
 
 async def _recorded(rt, actor, target, op, result=None) -> bool:
-    """Write a row about ``op`` to the history. Returns whether it is there."""
+    """Write a row about ``op`` to the history. Returns whether it is there.
+
+    A cancelled call waits for the row too: the write can't be stopped, and a later row must not overtake it."""
     from . import proxy
 
     detail = json.dumps({name: value for name, value in op.items() if name != "op"}, sort_keys=True)
     row = proxy._audit(rt, actor, op["op"], target=str(target), detail=detail[:_AUDIT_DETAIL_MAX], result=result)
-    await asyncio.wait({row})
+    cancelled = None
+    while not row.done():
+        try:
+            await asyncio.wait({row})
+        except asyncio.CancelledError as exc:  # NOSONAR S7497: raised again below, once the row is settled
+            cancelled = exc
+    if cancelled is not None:
+        raise cancelled
     return row.exception() is None
 
 
@@ -144,6 +153,15 @@ async def _send(rt, actor, target, op) -> bool:
     if not answer.get("ok"):
         await _recorded(rt, actor, target, op, f"error: {error}"[:_AUDIT_DETAIL_MAX])
     return answer.get("ok") is True
+
+
+async def _ended(access, tool):
+    """Why the access may no longer be used, or ``None``."""
+    try:
+        await asyncio.to_thread(_authorize, access, tool.permission, tool.scope)
+    except Exception as exc:
+        return exc
+    return None
 
 
 def _controller(target_of):
@@ -168,8 +186,18 @@ def _controller(target_of):
                 raise _Refused("too_many_commands")
             actor, sent = _client_actor(access.client_id), False
             for op in ops:
-                if not await _recorded(rt, actor, target, op):
-                    raise _Refused("command_failed" if sent else "unavailable")
+                try:
+                    if not await _recorded(rt, actor, target, op):
+                        raise _Refused("command_failed" if sent else "unavailable")
+                    # The access may have ended while the alarm was asked or the row was written. The mark is read last:
+                    # nothing waits between it and the command.
+                    ended = await _ended(access, tool)
+                except asyncio.CancelledError:
+                    await _recorded(rt, actor, target, op, "cancelled")  # its row may be there, and nothing was sent
+                    raise
+                if ended is not None:
+                    await _recorded(rt, actor, target, op, "cancelled")
+                    raise _Refused("command_failed") if sent else ended
                 if proxy.assistant_targets(rt).get(target) is not True:  # taken away while the row was written
                     await _recorded(rt, actor, target, op, "cancelled")
                     raise _Refused("command_failed" if sent else "device_not_allowed")

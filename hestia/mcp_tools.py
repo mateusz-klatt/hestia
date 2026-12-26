@@ -414,7 +414,7 @@ def success_result(payload) -> dict:
     return {"content": [{"type": "text", "text": text}], "structuredContent": clean, "isError": False}
 
 
-def _credential(access, owner=None, *, scope=None) -> ingress_credential.IngressCredential:
+def _credential(access, scope, owner=None) -> ingress_credential.IngressCredential:
     return ingress_credential.IngressCredential(
         username=access.username, generation=None, owner=owner, mcp_grant_id=access.grant_id,
         mcp_token_hash=access.token_hash, mcp_ceiling=mcp_oauth.scope_ceiling(access.scopes), mcp_scope=scope)
@@ -436,16 +436,16 @@ _MONTH_PARTS = {
 }
 
 
-def _read_budget(access, operation, pairs, secret):
+def _read_budget(access, scope, operation, pairs, secret):
     owner = _budget_owner(access.username)
     if operation == _SYNC_STATUS:
-        with ingress_credential.bound(_credential(access, owner)):
+        with ingress_credential.bound(_credential(access, scope, owner)):
             return sync_status.read_bank_sync_status(budget_api._store(secret), owner, actor=access.username)
     query = pairs if isinstance(pairs, dict) else analytics_api.query_values(operation, pairs)
     month = operation == "monthly-budget"
     if month:
         query = {**query, **_MONTH_PARTS}
-    with ingress_credential.bound(_credential(access, owner)):
+    with ingress_credential.bound(_credential(access, scope, owner)):
         result = analytics_api._read(owner, operation, query, secret, actor=access.username)
     result = json.loads(result) if isinstance(result, (bytes, bytearray)) else result
     if month:
@@ -453,10 +453,10 @@ def _read_budget(access, operation, pairs, secret):
     return result
 
 
-def _read_receipts(access, operation, pairs, secret) -> dict:
+def _read_receipts(access, scope, operation, pairs, secret) -> dict:
     read = {"receipts/list": receipt_mcp.list_receipts, "receipts/status": receipt_mcp.receipt_status}[operation]
     owner = _budget_owner(access.username)
-    with ingress_credential.bound(_credential(access, owner)):
+    with ingress_credential.bound(_credential(access, scope, owner)):
         store = receipt_api._store(secret, actor=access.username, store_type=receipt_mcp.AssistantReceiptStore)
         result = read(store, owner, pairs)
         if access.username != owner:
@@ -465,12 +465,12 @@ def _read_receipts(access, operation, pairs, secret) -> dict:
         return result
 
 
-def _alarm_status(access, engine) -> dict:
+def _alarm_status(access, scope, engine) -> dict:
     """The side-effect-free alarm projection, with the token liveness and ``alarm.view`` checked in
     the same read snapshot that serves it."""
     def check(session):
         authz.require_supported_policy_phase(session)
-        ingress_credential.verify_ingress_credential(session, _credential(access))
+        ingress_credential.verify_ingress_credential(session, _credential(access, scope))
         if ALARM_VIEW not in permissions_in(session, access.username):
             raise BudgetAccessDenied(403)
 
@@ -503,9 +503,9 @@ def receipt_arguments(args) -> "tuple[dict, dict] | None":
     return model.model_dump(exclude_unset=True), options
 
 
-def _add_receipt(access, values, options, secret) -> dict:
+def _add_receipt(access, scope, values, options, secret) -> dict:
     owner = _budget_owner(access.username)
-    with ingress_credential.bound(_credential(access, owner)):
+    with ingress_credential.bound(_credential(access, scope, owner)):
         saved = receipt_api._store(secret, actor=access.username).add_draft(
             owner, values, client_id=access.client_id, **options)
     receipt, warnings = saved["values"], []
@@ -534,7 +534,7 @@ def _receipt_failure_code(exc) -> str:
             "budget_receipt_unavailable": "unavailable"}.get(exc.code, "invalid_arguments")
 
 
-async def _receipt_call(access, args, secret) -> dict:
+async def _receipt_call(access, scope, args, secret) -> dict:
     parsed = receipt_arguments(args)
     if parsed is None:
         return error_result("invalid_arguments")
@@ -543,7 +543,7 @@ async def _receipt_call(access, args, secret) -> dict:
         return error_result("idempotency_key_required")
     if values.get("raw_nip") and not valid_nip(values["raw_nip"]):
         return error_result("invalid_nip")
-    return success_result(await asyncio.to_thread(_add_receipt, access, values, options,
+    return success_result(await asyncio.to_thread(_add_receipt, access, scope, values, options,
                                                   budget_api._secret(secret)))
 
 
@@ -576,16 +576,18 @@ async def call(access, name, args, *, secret, alarm_engine, rt) -> dict:
         if not _available(tool):
             return error_result("unavailable")
         if tool.writes:
-            return await _receipt_call(access, args, secret)
+            return await _receipt_call(access, tool.scope, args, secret)
         if tool.operation is None:
             engine = alarm_engine()
             if engine is None:
                 return error_result("unavailable")
-            payload = await asyncio.to_thread(_alarm_status, access, engine)
+            payload = await asyncio.to_thread(_alarm_status, access, tool.scope, engine)
         elif tool.permission == RECEIPTS_VIEW:
-            payload = await asyncio.to_thread(_read_receipts, access, tool.operation, pairs, budget_api._secret(secret))
+            payload = await asyncio.to_thread(_read_receipts, access, tool.scope, tool.operation, pairs,
+                                              budget_api._secret(secret))
         else:
-            payload = await asyncio.to_thread(_read_budget, access, tool.operation, pairs, budget_api._secret(secret))
+            payload = await asyncio.to_thread(_read_budget, access, tool.scope, tool.operation, pairs,
+                                              budget_api._secret(secret))
     except Exception as exc:  # every failure maps onto the closed vocabulary
         return error_result(_failure_code(exc))
     return success_result(payload)

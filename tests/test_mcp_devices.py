@@ -104,6 +104,16 @@ class DeviceTests(_Rpc, McpHttpBase):
                  "state": {"setpoint": 21.5, "thermostat_on": True, "temperature": 20.0}},
         })
 
+    async def test_access_that_ends_while_the_alarm_is_asked_reads_nothing(self):
+        grant_id = mcp_oauth.authenticate_access(self.access_token).grant_id
+
+        async def revoke_during_alarm(_rt, _allowed):
+            self.assertTrue(mcp_oauth.revoke_grant(grant_id, actor="admin"))
+            return frozenset()
+
+        with mock.patch.object(mcp_devices, "_blocked_targets", revoke_during_alarm):
+            await self.assert_refused("unauthorized")
+
     async def test_a_stored_multi_channel_mark_is_shown_before_any_channel_reports(self):
         self.rt.registry.nodes["21"]["multi_channel"] = True
         self.rt.state.switches[21] = True

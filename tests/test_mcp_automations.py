@@ -882,6 +882,40 @@ class AssistantTargetTests(_Automations):
         self.assertTrue((await proxy.process_control_op(self.rt, {"op": "automation_set", "rule": rule}))["ok"])
         self.assertEqual(self.rules[EVENING].debounce, 15)
 
+    async def test_access_that_ends_while_the_save_waits_for_the_database_refuses_it(self):
+        store, before = self.rt.engine.store, self.live()
+        write, grant_id = store.write_payload, mcp_oauth.authenticate_access(self.access_token).grant_id
+
+        def revoke(held):
+            with mcp_oauth._write() as session:
+                mcp_oauth._revoke_grants(session, db.McpOAuthGrant.id == grant_id, mcp_oauth.REASON_USER, time.time())
+                held.set()
+                time.sleep(0.5)  # the save waits for the lock; what it read before that would still allow it
+
+        def revoked_first(payload, check):
+            held = threading.Event()
+            revoking = threading.Thread(target=revoke, args=(held,))
+            revoking.start()
+            try:
+                self.assertTrue(held.wait(10))
+                write(payload, check)
+            finally:
+                revoking.join()
+
+        with mock.patch.object(store, "write_payload", revoked_first):
+            await self.refused("unauthorized", EVENING, {"debounce": 12})
+        self.assertEqual((self.live(), self.stored()), (before, before))
+
+    async def test_access_that_ends_while_the_alarm_is_asked_refuses_the_save(self):
+        grant_id = mcp_oauth.authenticate_access(self.access_token).grant_id
+
+        async def revoke_during_alarm(_rt, _target):
+            self.assertTrue(mcp_oauth.revoke_grant(grant_id, actor="admin"))
+
+        with mock.patch.object(proxy, "_alarm_objection", revoke_during_alarm):
+            await self.refused("unauthorized", EVENING, {"debounce": 12})
+        self.assertEqual(self.rules[EVENING].debounce, 5)
+
 
 class AuditTests(_Automations):
     def rows(self):
@@ -957,10 +991,10 @@ class AuditTests(_Automations):
             return asyncio.create_task(mcp_tools.call(access, "automation_update", arguments, secret=None,
                                                       alarm_engine=None, rt=self.rt))
 
-        def slow(payload):
+        def slow(payload, check):
             started.set()
             release.wait()
-            write(payload)
+            write(payload, check)
 
         async with self.rt.save_lock:
             waiting = start()

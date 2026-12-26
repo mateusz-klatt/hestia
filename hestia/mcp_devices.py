@@ -115,6 +115,7 @@ async def _run_status(access, tool, args, rt) -> dict:
         await asyncio.to_thread(_authorize, access, tool.permission, tool.scope)
         _require_current_accounts()
         blocked = await _blocked_targets(rt, assistant_targets(rt))
+        await asyncio.to_thread(_authorize, access, tool.permission, tool.scope)  # it may have ended while that waited
         return mcp_tools.success_result(_status(rt, blocked))
 
     return await _answer(access, tool, work)
