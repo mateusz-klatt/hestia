@@ -918,16 +918,57 @@ class DeviceExchangeWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(retried_after_drop["token_id"], lost_successor["token_id"])
         self.assertEqual(retried_after_drop["owner"], "member")
         self.assertEqual(retried_after_drop["issued_permissions"], [alarm.PERMISSION_REPORT])
-        # A corrupted renewed_to_id pointing to another owner's successor while member HAS a budget target is ignored.
-        owner_phone = store.exchange("member", "Phone 2b", generation=0, jti="j2b", **flags)
+        # If the delegated grant is restored before the phone receives the self-bound retry answer, a further 0.133.0 retry
+        # still rotates the unused self-bound presence-only successor in place (keeping presence and avoiding an orphan slot),
+        # and an opt-out retry drops and revokes that successor instead of leaving it enrolled.
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="member", permission_id="budget.view", target_owner="second_owner"))
+        pre_0_133 = {**flags, "presence_without_budget": False}
+        retried_after_restore = store.exchange("member", "Phone 2", delegated_phone["token"], generation=0, jti="j2", **flags)
+        self.assertEqual(
+            (retried_after_restore["token_id"], retried_after_restore["owner"], retried_after_restore["issued_permissions"]),
+            (lost_successor["token_id"], "member", [alarm.PERMISSION_REPORT]),
+        )
+        # Under < 0.133.0 (presence_without_budget=False), cross-owner self-bound successor reuse is not enabled.
+        legacy_restore_retry = store.exchange(
+            "member", "Phone 2", delegated_phone["token"], generation=0, jti="j2", **pre_0_133,
+        )
+        self.assertNotEqual(legacy_restore_retry["token_id"], lost_successor["token_id"])
+        self.assertEqual(legacy_restore_retry["issued_permissions"], ["budget.view"])
+        # Opting out of presence after grant restoration drops and revokes the unused self-bound successor before 403.
+        with self.assertRaises(device_token.DeviceTokenError) as opt_out_restored:
+            store.exchange(
+                "member", "Phone 2", delegated_phone["token"], generation=0, jti="j2",
+                **{**flags, "presence_opt_in": False},
+            )
+        self.assertEqual((opt_out_restored.exception.status, opt_out_restored.exception.code), (403, "budget_forbidden"))
+        with self.sessions.begin() as session:
+            self.assertIsNotNone(session.get(db.BudgetReceiptDeviceToken, lost_successor["token_id"]).revoked_at)
+            self.assertIsNone(session.get(db.BudgetReceiptDeviceToken, delegated_phone["token_id"]).renewed_to_id)
+            session.query(db.PermissionGrant).filter_by(username="member", target_owner="second_owner").delete()
+        # Re-create an unused presence-only successor so we can verify both non-presence-only and foreign-owner rejection.
+        fresh_ended = store.exchange("member", "Phone 2c", generation=0, jti="j2c", **flags)
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceiptDeviceToken, fresh_ended["token_id"]).expires_at = 1_699_999_999.0
+        rebound_unused = store.exchange("member", "Phone 2c", fresh_ended["token"], generation=0, jti="j2c", **flags)
+        # A non-presence-only token owned by actor or a token owned by another user is never reused across ledgers.
         with self.sessions.begin() as session:
             session.add(db.PermissionGrant(username="member", permission_id="budget.view", target_owner="owner"))
+        owner_phone = store.exchange("member", "Phone 2b", generation=0, jti="j2b", **flags)
+        with self.sessions.begin() as session:
             ended_owner_phone = session.get(db.BudgetReceiptDeviceToken, owner_phone["token_id"])
             ended_owner_phone.expires_at = 1_699_999_999.0
-            ended_owner_phone.renewed_to_id = retried_after_drop["token_id"]
-            session.get(db.BudgetReceiptDeviceToken, retried_after_drop["token_id"]).owner = "second_owner"
+            ended_owner_phone.renewed_to_id = rebound_unused["token_id"]
+            rebound_row = session.get(db.BudgetReceiptDeviceToken, rebound_unused["token_id"])
+            rebound_row.issued_permissions = '["alarm.presence.report", "budget.view"]'
+        not_reused_budget = store.exchange("member", "Phone 2b", owner_phone["token"], generation=0, jti="j2b", **flags)
+        self.assertNotEqual(not_reused_budget["token_id"], rebound_unused["token_id"])
+        with self.sessions.begin() as session:
+            rebound_row = session.get(db.BudgetReceiptDeviceToken, rebound_unused["token_id"])
+            rebound_row.issued_permissions = '["alarm.presence.report"]'
+            rebound_row.owner = "second_owner"
         not_reused = store.exchange("member", "Phone 2b", owner_phone["token"], generation=0, jti="j2b", **flags)
-        self.assertNotEqual(not_reused["token_id"], retried_after_drop["token_id"])
+        self.assertNotEqual(not_reused["token_id"], rebound_unused["token_id"])
 
         # Owner-revoked kept-presence device rotated with pre-revoke session after losing budget grants does not extend hard TTL,
         # re-binds to actor, and leaves a revoked tombstone preserving owner_revoked_at for second_owner.
