@@ -98,7 +98,7 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
   const [hidden, setHidden] = useState(true);
   const [devices, setDevices] = useState<ReceiptDevice[]>([]);
   const [error, setError] = useState("");
-  const [listFailed, setListFailed] = useState(false);
+  const [listState, setListState] = useState<"reading" | "read" | "failed">("reading");
   const [notice, setNotice] = useState("");
   const [pairing, setPairing] = useState<ReceiptPair | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -127,7 +127,7 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
         return;
       }
       setHidden(false);
-      setListFailed(!result.ok);
+      setListState(result.ok ? "read" : "failed");
       // A read that fails says nothing about the devices, so the ones already shown keep their buttons.
       if (result.ok) setDevices(Array.isArray(result.data) ? result.data : []);
     });
@@ -170,9 +170,14 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
     else setError(message);
   };
 
+  const readAgain = () => {
+    setListState("reading");
+    setListRevision((current) => current + 1);
+  };
+
   const closePairing = () => {
     setPairing(null);
-    setListRevision((current) => current + 1);
+    readAgain();
   };
 
   if (hidden) return null;
@@ -185,10 +190,10 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
           onClick={() => { void run(api.pairReceiptDevice, setPairing, t("budget.devices.pairError")); }}>{t("budget.devices.add")}</button>
       </header>
       {error === "" ? null : <p className="budget-notice" role="alert">{error}</p>}
-      {listFailed ? (
+      {listState === "failed" ? (
         <div className="budget-notice budget-entries-action" role="alert">
           <span>{t("budget.devices.listError")}</span>
-          <button type="button" onClick={() => { setListRevision((current) => current + 1); }}>{t("budget.receipts.retry")}</button>
+          <button type="button" onClick={readAgain}>{t("budget.receipts.retry")}</button>
         </div>
       ) : null}
       <StatusLine text={notice === "" ? null : notice} />
@@ -208,7 +213,7 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
           </div>
         </div>
       )}
-      {devices.length === 0 ? (listFailed ? null : <p className="budget-muted">{t("budget.devices.empty")}</p>) : (
+      {devices.length === 0 ? (listState === "read" ? <p className="budget-muted">{t("budget.devices.empty")}</p> : null) : (
         <ul className="budget-facts">
           {devices.map((device) => (
             <li key={device.token_id}>
@@ -222,7 +227,7 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
                     setNotice(t("budget.devices.presenceKept", { device: device.device_name }));
                   }
                   // The phone may have renewed its access since the list was read: that newer entry has to show up.
-                  setListRevision((current) => current + 1);
+                  readAgain();
                 }, t("budget.devices.revokeError"));
               }}>{t("budget.devices.revoke")}</button>
             </li>

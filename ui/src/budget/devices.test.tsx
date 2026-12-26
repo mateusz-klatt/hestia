@@ -206,6 +206,7 @@ describe("receipt devices", () => {
     const other = { ...device, token_id: "33333333-3333-4333-8333-333333333333", device_name: "Pixel", ended: false };
     const newer = { ...device, token_id: "22222222-2222-4222-8222-222222222222", ended: false };
     const client = api([{ ...device, ended: true }, other]);
+    let answer: (result: BudgetResult<ReceiptDevice[]>) => void = () => undefined;
     client.revokeReceiptDevice.mockImplementation(() => ok({ ok: true, presence_kept: false }));
     const rows = () => [...host.querySelectorAll("li")].map((row) => row.textContent);
     await render(client);
@@ -214,9 +215,12 @@ describe("receipt devices", () => {
     client.receiptDevices.mockImplementationOnce(() => new Promise(() => undefined));
     await act(async () => { button("Revoke").click(); await Promise.resolve(); });
     expect(rows()).toEqual(["PixelRevoke"]);
-    client.receiptDevices.mockImplementation(() => ok([newer]));
+    client.receiptDevices.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
     await act(async () => { button("Revoke").click(); await Promise.resolve(); });
     expect(client.receiptDevices).toHaveBeenCalledTimes(3);
+    expect(rows()).toEqual([]);
+    expect(host.textContent).not.toContain("No devices yet.");  // The answer can still bring a newer entry.
+    await act(async () => { answer({ ok: true, data: [newer] }); await Promise.resolve(); });
     expect(rows()).toEqual(["VestaRevoke"]);
   });
 
