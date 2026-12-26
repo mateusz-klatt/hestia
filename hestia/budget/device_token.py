@@ -257,9 +257,14 @@ def _unused_renewal_successor(session, ended, owner, actor, moment, *, allow_pre
     if ended.revoked_at is not None or ended.renewed_to_id is None:
         return None
     successor = session.get(DeviceToken, ended.renewed_to_id)
+    owner_ok = successor is not None and (
+        successor.owner == owner
+        or (allow_presence_owner_change and (
+            owner == actor or (successor.owner == actor and presence_only(successor))
+        ))
+    )
     if (
-        successor is None
-        or (successor.owner != owner and not (allow_presence_owner_change and owner == actor))
+        not owner_ok
         or (successor.actor or successor.owner) != actor
         or not alarm.device_token_live(successor, moment)
         or successor.last_used_at is not None
