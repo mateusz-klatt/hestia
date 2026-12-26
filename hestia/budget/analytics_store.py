@@ -151,31 +151,18 @@ def _annotation_audit(row):
     return {**_dict(row, _ANNOTATION_FIELDS), "has_label": row.label is not None, "budget_period": row.budget_period}
 
 
-def _check_budget_period(owner, payload, value):
-    """An income can count towards the month of its date or one of the two next to it."""
-    settings, posted = owner_month_settings(owner), effective_date(payload)
-    if (settings is None or payload["credit_debit_indicator"] != "CRDT" or posted is None
-            or value not in income_period_choices(posted, settings.income_window_start_day)):
-        raise AnalyticsError()
-
-
 _KEEP = object()
 
 
-def _next_budget_period(owner, payload, fingerprint, row, requested):
-    """The month to store. The stored one was checked for the entry as it was then. If the bank has changed the entry
-    since, it is checked again: a request without a month then clears it instead of failing."""
-    stored = None if row is None else row.budget_period
-    value = stored if requested is _KEEP else requested
-    if value is None or (value == stored and row.ledger_fingerprint == fingerprint):
-        return value
-    try:
-        _check_budget_period(owner, payload, value)
-    except (AnalyticsError, BudgetConfigError):
-        if requested is not _KEEP:
-            raise
-        return None
-    return value
+def _valid_transfer_pair(debit_account_id, debit_payload, credit_account_id, credit_payload):
+    return (debit_account_id != credit_account_id
+            and debit_payload["credit_debit_indicator"] == "DBIT"
+            and credit_payload["credit_debit_indicator"] == "CRDT"
+            and compare_money(debit_payload["amount"], "0") > 0
+            and compare_money(debit_payload["amount"], credit_payload["amount"]) == 0
+            and debit_payload["currency"] == credit_payload["currency"]
+            and abs((date.fromisoformat(effective_date(debit_payload))
+                     - date.fromisoformat(effective_date(credit_payload))).days) <= 3)
 
 
 _TRANSLATION_JOINERS = frozenset("\u200c\u200d")
@@ -906,6 +893,75 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             return self._mortgage_payment_result(
                 row, clean_month, paid, self._mortgage_paid_months(session, owner, row.id), True)
 
+    def _accepted_transfer_credit(self, session, owner, tx_row, payload, fingerprint):
+        """Whether an active accepted own-transfer decision overrides this credit entry."""
+        decision = session.scalar(select(Decision).where(
+            Decision.owner == owner, Decision.status == "accepted",
+            Decision.credit_account_id == tx_row.account_id, Decision.credit_ref == tx_row.entry_reference))
+        if decision is None or decision.rule_version != 1:
+            return False
+        try:
+            debit_row, debit_payload, debit_financial = self._transaction(
+                session, owner, decision.debit_account_id, decision.debit_ref)
+        except AnalyticsError:
+            return False
+        debit_fp, _, _ = self._evidence(session, owner, debit_row, debit_payload, debit_financial)
+        credit_fp, _, _ = self._evidence(session, owner, tx_row, payload, fingerprint)
+        return (debit_fp == decision.debit_fingerprint and credit_fp == decision.credit_fingerprint
+                and _valid_transfer_pair(debit_row.account_id, debit_payload, tx_row.account_id, payload))
+
+    def _effective_income_category(self, session, owner, tx_row, payload, fingerprint, *, mode, category_id, kind):
+        """The category id when the entry counts as an income under this annotation, else ``None``."""
+        if (payload["credit_debit_indicator"] != "CRDT"
+                or self._accepted_transfer_credit(session, owner, tx_row, payload, fingerprint)):
+            return None
+        if mode == "manual":
+            return category_id if kind == "income" else None
+        rules = [_dict(rule, _RULE_OUTPUT) for rule in session.scalars(
+            select(Rule).where(Rule.owner == owner).order_by(Rule.priority, Rule.id))]
+        metadata = session.get(Metadata, (tx_row.account_id, tx_row.entry_reference))
+        evidence = (json.loads(metadata.payload_json) if metadata is not None and metadata.owner == owner
+                    and metadata.ledger_fingerprint == fingerprint else None)
+        context = self._rule_key_context(required=False)
+        secret, key_id = context if context is not None else (None, None)
+        texts = match_texts(payload, evidence, account_secret=secret, account_key_id=key_id, owner=owner)
+        compiled, _ = compile_rules(rules)
+        rule, effective_kind = match_rule(compiled, payload, texts, default_kind="unclassified_credit")
+        return rule["category_id"] if rule is not None and effective_kind == "income" else None
+
+    def _next_budget_period(self, session, owner, tx_row, payload, fingerprint, row, requested, *,
+                            mode, category_id, kind):
+        """The month to store. Only a budget income may keep or receive one; if the bank changed the entry or an edit
+        reclassified it out of income without naming a month, the stored month is cleared instead of failing."""
+        stored = None if row is None else row.budget_period
+        value = stored if requested is _KEEP else requested
+        if value is None:
+            return None
+        try:
+            settings = owner_month_settings(owner)
+            income_categories = (
+                frozenset() if settings is None
+                else frozenset(settings.income_category_ids)
+                & set(session.scalars(select(Category.id).where(Category.owner == owner)))
+            )
+            effective_category = (
+                None if not income_categories
+                else self._effective_income_category(
+                    session, owner, tx_row, payload, fingerprint, mode=mode, category_id=category_id, kind=kind)
+            )
+            if effective_category not in income_categories:
+                raise AnalyticsError()
+            if value == stored and row.ledger_fingerprint == fingerprint:
+                return value
+            posted = effective_date(payload)
+            if value not in income_period_choices(posted, settings.income_window_start_day):
+                raise AnalyticsError()
+        except (AnalyticsError, BudgetConfigError):
+            if requested is not _KEEP:
+                raise
+            return None
+        return value
+
     def annotate(self, owner, account_id, entry_reference, *, mode, category_id, kind, expected_version,
                  expected_fingerprint, label=_KEEP, budget_period=_KEEP):
         if (mode not in ("auto", "manual") or not isinstance(kind, str) or kind not in KINDS
@@ -916,7 +972,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
         clean_label = _KEEP if label is _KEEP else clean_one_off_label(label)
         with self.transaction(owner, "budget.edit") as session:
             self._owner(session, owner)
-            _, payload, fingerprint = self._transaction(session, owner, account_id, entry_reference)
+            tx_row, payload, fingerprint = self._transaction(session, owner, account_id, entry_reference)
             _fingerprint(fingerprint, expected_fingerprint)
             self._category(session, owner, category_id, retain_key=(account_id, entry_reference))
             if not compatible_kind(kind, payload):
@@ -928,7 +984,9 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             before = None if row is None else _annotation_audit(row)
             stored_label = None if row is None else row.label
             next_label = stored_label if clean_label is _KEEP else clean_label
-            next_period = _next_budget_period(owner, payload, fingerprint, row, budget_period)
+            next_period = self._next_budget_period(
+                session, owner, tx_row, payload, fingerprint, row, budget_period,
+                mode=mode, category_id=category_id, kind=kind)
             desired = mode, category_id, kind, fingerprint, next_label, next_period
             if row is None and desired == ("auto", None, "auto", fingerprint, None, None):
                 return self._presented(session, owner, {
@@ -1327,12 +1385,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
                 credit_fp, credit_meta, _ = self._evidence(session, owner, credit_row, credit_payload, credit_financial)
                 _fingerprint(debit_fp, expected_debit_fingerprint)
                 _fingerprint(credit_fp, expected_credit_fingerprint)
-                if (debit_row.account_id == credit_row.account_id or debit_payload["credit_debit_indicator"] != "DBIT"
-                        or credit_payload["credit_debit_indicator"] != "CRDT"
-                        or compare_money(debit_payload["amount"], "0") <= 0
-                        or compare_money(debit_payload["amount"], credit_payload["amount"]) != 0
-                        or debit_payload["currency"] != credit_payload["currency"]
-                        or abs((date.fromisoformat(effective_date(debit_payload)) - date.fromisoformat(effective_date(credit_payload))).days) > 3):
+                if not _valid_transfer_pair(debit_row.account_id, debit_payload, credit_row.account_id, credit_payload):
                     raise AnalyticsError()
                 if source != "manual":
                     self._verify_source(owner, debit_row, debit_payload, debit_meta, credit_row, credit_payload, credit_meta, owned, source)
