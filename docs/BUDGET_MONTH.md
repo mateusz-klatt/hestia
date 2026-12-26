@@ -121,7 +121,7 @@ The window ends yesterday, because today isn't over. Banks book almost all purch
 - A series is paid on its usual day of the month, the day that most of its last six payments share. A payment counts for the closest usual day: October's payment on Monday 2 November is still October's, and November's on Friday 30 October is already November's.
 - It is due when this month's payment is missing. If the usual day has passed, it is overdue, and the forecast adds it today.
 - A subscription that always comes after exactly 28 or exactly 30 days is expected that many days after its last payment, even twice in one month.
-- When a subscription moves to another account, its payments there are recognised by name and amount, so it doesn't count twice.
+- When a subscription moves to another account, its payments there are recognised by name and amount (choosing the closest amount when several series share the name), so it doesn't count twice.
 - A series that only closed accounts paid has ended.
 - A series has ended when there was no payment for over 45 days before its account was last read. This also holds for an account whose bank consent has expired.
 
