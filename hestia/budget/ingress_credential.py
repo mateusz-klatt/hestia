@@ -143,7 +143,7 @@ def _mcp_live(session, credential: IngressCredential) -> bool:
     from ..mcp_oauth import is_live
 
     return is_live(session, grant_id=credential.mcp_grant_id, token_hash=credential.mcp_token_hash,
-                   username=credential.username)
+                   username=credential.username, ceiling=credential.mcp_ceiling)
 
 
 def _verify_device(session, credential: IngressCredential) -> None:
