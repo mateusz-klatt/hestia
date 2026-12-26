@@ -441,6 +441,28 @@ class RecurringTests(ForecastCase):
         # Two months after the last payment, the same name and amount are a new purchase.
         self.assertEqual(due(second, today="2026-12-13"), [])
 
+    def test_a_moved_payment_joins_the_series_with_the_closest_amount(self):
+        mobile_50, hint_50 = series("Mobile", "50", "2026-08-10", "2026-09-10", "2026-10-10")
+        mobile_52, hint_52 = series("Mobile", "52", "2026-08-12", "2026-09-12", "2026-10-12")
+        paid_52 = tx("moved-52", "52", "2026-11-12", account="acc-b", name="Mobile")
+        closed = frozenset({"acc-a"})
+        kept_50, kept_52 = without_closed_series((hint_50, replace(hint_52, observed_amounts=())), [paid_52], closed)
+        self.assertTrue(kept_50.matching_only)
+        self.assertFalse(kept_52.matching_only)
+        self.assertEqual((kept_52.amount, kept_52.last_date, kept_52.account_ids, kept_52.observed_amounts),
+                         ("52", "2026-11-12", ("acc-b",), ()))
+        result = self.forecast(*BASE, *EVERYDAY, *mobile_50, *mobile_52, paid_52,
+                               hints=[hint_50, hint_52], closed=["acc-a"], today="2026-12-01")
+        self.assertEqual(self.due(result), [("Mobile", "52", "2026-12-12")])
+        # When both lines move and pay 52 two days apart in the same month, each series takes one payment.
+        earlier_52 = tx("moved-earlier", "52", "2026-11-10", account="acc-b", name="Mobile")
+        both_50, both_52 = without_closed_series((hint_50, hint_52), [earlier_52, paid_52], closed)
+        self.assertEqual((both_50.matching_only, both_50.amount, both_50.last_date), (False, "52", "2026-11-12"))
+        self.assertEqual((both_52.matching_only, both_52.amount, both_52.last_date), (False, "52", "2026-11-10"))
+        # When every series is already matching_only or receipt-labelled, hints return untouched.
+        self.assertEqual(without_closed_series((replace(hint_50, matching_only=True),), [paid_52], closed),
+                         (replace(hint_50, matching_only=True),))
+
 
 class InstalmentTests(ForecastCase):
     def test_an_instalment_is_due_until_it_is_paid(self):
@@ -1007,10 +1029,70 @@ class StoreTests(ProjectionCase):
         self.assertEqual(self.projected()[:2], ([], []))
         self.pay_from("b", "900", "2026-11-14", "Bank with another name", title="Loan repayment")
         views.clear_projection_cache()
-        forecast, cashflow, _ = self.projected()
-        self.assertEqual(("2026-12-14" in forecast, cashflow[-2:]), (True, ["2026-12-14", "2027-01-14"]))
+        self.assertEqual(self.projected(), (["2026-12-14"], ["2026-12-14", "2027-01-14"], []))
         self.now = noon("2026-12-02")
-        self.assertEqual(self.projected()[2], ["2026-12-14"])
+        self.assertEqual(self.projected(), (["2026-12-14", "2027-01-14"], ["2026-12-14", "2027-01-14"], ["2026-12-14"]))
+
+    def test_a_series_that_moves_between_open_accounts_is_not_expected_twice_or_dropped_at_day_46(self):
+        with self.sessions.begin() as session:
+            session.get(db.BudgetAccount, self.accounts["b"]).enabled = True
+        self.pay_from("b", "300", "2026-11-20", "Synthetic gym")
+        self.now = noon("2026-11-25")
+        views.clear_projection_cache()
+        self.assertEqual(self.projected(), (["2026-12-20"], ["2026-12-20", "2027-01-20"], []))
+        # 47 days after old account a's last payment (2026-10-20), all three projections still expect December.
+        self.now = noon("2026-12-06")
+        self.assertEqual(self.projected(), (["2026-12-20", "2027-01-20"], ["2026-12-20", "2027-01-20"], ["2026-12-20"]))
+        self.assertEqual(self.store.forecast("owner")["summary"]["lapsed_recurring_count"], 0)
+        # Once account b is freshly read 47 days after its 2026-11-20 payment with no December payment, it lapses.
+        self.now = noon("2027-01-06")
+        with self.sessions.begin() as session:
+            for operation in ("balances", "transactions"):
+                session.merge(db.BudgetComponent(account_id=self.accounts["b"], operation=operation,
+                                                 last_success=self.now - 60))
+        views.clear_projection_cache()
+        self.assertEqual(self.projected(), ([], [], []))
+        self.assertEqual(self.store.forecast("owner")["summary"]["lapsed_recurring_count"], 1)
+
+    def test_category_baselines_track_moved_and_unmoved_closed_series(self):
+        config = json.dumps({"owner": {"category_ids": [self.categories["food"]], "history_months": 3}})
+        conflict = [{"category_id": self.categories["food"], "reason": "recurring"}]
+
+        def baseline_sources():
+            forecast = self.store.forecast("owner", months="2")
+            cashflow = self.store.cashflow_projection(
+                "owner", currency="PLN", horizon_days=60, include_category_baselines=True)
+            return (
+                forecast["summary"]["baseline_conflicts"],
+                any(item["source"] == "category_baseline" for m in forecast["months"] for item in m["items"]),
+                any(e["source"] == "category_baseline" for d in cashflow["days"] for e in d["events"]),
+            )
+
+        with mock.patch.dict(os.environ, {commitments.FORECAST_CONFIG_ENV: config}):
+            # Unmoved closed-account series keeps blocking its category baseline until day 46, then unblocks it.
+            self.store.set_account_closed("owner", self.accounts["a"], True, actor="owner")
+            self.now = noon("2026-11-25")
+            self.assertEqual(baseline_sources(), (conflict, False, False))
+            self.now = noon("2026-12-06")
+            self.assertEqual(baseline_sources(), ([], True, True))
+
+            # Reopen account a (stale since 2026-11-10) and move the series to fresh account b on 2026-11-20.
+            self.store.set_account_closed("owner", self.accounts["a"], False, actor="owner")
+            with self.sessions.begin() as session:
+                session.get(db.BudgetAccount, self.accounts["b"]).enabled = True
+            self.pay_from("b", "300", "2026-11-20", "Synthetic gym")
+            views.clear_projection_cache()
+            # Day 47 after old account a's last payment: active on b, so category baseline stays blocked (no double count).
+            self.now = noon("2026-12-06")
+            self.assertEqual(baseline_sources(), (conflict, False, False))
+            # Day 47 after account b's 2026-11-20 payment (with b fresh and a still stale): lapsed on b -> baseline returns.
+            self.now = noon("2027-01-06")
+            with self.sessions.begin() as session:
+                for operation in ("balances", "transactions"):
+                    session.merge(db.BudgetComponent(account_id=self.accounts["b"], operation=operation,
+                                                     last_success=self.now - 60))
+            views.clear_projection_cache()
+            self.assertEqual(baseline_sources(), ([], True, True))
 
     def test_a_series_of_its_own_doesnt_keep_the_closed_one(self):
         self.close_the_old_account()
@@ -1049,7 +1131,11 @@ class StoreTests(ProjectionCase):
                 self.annotation(account="b", reference=reference, category_id=category, kind=kind)
                 views.clear_projection_cache()
                 forecast, cashflow, _ = self.projected()
-                self.assertEqual(("2026-12-20" in forecast, "2026-12-20" in cashflow), (goes_on, goes_on))
+                self.assertEqual((forecast, cashflow),
+                                 (["2026-12-20"], ["2026-12-20", "2027-01-20"]) if goes_on else ([], []))
+        projected_items = [item for month in self.store.forecast("owner", months="2")["months"]
+                           for item in month["items"] if item["source"] == "recurring"]
+        self.assertEqual([item["amount"] for item in projected_items], ["310"])
         self.store.set_account_closed("owner", self.accounts["b"], True, actor="owner")
         self.assertEqual(self.projected()[:2], ([], []))
 
