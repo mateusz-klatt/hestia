@@ -75,7 +75,7 @@ const RECEIPT_REVIEW_REASON_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.7
 const RECEIPT_CANDIDATE_TEXT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.114.0" } as const;
 const RECEIPT_DATE_ASSUMED_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.131.0" } as const;
 const PAYSLIP_LIST_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.98.0" } as const;
-const RECEIPT_DEVICE_REVOKE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.96.0" } as const;
+const RECEIPT_DEVICE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.136.0" } as const;
 /** Asks /api/me/capabilities for `delegated_budget` with `can_edit` (#432). A server older than this version
  *  refuses the header as unsupported and omits the key; the client then asks again at the #413 version. */
 export const DELEGATED_BUDGET_CONTRACT_VERSION = "0.95.0";
@@ -109,6 +109,8 @@ export interface ReceiptDevice {
   created_at: number;
   last_used_at: number | null;
   expires_at: number;
+  /** Its time is over; the device may have a newer entry. Absent from servers before 0.136.0. */
+  ended?: boolean;
 }
 
 export interface ReceiptPair {
@@ -542,14 +544,15 @@ export function createBudgetApi(expectedActor: string | null = null) {
   markInbox: (request: AnalyticsInboxMarkRequest) =>
     post<{ inbox: AnalyticsInboxMarkSaved }>("analytics/inbox-mark", request),
   /** Unrevoked receipts devices. A 404 means the receipts flag is off. */
-  receiptDevices: () => post<ReceiptDevice[]>("receipts/device-token/list", {}, {}, false),
+  receiptDevices: () => post<ReceiptDevice[]>("receipts/device-token/list", {}, RECEIPT_DEVICE_CONTRACT_HEADERS, false),
   pairReceiptDevice: () => post<ReceiptPair>("receipts/device-token/pair-code", {}),
   cancelReceiptPairCode: (codeId: string) =>
     post<{ ok: true }>("receipts/device-token/pair-code-cancel", { code_id: codeId }),
-  /** Cuts a device off from the budget; `presence_kept` when another member's presence for the alarm stays. */
+  /** Cuts a device off from the budget; `presence_kept` when another member's presence for the alarm stays,
+   *  `replacement_active` when the device had already renewed this access and the newer one still works. */
   revokeReceiptDevice: (tokenId: string) =>
     post<components["schemas"]["BudgetReceiptDeviceRevokeResult"]>(
-      "receipts/device-token/revoke", { token_id: tokenId }, RECEIPT_DEVICE_REVOKE_CONTRACT_HEADERS),
+      "receipts/device-token/revoke", { token_id: tokenId }, RECEIPT_DEVICE_CONTRACT_HEADERS),
   /** Keyset-paged owner receipts and documents (POST JSON). A 404 means the receipts flag is off. */
   receiptsList: (body: ReceiptListRequest = {}) =>
     body.statuses === undefined

@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Hefur aldrei tilkynnt",
   "alarm.devices.silent": "Án tilkynninga",
   "alarm.devices.endsAt": "Pörun gildir til {time}",
-  "alarm.devices.pairAgain": "Afparaðu og paraðu aftur",
+  "alarm.devices.pairAgain": "Skráðu þig inn aftur, afparaðu síðan og paraðu aftur",
   "alarm.devices.unenroll": "Fjarlægja",
   "alarm.devices.unenrollConfirm": "Fjarlægja {device} ({user}) úr viðverugreiningu? Til að skrá tækið aftur þarf að virkja deilingu viðveru á því á ný.",
   "alarm.devices.unenrollArmWarning": "Í Auto-stillingu getur það að fjarlægja síðasta síma einhvers sett viðvörunarkerfið strax á vörð, slökkt á því eða komið í veg fyrir að það fari á vörð þar til stjórnandi undanskilur viðkomandi.",
@@ -606,6 +606,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Ekki tókst að ógilda pörunarkóðann.",
   "budget.devices.pairError": "Ekki tókst að búa til pörunarkóðann.",
   "budget.devices.revokeError": "Ekki tókst að afturkalla aðgang tækisins.",
+  "budget.devices.ended": "Aðgangur er útrunninn",
+  "budget.devices.replacementActive": "{device} hafði þegar endurnýjað aðganginn. Nýrri aðgangurinn er enn virkur; þú getur afturkallað hann á listanum.",
   "budget.devices.presenceKept": "{device} hefur ekki lengur aðgang að fjárhagsáætluninni. Tækið er áfram í viðverugreiningu viðvörunarkerfisins; aðeins stjórnandi þess getur fjarlægt það þaðan.",
 
   "budget.receipts.title": "Kvittanir og skjöl",

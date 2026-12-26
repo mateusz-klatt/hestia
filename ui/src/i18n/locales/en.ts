@@ -283,7 +283,7 @@ const en = {
   "alarm.devices.neverSeen": "Never reported",
   "alarm.devices.silent": "Silent",
   "alarm.devices.endsAt": "Pairing valid until {time}",
-  "alarm.devices.pairAgain": "Unpair and pair again",
+  "alarm.devices.pairAgain": "Sign in again, then unpair and pair again",
   "alarm.devices.unenroll": "Remove",
   "alarm.devices.unenrollConfirm": "Remove {device} ({user}) from the presence quorum? It must opt in again to rejoin.",
   "alarm.devices.unenrollArmWarning": "In Auto mode, removing a person’s last phone can arm the alarm immediately, turn it off, or keep it from arming until a manager leaves that person out.",
@@ -629,6 +629,8 @@ const en = {
   "budget.devices.cancelError": "The pairing code could not be cancelled.",
   "budget.devices.pairError": "The pairing code could not be created.",
   "budget.devices.revokeError": "The device could not be revoked.",
+  "budget.devices.ended": "Access has ended",
+  "budget.devices.replacementActive": "{device} had already renewed its access. The newer access is still active; you can revoke it in the list.",
   "budget.devices.presenceKept": "{device} no longer has any budget access. It still counts in the alarm’s presence detection; only an alarm manager can remove it there.",
 
   "budget.receipts.title": "Receipts and documents",

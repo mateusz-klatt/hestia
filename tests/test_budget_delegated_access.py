@@ -1137,6 +1137,44 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._device_state(issued), (PRESENCE_ONLY, False, True))
         return issued
 
+    async def test_the_owner_sees_which_token_ended_and_that_a_newer_one_still_works(self):
+        current = api_contract.DEVICE_ENDED_VERSION_LABEL
+        self.grant(*FULL)
+
+        async def listed(version=current):
+            response = await self.post(device_token.LIST_PATH, {}, self.cookie("owner", version=version, origin=True))
+            rows = await response.json()
+            for row in rows:
+                api_contract.BudgetReceiptDeviceToken.model_validate(row)
+            return {row["token_id"]: row.get("ended") for row in rows}
+
+        async def replaced(issued):
+            outcome = await self._revoke(issued, version=current)
+            api_contract.BudgetReceiptDeviceRevokeResult.model_validate(outcome)
+            self._sign_in_again(issued)
+            return outcome["replacement_active"]
+
+        async def renewed(issued):
+            self.set_token(issued, expires_at=web._now() - 1)
+            return await self.exchange(prior=issued["token"], version=current, presence_opt_in=True)
+
+        phone = await self.exchange(version=current, presence_opt_in=True)
+        newer = await renewed(phone)
+        self.assertEqual(await listed(), {phone["token_id"]: True, newer["token_id"]: False})
+        self.assertEqual(await listed("0.135.0"), {phone["token_id"]: None, newer["token_id"]: None})
+        # The page was read before the phone renewed: revoking the old token must not look like the end of its access.
+        self.assertIs(await replaced(phone), True)
+        self.assertNotIn("replacement_active", await self._revoke(phone, version="0.135.0"))
+        self._sign_in_again(phone)
+        self.assertEqual(await listed(), {newer["token_id"]: False})
+        # After a second renewal the first token still leads to the one that works.
+        third = await renewed(newer)
+        self.assertIs(await replaced(phone), True)
+        self.assertIs(await replaced(third), False)
+        self.assertIs(await replaced(phone), False)
+        unknown = {"token_id": "22222222-2222-4222-8222-222222222222"}
+        self.assertIs((await self._revoke(unknown, version=current))["replacement_active"], False)
+
     async def test_owner_without_alarm_rights_cuts_the_budget_and_leaves_presence(self):
         self.grant(*FULL)
         for right in (alarm.PERMISSION_CONTROL, "system.manage_users"):

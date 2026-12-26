@@ -202,12 +202,18 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
           {devices.map((device) => (
             <li key={device.token_id}>
               {device.device_name}
+              {device.ended === true ? <span className="budget-muted">{t("budget.devices.ended")}</span> : null}
               <button type="button" disabled={busy} onClick={() => {
                 void run(() => api.revokeReceiptDevice(device.token_id), (outcome) => {
                   listGeneration.current += 1;
                   setDevices((current) => current.filter((item) => item.token_id !== device.token_id));
                   if (outcome.presence_kept === true) {
                     setNotice(t("budget.devices.presenceKept", { device: device.device_name }));
+                  }
+                  if (outcome.replacement_active === true) {
+                    // The list may be older than the renewal, so it may not show the newer access yet.
+                    setNotice(t("budget.devices.replacementActive", { device: device.device_name }));
+                    setListRevision((current) => current + 1);
                   }
                 }, t("budget.devices.revokeError"));
               }}>{t("budget.devices.revoke")}</button>

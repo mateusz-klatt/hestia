@@ -96,7 +96,7 @@ describe("budget api", () => {
       });
       expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
       expect(new Headers(init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
-      expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe(path === "revoke" ? "0.96.0" : null);
+      expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe(path === "revoke" || path === "list" ? "0.136.0" : null);
       if (path === "list") expect(init.signal).toBeInstanceOf(AbortSignal);
       else expect(init.signal).toBeUndefined();
     });
@@ -520,7 +520,7 @@ describe("budget api", () => {
       expect(versions.get("budget/analytics/category-create")).toBe(edit);
       expect(versions.get("budget/analytics/category-colors-spread")).toBe(edit);
       expect(versions.get("budget/analytics/quarantine-dismiss-batch")).toBe(edit ?? "0.63.0");
-      expect(versions.get("budget/receipts/device-token/list")).toBeNull();
+      expect(versions.get("budget/receipts/device-token/list")).toBe("0.136.0");
       expect(versions.get("budget/analytics/transactions-by-keys")).toBe("0.116.0");
 
       // The month of an income needs a newer contract than an edit on a shared ledger, and must not lose it there.

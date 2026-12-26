@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Hakijawahi kutuma ripoti",
   "alarm.devices.silent": "Hakuna ripoti",
   "alarm.devices.endsAt": "Uoanishaji ni halali hadi {time}",
-  "alarm.devices.pairAgain": "Tenganisha kisha uoanishe tena",
+  "alarm.devices.pairAgain": "Ingia tena, kisha tenganisha na uoanishe tena",
   "alarm.devices.unenroll": "Ondoa",
   "alarm.devices.unenrollConfirm": "Uondoe {device} ({user}) kwenye utambuzi wa uwepo? Ili kijiunge tena, washa kushiriki taarifa za uwepo kwenye kifaa hicho tena.",
   "alarm.devices.unenrollArmWarning": "Katika hali ya Auto, kuondoa simu ya mwisho ya mtu kunaweza kuwasha kengele mara moja, kuizima au kuizuia isiwake hadi msimamizi amwache nje mtu huyo.",
@@ -606,6 +606,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Msimbo wa kuoanisha haukuweza kughairiwa.",
   "budget.devices.pairError": "Msimbo wa kuoanisha haukuweza kuundwa.",
   "budget.devices.revokeError": "Kifaa hakikuweza kubatilishwa.",
+  "budget.devices.ended": "Ufikiaji umeisha",
+  "budget.devices.replacementActive": "{device} tayari ilikuwa imehuisha ufikiaji wake. Ufikiaji mpya zaidi bado unatumika; unaweza kuubatilisha kwenye orodha.",
   "budget.devices.presenceKept": "Kifaa {device} hakina tena ufikiaji wa bajeti. Bado kinabaki kwenye utambuzi wa uwepo wa kengele; msimamizi wa kengele pekee ndiye anayeweza kukiondoa hapo.",
 
   "budget.receipts.title": "Risiti na nyaraka",

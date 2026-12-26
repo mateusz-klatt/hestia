@@ -635,7 +635,7 @@
             "type": "boolean"
           },
           "credential_ends_at": {
-            "description": "Epoch seconds of the earlier of the credential's sliding limit (90 days without use) and hard limit (180 days). After it the device can report only with a new credential: unpair it and pair it again. Omitted before 0.107.0.",
+            "description": "Epoch seconds of the earlier of the credential's sliding limit (90 days without use) and hard limit (180 days). After it the device can report only with a new credential: sign in again, then unpair it and pair it again. Omitted before 0.107.0.",
             "title": "Credential Ends At",
             "type": "number"
           },
@@ -17355,6 +17355,11 @@
             "description": "Sent by device-token/revoke only. True: all budget access is gone, but another member's device still counts for the alarm's presence, because the caller is not an alarm manager. False: nothing is left of the credential. Omitted before 0.96.0.",
             "title": "Presence Kept",
             "type": "boolean"
+          },
+          "replacement_active": {
+            "description": "Sent by device-token/revoke only. True: the device had already renewed this token, and the newer one still works. Read the list again to revoke it. Omitted before 0.136.0.",
+            "title": "Replacement Active",
+            "type": "boolean"
           }
         },
         "required": [
@@ -17386,6 +17391,11 @@
             "minLength": 1,
             "title": "Device Name",
             "type": "string"
+          },
+          "ended": {
+            "description": "True once the token no longer works because its time is over. The device may have a newer one in this list. Omitted before 0.136.0.",
+            "title": "Ended",
+            "type": "boolean"
           },
           "expires_at": {
             "title": "Expires At",
@@ -24711,7 +24721,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.135.0"
+    "version": "0.136.0"
   },
   "openapi": "3.1.0",
   "paths": {

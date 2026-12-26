@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Nessuna segnalazione ricevuta",
   "alarm.devices.silent": "Senza segnalazioni",
   "alarm.devices.endsAt": "Associazione valida fino al {time}",
-  "alarm.devices.pairAgain": "Dissocia e associa di nuovo",
+  "alarm.devices.pairAgain": "Accedi di nuovo, poi dissocia e associa di nuovo",
   "alarm.devices.unenroll": "Rimuovi",
   "alarm.devices.unenrollConfirm": "Rimuovere {device} ({user}) dal rilevamento della presenza? Per aggiungerlo di nuovo occorre riattivare la condivisione della presenza sul dispositivo.",
   "alarm.devices.unenrollArmWarning": "In modalità Auto, rimuovere l’ultimo telefono di una persona può inserire subito l’allarme, disinserirlo o impedirne l’inserimento finché un gestore non esclude quella persona.",
@@ -605,6 +605,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Impossibile annullare il codice di abbinamento.",
   "budget.devices.pairError": "Impossibile creare il codice di abbinamento.",
   "budget.devices.revokeError": "Impossibile revocare il dispositivo.",
+  "budget.devices.ended": "Accesso scaduto",
+  "budget.devices.replacementActive": "{device} aveva già rinnovato l’accesso. L’accesso più recente è ancora attivo; puoi revocarlo nell’elenco.",
   "budget.devices.presenceKept": "{device} non ha più accesso al budget. Resta nel rilevamento della presenza dell’allarme; solo un gestore dell’allarme può rimuoverlo da lì.",
 
   "budget.receipts.title": "Ricevute e documenti",

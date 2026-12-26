@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "טרם התקבל דיווח",
   "alarm.devices.silent": "ללא דיווח",
   "alarm.devices.endsAt": "הצימוד בתוקף עד {time}",
-  "alarm.devices.pairAgain": "יש לבטל את הצימוד ולצמד מחדש",
+  "alarm.devices.pairAgain": "יש להתחבר שוב, ואז לבטל את הצימוד ולצמד מחדש",
   "alarm.devices.unenroll": "הסרה",
   "alarm.devices.unenrollConfirm": "להסיר את {device} ({user}) מזיהוי הנוכחות? כדי לצרף אותו מחדש, יש להפעיל שוב את שיתוף הנוכחות בהתקן.",
   "alarm.devices.unenrollArmWarning": "במצב Auto, הסרת הטלפון האחרון של אדם עלולה לדרוך את האזעקה באופן מיידי, לכבות אותה, או למנוע את דריכתה עד שמנהל יחריג את אותו אדם.",
@@ -606,6 +606,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "לא ניתן לבטל את קוד הצימוד.",
   "budget.devices.pairError": "לא ניתן ליצור קוד צימוד.",
   "budget.devices.revokeError": "לא ניתן לבטל את הרשאת המכשיר.",
+  "budget.devices.ended": "הגישה הסתיימה",
+  "budget.devices.replacementActive": "המכשיר {device} כבר חידש את הגישה שלו. הגישה החדשה יותר עדיין פעילה; אפשר לבטל אותה ברשימה.",
   "budget.devices.presenceKept": "הגישה של {device} לתקציב בוטלה. ההתקן נשאר בזיהוי הנוכחות של האזעקה, ורק מנהל האזעקה יכול להסיר אותו משם.",
 
   "budget.receipts.title": "קבלות ומסמכים",

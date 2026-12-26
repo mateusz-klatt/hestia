@@ -563,10 +563,12 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                 if operation == "pair-code-cancel":
                     return store.cancel_code(owner, code_id)
                 if operation == "list":
-                    return store.list_tokens(owner, include_actor=version >= api_contract.DELEGATED_BUDGET_VERSION)
+                    return store.list_tokens(owner, include_actor=version >= api_contract.DELEGATED_BUDGET_VERSION,
+                                             include_ended=version >= api_contract.DEVICE_ENDED_VERSION)
                 outcome = store.revoke(
                     owner, token_id, actor_token_id=device_id,
                     actor_token_proof=request.get(device_token.PROOF_REQUEST_KEY),
+                    include_replacement=device_id is None and version >= api_contract.DEVICE_ENDED_VERSION,
                 )
                 if version < api_contract.ALARM_IDLE_VERSION:
                     del outcome["presence_kept"]

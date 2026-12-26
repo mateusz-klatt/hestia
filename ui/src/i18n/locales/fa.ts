@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "تاکنون گزارشی نداده است",
   "alarm.devices.silent": "بی‌گزارش",
   "alarm.devices.endsAt": "جفت‌سازی تا {time} معتبر است",
-  "alarm.devices.pairAgain": "جفت‌سازی را لغو و دوباره جفت کنید",
+  "alarm.devices.pairAgain": "دوباره وارد شوید، سپس جفت‌سازی را لغو و دوباره جفت کنید",
   "alarm.devices.unenroll": "حذف",
   "alarm.devices.unenrollConfirm": "‏{device} ({user}) از تشخیص حضور حذف شود؟ برای پیوستن دوباره، باید اشتراک‌گذاری حضور در دستگاه دوباره فعال شود.",
   "alarm.devices.unenrollArmWarning": "در حالت Auto، حذف آخرین تلفن یک شخص ممکن است دزدگیر را فوراً فعال کند، آن را خاموش کند یا تا وقتی که یک مدیر آن شخص را کنار نگذارد مانع فعال شدن آن شود.",
@@ -606,6 +606,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "لغو کد جفت‌سازی ممکن نشد.",
   "budget.devices.pairError": "ایجاد کد جفت‌سازی ممکن نشد.",
   "budget.devices.revokeError": "لغو دسترسی دستگاه ممکن نشد.",
+  "budget.devices.ended": "دسترسی به پایان رسیده است",
+  "budget.devices.replacementActive": "{device} پیش‌تر دسترسی خود را تمدید کرده بود. دسترسی جدیدتر هنوز فعال است؛ می‌توانید آن را در فهرست لغو کنید.",
   "budget.devices.presenceKept": "دسترسی {device} به بودجه لغو شد. این دستگاه همچنان در تشخیص حضور دزدگیر می‌ماند و فقط مدیر دزدگیر می‌تواند آن را از آنجا حذف کند.",
 
   "budget.receipts.title": "رسیدها و اسناد",

@@ -391,7 +391,11 @@ MCP_COMBINED_CLIENT_VERSION = tuple(int(part) for part in MCP_COMBINED_CLIENT_VE
 #          stored mark differs. Negotiated via X-Hestia-Contract-Version. No migration.
 MONTH_SETTLED_EXPECTED_VERSION_LABEL = "0.135.0"
 MONTH_SETTLED_EXPECTED_VERSION = tuple(int(part) for part in MONTH_SETTLED_EXPECTED_VERSION_LABEL.split("."))
-CONTRACT_VERSION = MONTH_SETTLED_EXPECTED_VERSION_LABEL
+# 0.136.0: ``ended`` on POST /api/budget/receipts/device-token/list and ``replacement_active`` on its /revoke (#736).
+#          Negotiated via X-Hestia-Contract-Version. No migration.
+DEVICE_ENDED_VERSION_LABEL = "0.136.0"
+DEVICE_ENDED_VERSION = tuple(int(part) for part in DEVICE_ENDED_VERSION_LABEL.split("."))
+CONTRACT_VERSION = DEVICE_ENDED_VERSION_LABEL
 _AUTOMATION_VERSION_DESC = (
     "An opaque digest of the rule, for expected_version. Omitted before "
     f"{AUTOMATION_VERSION_VERSION_LABEL} in X-Hestia-Contract-Version.")
@@ -1436,8 +1440,8 @@ class AlarmPresenceDevice(BaseModel):
     credential_ends_at: Annotated[float, Field(
         default=None, json_schema_extra=_OMIT,
         description="Epoch seconds of the earlier of the credential's sliding limit (90 days without use) and hard "
-                    "limit (180 days). After it the device can report only with a new credential: unpair it and pair "
-                    f"it again. Omitted before {ALARM_CREDENTIAL_VERSION_LABEL}.",
+                    "limit (180 days). After it the device can report only with a new credential: sign in again, then "
+                    f"unpair it and pair it again. Omitted before {ALARM_CREDENTIAL_VERSION_LABEL}.",
     )] = None
     credential_ending: Annotated[bool, Field(
         default=None, json_schema_extra=_OMIT,
@@ -5485,6 +5489,11 @@ class BudgetReceiptDeviceToken(BaseModel):
         default=None, json_schema_extra=_OMIT,
         description="The account that holds the device. Sent only when X-Hestia-Contract-Version is 0.87.0 or later.",
     )] = None
+    ended: Annotated[bool, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="True once the token no longer works because its time is over. The device may have a newer one in "
+                    f"this list. Omitted before {DEVICE_ENDED_VERSION_LABEL}.",
+    )] = None
 
 
 class BudgetReceiptDeviceRevokeRequest(BaseModel):
@@ -5500,6 +5509,12 @@ class BudgetReceiptDeviceRevokeResult(BaseModel):
         description="Sent by device-token/revoke only. True: all budget access is gone, but another member's device "
                     "still counts for the alarm's presence, because the caller is not an alarm manager. False: "
                     f"nothing is left of the credential. Omitted before {ALARM_IDLE_VERSION_LABEL}.",
+    )] = None
+    replacement_active: Annotated[bool, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="Sent by device-token/revoke only. True: the device had already renewed this token, and the newer "
+                    "one still works. Read the list again to revoke it. "
+                    f"Omitted before {DEVICE_ENDED_VERSION_LABEL}.",
     )] = None
 
 class BudgetReceiptGmailGrantRequest(BaseModel):

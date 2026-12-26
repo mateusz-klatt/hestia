@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Vēl nav ziņojusi",
   "alarm.devices.silent": "Bez ziņojuma",
   "alarm.devices.endsAt": "Savienojums pārī derīgs līdz {time}",
-  "alarm.devices.pairAgain": "Atvienojiet un savienojiet pārī vēlreiz",
+  "alarm.devices.pairAgain": "Pierakstieties vēlreiz, tad atvienojiet un savienojiet pārī vēlreiz",
   "alarm.devices.unenroll": "Noņemt",
   "alarm.devices.unenrollConfirm": "Vai noņemt {device} ({user}) no klātbūtnes noteikšanas? Lai ierīci atkal pievienotu, tajā no jauna jāieslēdz klātbūtnes kopīgošana.",
   "alarm.devices.unenrollArmWarning": "Režīmā Auto personas pēdējā tālruņa noņemšana var nekavējoties ieslēgt signalizāciju, to izslēgt vai neļaut tai ieslēgties, līdz pārvaldnieks izlaiž šo personu.",
@@ -606,6 +606,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Neizdevās atcelt pārošanas kodu.",
   "budget.devices.pairError": "Neizdevās izveidot pārošanas kodu.",
   "budget.devices.revokeError": "Neizdevās atsaukt ierīces piekļuvi.",
+  "budget.devices.ended": "Piekļuve ir beigusies",
+  "budget.devices.replacementActive": "{device} jau bija atjaunojis piekļuvi. Jaunākā piekļuve joprojām ir aktīva; varat to atsaukt sarakstā.",
   "budget.devices.presenceKept": "Ierīcei {device} vairs nav piekļuves budžetam. Tā paliek signalizācijas klātbūtnes noteikšanā; no turienes to var noņemt tikai signalizācijas pārvaldnieks.",
 
   "budget.receipts.title": "Čeki un dokumenti",

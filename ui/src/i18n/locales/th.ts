@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "ไม่เคยรายงาน",
   "alarm.devices.silent": "ไม่มีรายงาน",
   "alarm.devices.endsAt": "การจับคู่ใช้ได้ถึง {time}",
-  "alarm.devices.pairAgain": "ยกเลิกการจับคู่แล้วจับคู่ใหม่",
+  "alarm.devices.pairAgain": "ลงชื่อเข้าใช้อีกครั้ง แล้วยกเลิกการจับคู่และจับคู่ใหม่",
   "alarm.devices.unenroll": "นำออก",
   "alarm.devices.unenrollConfirm": "นำ {device} ({user}) ออกจากการตรวจจับการอยู่บ้านหรือไม่ หากต้องการเพิ่มอีกครั้ง ให้เปิดการแชร์สถานะการอยู่บ้านบนอุปกรณ์อีกครั้ง",
   "alarm.devices.unenrollArmWarning": "ในโหมด Auto การนำโทรศัพท์เครื่องสุดท้ายของใครออกอาจทำให้ระบบเตือนภัยเปิดทำงานทันที ปิดลง หรือทำให้เปิดไม่ได้จนกว่าผู้จัดการจะยกเว้นคนนั้น",
@@ -607,6 +607,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "ยกเลิกรหัสจับคู่ไม่ได้",
   "budget.devices.pairError": "สร้างรหัสจับคู่ไม่ได้",
   "budget.devices.revokeError": "เพิกถอนอุปกรณ์ไม่ได้",
+  "budget.devices.ended": "สิทธิ์เข้าถึงสิ้นสุดแล้ว",
+  "budget.devices.replacementActive": "{device} ต่ออายุสิทธิ์เข้าถึงไปแล้ว สิทธิ์ที่ใหม่กว่ายังใช้งานได้ คุณเพิกถอนได้ในรายการ",
   "budget.devices.presenceKept": "{device} เข้าถึงงบประมาณไม่ได้อีกต่อไป แต่อุปกรณ์ยังอยู่ในการตรวจจับการอยู่บ้านของระบบเตือนภัย มีเพียงผู้จัดการระบบเตือนภัยเท่านั้นที่นำออกได้",
 
   "budget.receipts.title": "ใบเสร็จและเอกสาร",

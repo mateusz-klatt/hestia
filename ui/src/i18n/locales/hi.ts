@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "कभी रिपोर्ट नहीं भेजी",
   "alarm.devices.silent": "कोई रिपोर्ट नहीं",
   "alarm.devices.endsAt": "पेयरिंग {time} तक मान्य है",
-  "alarm.devices.pairAgain": "अनपेयर करके फिर से पेयर करें",
+  "alarm.devices.pairAgain": "फिर से साइन इन करें, फिर अनपेयर करके दोबारा पेयर करें",
   "alarm.devices.unenroll": "हटाएँ",
   "alarm.devices.unenrollConfirm": "क्या {device} ({user}) को मौजूदगी की जाँच से हटाएँ? फिर से जोड़ने के लिए डिवाइस पर मौजूदगी साझा करना दोबारा चालू करना होगा।",
   "alarm.devices.unenrollArmWarning": "Auto मोड में किसी व्यक्ति का आख़िरी फ़ोन हटाने से अलार्म तुरंत चालू हो सकता है, बंद हो सकता है, या जब तक कोई प्रबंधक उस व्यक्ति को छोड़ नहीं देता तब तक चालू होने से रुक सकता है।",
@@ -607,6 +607,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "पेयरिंग कोड रद्द नहीं हो सका।",
   "budget.devices.pairError": "पेयरिंग कोड बनाया नहीं जा सका।",
   "budget.devices.revokeError": "डिवाइस की पहुँच रद्द नहीं हो सकी।",
+  "budget.devices.ended": "पहुँच समाप्त हो गई है",
+  "budget.devices.replacementActive": "{device} ने अपनी पहुँच पहले ही नवीनीकृत कर ली थी। नई पहुँच अब भी सक्रिय है; आप उसे सूची में रद्द कर सकते हैं।",
   "budget.devices.presenceKept": "{device} की बजट तक पहुँच हटा दी गई है। यह अलार्म की मौजूदगी की जाँच में बना हुआ है; वहाँ से इसे केवल अलार्म प्रबंधक हटा सकता है।",
 
   "budget.receipts.title": "रसीदें और दस्तावेज़",

@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Nikad nije poslao podatke",
   "alarm.devices.silent": "Neaktivan",
   "alarm.devices.endsAt": "Uparivanje važi do {time}",
-  "alarm.devices.pairAgain": "Prekinite uparivanje i uparite ponovo",
+  "alarm.devices.pairAgain": "Prijavite se ponovo, zatim prekinite uparivanje i uparite ponovo",
   "alarm.devices.unenroll": "Ukloni",
   "alarm.devices.unenrollConfirm": "Ukloniti {device} ({user}) iz provjere prisutnosti? Za ponovno uključivanje na uređaju treba ponovo omogućiti prijavu prisutnosti.",
   "alarm.devices.unenrollArmWarning": "U načinu Auto uklanjanje posljednjeg telefona neke osobe može odmah uključiti alarm, isključiti ga ili spriječiti njegovo uključivanje dok upravitelj ne izostavi tu osobu.",
@@ -606,6 +606,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Nije moguće otkazati kod za uparivanje.",
   "budget.devices.pairError": "Nije moguće stvoriti kod za uparivanje.",
   "budget.devices.revokeError": "Nije moguće opozvati uređaj.",
+  "budget.devices.ended": "Pristup je istekao",
+  "budget.devices.replacementActive": "{device} je već obnovio pristup. Noviji pristup je i dalje aktivan; možete ga opozvati na listi.",
   "budget.devices.presenceKept": "Uređaj {device} više nema pristup budžetu. Ostaje u provjeri prisutnosti za alarm; odatle ga može ukloniti samo upravitelj alarma.",
 
   "budget.receipts.title": "Fiskalni računi i dokumenti",

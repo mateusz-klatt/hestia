@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Tidak pernah melaporkan",
   "alarm.devices.silent": "Tiada laporan",
   "alarm.devices.endsAt": "Gandingan sah hingga {time}",
-  "alarm.devices.pairAgain": "Nyahganding dan gandingkan semula",
+  "alarm.devices.pairAgain": "Log masuk semula, kemudian nyahganding dan gandingkan semula",
   "alarm.devices.unenroll": "Alih keluar",
   "alarm.devices.unenrollConfirm": "Alih keluar {device} ({user}) daripada pengesanan kehadiran? Untuk menyertai semula, hidupkan semula perkongsian kehadiran pada peranti.",
   "alarm.devices.unenrollArmWarning": "Dalam mod Auto, mengalih keluar telefon terakhir seseorang boleh mengaktifkan penggera serta-merta, mematikannya atau menghalangnya daripada aktif sehingga pengurus mengecualikan orang itu.",
@@ -607,6 +607,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Kod berpasangan tidak dapat dibatalkan.",
   "budget.devices.pairError": "Kod berpasangan tidak dapat dicipta.",
   "budget.devices.revokeError": "Akses peranti tidak dapat ditarik balik.",
+  "budget.devices.ended": "Akses telah tamat",
+  "budget.devices.replacementActive": "{device} telah memperbaharui aksesnya. Akses yang lebih baharu masih aktif; anda boleh menariknya balik dalam senarai.",
   "budget.devices.presenceKept": "{device} tidak lagi mempunyai akses kepada belanjawan. Peranti ini kekal dalam pengesanan kehadiran penggera; hanya pengurus penggera boleh mengalih keluarnya dari situ.",
 
   "budget.receipts.title": "Resit dan dokumen",

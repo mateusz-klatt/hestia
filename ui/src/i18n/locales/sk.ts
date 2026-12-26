@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Zatiaľ neposlalo žiadne hlásenie",
   "alarm.devices.silent": "Bez hlásenia",
   "alarm.devices.endsAt": "Párovanie platí do {time}",
-  "alarm.devices.pairAgain": "Zrušte párovanie a spárujte znova",
+  "alarm.devices.pairAgain": "Prihláste sa znova, potom zrušte párovanie a spárujte znova",
   "alarm.devices.unenroll": "Odstrániť",
   "alarm.devices.unenrollConfirm": "Odstrániť {device} ({user}) zo zisťovania prítomnosti? Ak chcete zariadenie znova pridať, znova na ňom povoľte zdieľanie prítomnosti.",
   "alarm.devices.unenrollArmWarning": "V režime Auto môže odstránenie posledného telefónu niektorej osoby alarm okamžite zapnúť, vypnúť alebo zabrániť jeho zapnutiu, kým správca túto osobu nevynechá.",
@@ -606,6 +606,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Párovací kód sa nepodarilo zrušiť.",
   "budget.devices.pairError": "Párovací kód sa nepodarilo vytvoriť.",
   "budget.devices.revokeError": "Prístup zariadenia sa nepodarilo odobrať.",
+  "budget.devices.ended": "Prístup vypršal",
+  "budget.devices.replacementActive": "Zariadenie {device} si už prístup obnovilo. Novší prístup je stále aktívny; môžete ho odobrať v zozname.",
   "budget.devices.presenceKept": "Zariadenie {device} už nemá prístup k rozpočtu. Zostáva v zisťovaní prítomnosti pre alarm; odstrániť ho odtiaľ môže iba správca alarmu.",
 
   "budget.receipts.title": "Pokladničné doklady a dokumenty",

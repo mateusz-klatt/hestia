@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "보고 기록 없음",
   "alarm.devices.silent": "보고 없음",
   "alarm.devices.endsAt": "페어링 유효 기한: {time}",
-  "alarm.devices.pairAgain": "페어링 해제 후 다시 페어링",
+  "alarm.devices.pairAgain": "다시 로그인한 후 페어링을 해제하고 다시 페어링",
   "alarm.devices.unenroll": "제거",
   "alarm.devices.unenrollConfirm": "{device} ({user})을(를) 재실 감지에서 제거할까요? 다시 등록하려면 기기에서 재실 상태 공유를 다시 켜야 합니다.",
   "alarm.devices.unenrollArmWarning": "Auto 모드에서 어떤 사람의 마지막 휴대전화를 제거하면 알람 경비가 즉시 설정되거나, 해제되거나, 관리자가 그 사람을 제외할 때까지 경비가 설정되지 않을 수 있습니다.",
@@ -607,6 +607,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "페어링 코드를 취소하지 못했습니다.",
   "budget.devices.pairError": "페어링 코드를 생성하지 못했습니다.",
   "budget.devices.revokeError": "기기를 해제하지 못했습니다.",
+  "budget.devices.ended": "액세스 만료됨",
+  "budget.devices.replacementActive": "{device}에서 이미 액세스를 갱신했습니다. 새 액세스는 아직 활성 상태이며 목록에서 해제할 수 있습니다.",
   "budget.devices.presenceKept": "{device}의 예산 접근 권한이 해제되었습니다. 이 기기는 알람의 재실 감지에 계속 포함되며, 알람 관리자만 제거할 수 있습니다.",
 
   "budget.receipts.title": "영수증 및 증빙",

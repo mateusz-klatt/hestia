@@ -192,6 +192,21 @@ describe("receipt devices", () => {
     expect(host.querySelector("li")).toBeNull();
   });
 
+  it("marks an ended access, and shows the newer one that a revoke leaves active", async () => {
+    const client = api([{ ...device, ended: true }]);
+    client.revokeReceiptDevice.mockImplementationOnce(() => ok({ ok: true, presence_kept: false, replacement_active: true }));
+    const rows = () => [...host.querySelectorAll("li")].map((row) => row.textContent);
+    await render(client);
+    expect(rows()).toEqual(["VestaAccess has endedRevoke"]);
+    client.receiptDevices.mockImplementation(() => ok([
+      { ...device, token_id: "22222222-2222-4222-8222-222222222222", ended: false }]));
+    await act(async () => { button("Revoke").click(); await Promise.resolve(); });
+    expect(client.receiptDevices).toHaveBeenCalledTimes(2);
+    expect(rows()).toEqual(["VestaRevoke"]);
+    expect(host.querySelector('[role="status"]')?.textContent).toBe(
+      "Vesta had already renewed its access. The newer access is still active; you can revoke it in the list.");
+  });
+
   it("keeps the device on a failed revoke and reports loss of access to the budget", async () => {
     const client = api([device]);
     client.revokeReceiptDevice.mockImplementationOnce(() => fail(503, "budget_unavailable"));

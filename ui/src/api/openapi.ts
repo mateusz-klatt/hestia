@@ -3614,7 +3614,7 @@ export interface components {
             credential_ending?: boolean;
             /**
              * Credential Ends At
-             * @description Epoch seconds of the earlier of the credential's sliding limit (90 days without use) and hard limit (180 days). After it the device can report only with a new credential: unpair it and pair it again. Omitted before 0.107.0.
+             * @description Epoch seconds of the earlier of the credential's sliding limit (90 days without use) and hard limit (180 days). After it the device can report only with a new credential: sign in again, then unpair it and pair it again. Omitted before 0.107.0.
              */
             credential_ends_at?: number;
             /**
@@ -9502,6 +9502,11 @@ export interface components {
              * @description Sent by device-token/revoke only. True: all budget access is gone, but another member's device still counts for the alarm's presence, because the caller is not an alarm manager. False: nothing is left of the credential. Omitted before 0.96.0.
              */
             presence_kept?: boolean;
+            /**
+             * Replacement Active
+             * @description Sent by device-token/revoke only. True: the device had already renewed this token, and the newer one still works. Read the list again to revoke it. Omitted before 0.136.0.
+             */
+            replacement_active?: boolean;
         };
         /** BudgetReceiptDeviceToken */
         BudgetReceiptDeviceToken: {
@@ -9514,6 +9519,11 @@ export interface components {
             created_at: number;
             /** Device Name */
             device_name: string;
+            /**
+             * Ended
+             * @description True once the token no longer works because its time is over. The device may have a newer one in this list. Omitted before 0.136.0.
+             */
+            ended?: boolean;
             /** Expires At */
             expires_at: number;
             /** Last Used At */

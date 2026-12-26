@@ -280,7 +280,7 @@ const pl: Partial<Messages> = {
   "alarm.devices.neverSeen": "Nie wysłano jeszcze żadnego raportu",
   "alarm.devices.silent": "Nieaktywne",
   "alarm.devices.endsAt": "Parowanie ważne do {time}",
-  "alarm.devices.pairAgain": "Usuń parowanie i sparuj ponownie",
+  "alarm.devices.pairAgain": "Zaloguj się ponownie, potem usuń parowanie i sparuj na nowo",
   "alarm.devices.unenroll": "Usuń",
   "alarm.devices.unenrollConfirm": "Usunąć {device} ({user}) z wykrywania obecności? Aby dodać urządzenie ponownie, trzeba na nim ponownie włączyć udostępnianie obecności.",
   "alarm.devices.unenrollArmWarning": "W trybie Auto usunięcie ostatniego telefonu danej osoby może natychmiast uzbroić alarm, wyłączyć go albo uniemożliwić jego uzbrojenie, dopóki menedżer nie pominie tej osoby.",
@@ -610,6 +610,8 @@ const pl: Partial<Messages> = {
   "budget.devices.cancelError": "Nie udało się anulować kodu parowania.",
   "budget.devices.pairError": "Nie udało się utworzyć kodu parowania.",
   "budget.devices.revokeError": "Nie udało się odwołać urządzenia.",
+  "budget.devices.ended": "Dostęp wygasł",
+  "budget.devices.replacementActive": "Urządzenie {device} zdążyło już odnowić dostęp. Nowszy dostęp nadal działa; możesz go odwołać na liście.",
   "budget.devices.presenceKept": "{device} nie ma już dostępu do budżetu. Urządzenie nadal uczestniczy w wykrywaniu obecności dla alarmu; może je stamtąd usunąć tylko osoba zarządzająca alarmem.",
 
   "budget.receipts.title": "Paragony i dowody",

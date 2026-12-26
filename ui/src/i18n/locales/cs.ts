@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Dosud nic nenahlásilo",
   "alarm.devices.silent": "Bez hlášení",
   "alarm.devices.endsAt": "Párování platí do {time}",
-  "alarm.devices.pairAgain": "Zrušte párování a spárujte znovu",
+  "alarm.devices.pairAgain": "Přihlaste se znovu, pak zrušte párování a spárujte znovu",
   "alarm.devices.unenroll": "Odebrat",
   "alarm.devices.unenrollConfirm": "Odebrat {device} ({user}) z vyhodnocování přítomnosti? Pro opětovné připojení je nutné na zařízení znovu povolit hlášení přítomnosti.",
   "alarm.devices.unenrollArmWarning": "V režimu Auto může odebrání posledního telefonu některé osoby alarm okamžitě zapnout, vypnout nebo zabránit jeho zapnutí, dokud správce tuto osobu nevynechá.",
@@ -606,6 +606,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Párovací kód se nepodařilo zrušit.",
   "budget.devices.pairError": "Párovací kód se nepodařilo vytvořit.",
   "budget.devices.revokeError": "Přístup zařízení se nepodařilo odebrat.",
+  "budget.devices.ended": "Přístup vypršel",
+  "budget.devices.replacementActive": "Zařízení {device} si už přístup obnovilo. Novější přístup je stále aktivní; můžete ho odebrat v seznamu.",
   "budget.devices.presenceKept": "Zařízení {device} už nemá přístup k rozpočtu. Zůstává ve vyhodnocování přítomnosti pro alarm; odebrat ho odtud může jen správce alarmu.",
 
   "budget.receipts.title": "Účtenky a doklady",

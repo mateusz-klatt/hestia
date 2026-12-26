@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "N’a jamais envoyé de signal",
   "alarm.devices.silent": "Sans signal",
   "alarm.devices.endsAt": "Association valable jusqu’au {time}",
-  "alarm.devices.pairAgain": "Dissocier puis associer à nouveau",
+  "alarm.devices.pairAgain": "Se reconnecter, puis dissocier et associer à nouveau",
   "alarm.devices.unenroll": "Retirer",
   "alarm.devices.unenrollConfirm": "Retirer {device} ({user}) de la détection de présence ? Pour le réinscrire, réactivez le partage de présence sur l’appareil.",
   "alarm.devices.unenrollArmWarning": "En mode Auto, retirer le dernier téléphone d’une personne peut armer immédiatement l’alarme, la désactiver ou empêcher son armement tant qu’un gestionnaire n’a pas exclu cette personne.",
@@ -605,6 +605,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Le code d'association n'a pas pu être annulé.",
   "budget.devices.pairError": "Le code d'association n'a pas pu être créé.",
   "budget.devices.revokeError": "L'accès de l'appareil n'a pas pu être révoqué.",
+  "budget.devices.ended": "Accès expiré",
+  "budget.devices.replacementActive": "{device} avait déjà renouvelé son accès. L’accès le plus récent est toujours actif ; vous pouvez le révoquer dans la liste.",
   "budget.devices.presenceKept": "{device} n’a plus accès au budget. Il reste dans la détection de présence de l’alarme ; seul un gestionnaire de l’alarme peut l’en retirer.",
 
   "budget.receipts.title": "Reçus et justificatifs",

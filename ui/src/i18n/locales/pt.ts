@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Nunca comunicou",
   "alarm.devices.silent": "Sem comunicação",
   "alarm.devices.endsAt": "Emparelhamento válido até {time}",
-  "alarm.devices.pairAgain": "Desemparelhar e emparelhar novamente",
+  "alarm.devices.pairAgain": "Iniciar sessão novamente e depois desemparelhar e emparelhar de novo",
   "alarm.devices.unenroll": "Remover",
   "alarm.devices.unenrollConfirm": "Remover {device} ({user}) da deteção de presença? Para voltar a adicionar o dispositivo, ative novamente a partilha de presença no mesmo.",
   "alarm.devices.unenrollArmWarning": "No modo Auto, remover o último telefone de uma pessoa pode armar o alarme de imediato, desativá-lo ou impedir que seja armado até que um gestor exclua essa pessoa.",
@@ -605,6 +605,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Não foi possível cancelar o código de pareamento.",
   "budget.devices.pairError": "Não foi possível criar o código de pareamento.",
   "budget.devices.revokeError": "Não foi possível revogar o dispositivo.",
+  "budget.devices.ended": "O acesso expirou",
+  "budget.devices.replacementActive": "{device} já tinha renovado o acesso. O acesso mais recente continua ativo; pode revogá-lo na lista.",
   "budget.devices.presenceKept": "{device} já não tem acesso ao orçamento. Continua na deteção de presença do alarme; só um gestor do alarme o pode remover daí.",
 
   "budget.receipts.title": "Recibos e documentos",

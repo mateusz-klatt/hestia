@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Ещё не отправляло отчёты",
   "alarm.devices.silent": "Без отчётов",
   "alarm.devices.endsAt": "Сопряжение действует до {time}",
-  "alarm.devices.pairAgain": "Отмените сопряжение и выполните его снова",
+  "alarm.devices.pairAgain": "Войдите снова, затем отмените сопряжение и выполните его заново",
   "alarm.devices.unenroll": "Удалить",
   "alarm.devices.unenrollConfirm": "Удалить {device} ({user}) из проверки присутствия? Чтобы подключить устройство снова, включите на нём передачу данных о присутствии.",
   "alarm.devices.unenrollArmWarning": "В режиме Auto удаление последнего телефона человека может сразу включить сигнализацию, отключить её или не дать ей включиться, пока управляющий не исключит этого человека.",
@@ -606,6 +606,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Не удалось отменить код сопряжения.",
   "budget.devices.pairError": "Не удалось создать код сопряжения.",
   "budget.devices.revokeError": "Не удалось отозвать доступ устройства.",
+  "budget.devices.ended": "Срок доступа истёк",
+  "budget.devices.replacementActive": "Устройство {device} уже обновило свой доступ. Более новый доступ всё ещё действует; его можно отозвать в списке.",
   "budget.devices.presenceKept": "У устройства {device} больше нет доступа к бюджету. Оно остаётся в проверке присутствия для сигнализации; удалить его оттуда может только управляющий сигнализацией.",
 
   "budget.receipts.title": "Чеки и документы",

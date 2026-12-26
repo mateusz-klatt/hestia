@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Hiç bildirim göndermedi",
   "alarm.devices.silent": "Bildirim yok",
   "alarm.devices.endsAt": "Eşleştirme geçerlilik sonu: {time}",
-  "alarm.devices.pairAgain": "Eşleştirmeyi kaldırıp yeniden eşleştirin",
+  "alarm.devices.pairAgain": "Yeniden oturum açın, ardından eşleştirmeyi kaldırıp yeniden eşleştirin",
   "alarm.devices.unenroll": "Kaldır",
   "alarm.devices.unenrollConfirm": "{device} ({user}) varlık algılamadan kaldırılsın mı? Tekrar eklemek için cihazda varlık paylaşımını yeniden etkinleştirin.",
   "alarm.devices.unenrollArmWarning": "Auto modunda bir kişinin son telefonunu kaldırmak alarmı hemen devreye alabilir, devre dışı bırakabilir veya bir yönetici o kişiyi hariç tutana kadar devreye girmesini engelleyebilir.",
@@ -606,6 +606,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Eşleştirme kodu iptal edilemedi.",
   "budget.devices.pairError": "Eşleştirme kodu oluşturulamadı.",
   "budget.devices.revokeError": "Cihazın yetkisi kaldırılamadı.",
+  "budget.devices.ended": "Erişim sona erdi",
+  "budget.devices.replacementActive": "{device} erişimini zaten yenilemişti. Daha yeni erişim hâlâ etkin; listeden kaldırabilirsiniz.",
   "budget.devices.presenceKept": "{device} cihazının artık bütçeye erişimi yok. Cihaz, alarmın varlık algılamasında kalmaya devam ediyor; onu oradan yalnızca bir alarm yöneticisi kaldırabilir.",
 
   "budget.receipts.title": "Makbuzlar ve belgeler",

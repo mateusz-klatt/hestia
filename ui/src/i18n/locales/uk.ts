@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Ще не надсилав звітів",
   "alarm.devices.silent": "Без звітів",
   "alarm.devices.endsAt": "Сполучення дійсне до {time}",
-  "alarm.devices.pairAgain": "Скасуйте сполучення та виконайте його знову",
+  "alarm.devices.pairAgain": "Увійдіть знову, потім скасуйте сполучення та виконайте його заново",
   "alarm.devices.unenroll": "Вилучити",
   "alarm.devices.unenrollConfirm": "Вилучити {device} ({user}) із перевірки присутності? Щоб додати пристрій знову, повторно ввімкніть на ньому обмін даними про присутність.",
   "alarm.devices.unenrollArmWarning": "У режимі Auto вилучення останнього телефона людини може одразу ввімкнути сигналізацію, вимкнути її або не дати їй увімкнутися, доки керівник не виключить цю людину.",
@@ -606,6 +606,8 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Не вдалося скасувати код сполучення.",
   "budget.devices.pairError": "Не вдалося створити код сполучення.",
   "budget.devices.revokeError": "Не вдалося відкликати доступ пристрою.",
+  "budget.devices.ended": "Термін доступу минув",
+  "budget.devices.replacementActive": "Пристрій {device} уже поновив свій доступ. Новіший доступ досі діє; його можна відкликати у списку.",
   "budget.devices.presenceKept": "Пристрій {device} більше не має доступу до бюджету. Він залишається в перевірці присутності для сигналізації; вилучити його звідти може лише той, хто керує сигналізацією.",
 
   "budget.receipts.title": "Чеки та документи",
