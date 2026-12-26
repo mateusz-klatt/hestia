@@ -631,6 +631,26 @@ class AccessTests(McpServiceBase):
             self.assertNotIn(mcp_oauth.SCOPE_BUDGET,
                              mcp_oauth._client_scopes(session, session.get(db.McpOAuthClient, legacy)))
 
+    def test_is_live_distinguishes_required_scope_when_permissions_alias(self):
+        client_id, secret = self.new_client(allow_automations=True)
+        body, grant_id = self.tokens(
+            client_id, secret, user="viewer",
+            scope=f"{mcp_oauth.SCOPE_AUTOMATIONS_READ} {mcp_oauth.SCOPE_AUTOMATIONS_WRITE}")
+        token_hash = mcp_oauth.digest(body["access_token"])
+        ceiling = mcp_oauth.scope_ceiling({mcp_oauth.SCOPE_AUTOMATIONS_WRITE})
+        with self.sessions.begin() as session:
+            session.get(db.McpOAuthGrant, grant_id).scopes = mcp_oauth.SCOPE_AUTOMATIONS_READ
+        with self.sessions() as session:
+            # Both automation scopes share ioc.configure, so ceiling alone still passes.
+            self.assertTrue(mcp_oauth.is_live(
+                session, grant_id=grant_id, token_hash=token_hash, username="viewer", ceiling=ceiling))
+            self.assertTrue(mcp_oauth.is_live(
+                session, grant_id=grant_id, token_hash=token_hash, username="viewer",
+                ceiling=ceiling, required_scope=mcp_oauth.SCOPE_AUTOMATIONS_READ))
+            self.assertFalse(mcp_oauth.is_live(
+                session, grant_id=grant_id, token_hash=token_hash, username="viewer",
+                ceiling=ceiling, required_scope=mcp_oauth.SCOPE_AUTOMATIONS_WRITE))
+
     def test_liveness_follows_token_grant_client_and_user(self):
         def mutate(change):
             with self.sessions.begin() as session:
@@ -742,6 +762,34 @@ class RetentionTests(McpServiceBase):
             clock.return_value = start + mcp_oauth.REVOKED_RETENTION + mcp_oauth.MEMBER_REGISTRATION_WINDOW
             mcp_oauth.authorize(list(authorize_params(active_id).items()))
             self.assertIn(revoked_shared_id, {client["client_id"] for client in mcp_oauth.list_clients()})
+
+    def test_pruning_revoked_legacy_device_grant_persists_device_isolation(self):
+        start = 2_000_000.0
+        with mock.patch.object(mcp_oauth, "_clock", return_value=start) as clock:
+            legacy_id, legacy_secret = self.new_client(allow_devices=True)
+            other_id, other_secret = self.new_client()
+            _, legacy_grant_1 = self.tokens(legacy_id, legacy_secret, scope=mcp_oauth.SCOPE_DEVICES_WRITE)
+            _, legacy_grant_2 = self.tokens(legacy_id, legacy_secret, scope=mcp_oauth.SCOPE_DEVICES_WRITE)
+            _, trigger_grant = self.tokens(other_id, other_secret, user="admin")
+            with self.sessions.begin() as session:
+                session.delete(session.get(db.AppMeta, mcp_oauth._devices_key(legacy_id)))
+                session.get(db.McpOAuthClient, legacy_id).scopes = (
+                    f"{mcp_oauth.SCOPE_BUDGET} {mcp_oauth.SCOPE_OFFLINE}"
+                )
+            self.assertTrue(mcp_oauth.revoke_grant(legacy_grant_1, actor="admin"))
+            self.assertTrue(mcp_oauth.revoke_grant(legacy_grant_2, actor="admin"))
+
+            clock.return_value = start + mcp_oauth.REVOKED_RETENTION
+            self.assertTrue(mcp_oauth.revoke_grant(trigger_grant, actor="admin"))
+            with self.sessions() as session:
+                self.assertIsNone(session.get(db.McpOAuthGrant, legacy_grant_1))
+                self.assertIsNone(session.get(db.McpOAuthGrant, legacy_grant_2))
+                marker = session.get(db.AppMeta, mcp_oauth._devices_key(legacy_id))
+                self.assertIsNotNone(marker)
+                self.assertEqual(marker.value, "1")
+                scopes = mcp_oauth._client_scopes(session, session.get(db.McpOAuthClient, legacy_id))
+                for forbidden in mcp_oauth.NOT_WITH_DEVICES:
+                    self.assertNotIn(forbidden, scopes)
 
     def test_revoked_refresh_successor_does_not_keep_expired_predecessor_live(self):
         start = 2_000_000.0

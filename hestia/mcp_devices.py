@@ -112,7 +112,7 @@ async def _run_status(access, tool, args, rt) -> dict:
     async def work():
         if mcp_tools.arguments(tool, args) is None:
             raise _Refused("invalid_arguments")
-        await asyncio.to_thread(_authorize, access, tool.permission)
+        await asyncio.to_thread(_authorize, access, tool.permission, tool.scope)
         _require_current_accounts()
         blocked = await _blocked_targets(rt, assistant_targets(rt))
         return mcp_tools.success_result(_status(rt, blocked))

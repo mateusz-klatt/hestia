@@ -71,6 +71,7 @@ class IngressCredential:
     mcp_grant_id: str | None = None
     mcp_token_hash: str | None = None
     mcp_ceiling: frozenset | None = None
+    mcp_scope: str | None = None
     expires_at: float | None = None
     session_phase: str | None = None
 
@@ -143,7 +144,8 @@ def _mcp_live(session, credential: IngressCredential) -> bool:
     from ..mcp_oauth import is_live
 
     return is_live(session, grant_id=credential.mcp_grant_id, token_hash=credential.mcp_token_hash,
-                   username=credential.username, ceiling=credential.mcp_ceiling)
+                   username=credential.username, ceiling=credential.mcp_ceiling,
+                   required_scope=credential.mcp_scope)
 
 
 def _verify_device(session, credential: IngressCredential) -> None:

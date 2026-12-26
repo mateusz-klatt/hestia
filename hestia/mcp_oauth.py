@@ -562,11 +562,22 @@ def _prune(session, now) -> None:
     session.execute(delete(McpOAuthToken).where(
         McpOAuthToken.grant_id.in_(stale_grants), McpOAuthToken.revoked_at.is_not(None),
     ))
-    session.execute(delete(McpOAuthGrant).where(
+    deletable_grants = (
         McpOAuthGrant.revoked_at.is_not(None), McpOAuthGrant.revoked_at <= stale_before,
         ~exists().where(McpOAuthCode.grant_id == McpOAuthGrant.id),
         ~exists().where(McpOAuthToken.grant_id == McpOAuthGrant.id),
-    ))
+    )
+    # Persist device isolation before dropping aged revoked grants so legacy clients never lose it.
+    device_clients = {
+        client_id
+        for client_id, scopes in session.execute(
+            select(McpOAuthGrant.client_id, McpOAuthGrant.scopes).where(*deletable_grants)
+        )
+        if SCOPE_DEVICES_WRITE in _scopes(scopes)
+    }
+    for client_id in device_clients:
+        session.merge(AppMeta(key=_devices_key(client_id), value="1"))
+    session.execute(delete(McpOAuthGrant).where(*deletable_grants))
     session.execute(delete(McpOAuthClient).where(
         McpOAuthClient.owner.is_not(None),
         McpOAuthClient.revoked_at.is_not(None),
@@ -891,12 +902,13 @@ def _note_use(grant_id, now) -> None:
         session.commit()
 
 
-def is_live(session, *, grant_id, token_hash, username, ceiling=None) -> bool:
-    """In the caller's transaction: token, grant, client, user and effective scope ceiling are all still live."""
+def is_live(session, *, grant_id, token_hash, username, ceiling=None, required_scope=None) -> bool:
+    """In the caller's transaction: token, grant, client, user, effective scope ceiling and required scope
+    are all still live."""
     live = _live_token(session, token_hash, _clock())
     if live is None or live[1].id != grant_id or live[1].username != username:
         return False
     scopes = _effective_access_scopes(session, *live)
-    if not scopes:
+    if not scopes or (required_scope is not None and required_scope not in scopes):
         return False
     return ceiling is None or ceiling <= scope_ceiling(scopes)

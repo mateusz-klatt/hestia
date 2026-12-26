@@ -414,10 +414,10 @@ def success_result(payload) -> dict:
     return {"content": [{"type": "text", "text": text}], "structuredContent": clean, "isError": False}
 
 
-def _credential(access, owner=None) -> ingress_credential.IngressCredential:
+def _credential(access, owner=None, *, scope=None) -> ingress_credential.IngressCredential:
     return ingress_credential.IngressCredential(
         username=access.username, generation=None, owner=owner, mcp_grant_id=access.grant_id,
-        mcp_token_hash=access.token_hash, mcp_ceiling=mcp_oauth.scope_ceiling(access.scopes))
+        mcp_token_hash=access.token_hash, mcp_ceiling=mcp_oauth.scope_ceiling(access.scopes), mcp_scope=scope)
 
 
 def _budget_owner(username) -> str:
