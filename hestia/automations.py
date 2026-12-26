@@ -670,13 +670,16 @@ class AutomationStore:
     def serialize(self) -> bytes:
         return self.serialize_rules(self.rules)
 
-    def write_payload(self, payload: bytes) -> None:
+    def write_payload(self, payload: bytes, check=None) -> None:
         """Persist the payload off the event loop: a backend ``writer`` (SQLite cutover) if set,
         else an atomic JSON file write (same idiom as ``Registry.write_payload``). Both raise
-        ``OSError`` on failure, so ``_write_and_settle``'s cancel handling is identical either way."""
+        ``OSError`` on failure, so ``_write_and_settle``'s cancel handling is identical either way.
+        ``check(session)`` runs in the transaction of the SQLite writer; a file has none, so there it refuses the save."""
         if self._writer is not None:
-            self._writer(payload)
+            self._writer(payload) if check is None else self._writer(payload, check)
             return
+        if check is not None:
+            raise OSError("a checked save needs SQLite persistence")
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=str(self.path.parent), suffix=".tmp")
         try:

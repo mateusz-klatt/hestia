@@ -1352,7 +1352,7 @@ def _install_term_handler(loop, task) -> bool:
         return False
 
 
-async def _commit_automation(rt, change, *, guard=None):
+async def _commit_automation(rt, change, *, guard=None, check=None):
     """Durably create/replace/delete a rule, transactionally. Holding `save_lock` for
     the whole operation, we snapshot the *current* live rules (so concurrent commits can't
     lose each other's writes), apply `change(candidate) -> touched_id` to a copy, persist
@@ -1366,7 +1366,8 @@ async def _commit_automation(rt, change, *, guard=None):
     nothing and return ``None``. Returns the touched id, or ``None`` for a no-op.
 
     ``guard`` is awaited first, under the lock, and what it raises aborts the commit: a caller
-    whose permission may end while it waits for the lock checks it there."""
+    whose permission may end while it waits for the lock checks it there. ``check(session)`` does the same in the
+    transaction that saves the rules (SQLite persistence only); what it raises is the cause of an ``OSError``."""
     store = rt.engine.store
     async with rt.save_lock:
         if guard is not None:
@@ -1380,7 +1381,8 @@ async def _commit_automation(rt, change, *, guard=None):
         # thread racing a later os.replace, and a landed-but-cancelled write is reported
         # back so we still swap live state below — keeping disk and memory in agreement so
         # a *later* commit (which snapshots `store.rules`) can't clobber the durable change.
-        cancelled = await _write_and_settle(store.write_payload, payload)
+        write = store.write_payload if check is None else functools.partial(store.write_payload, check=check)
+        cancelled = await _write_and_settle(write, payload)
         before = store.rules.get(touched)
         store.rules = candidate          # swap live only after the durable write (even on cancel)
         rt.engine.settle_runtime(touched, before)
