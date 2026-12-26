@@ -62,7 +62,7 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self.backoff()
 
     async def _send(self, destination, alert):
-        status = self.replies.get(destination.token, 200)
+        status = self.replies.get((destination.token, alert), self.replies.get(destination.token, 200))
         if status == 200:
             self.sent.append((destination.token, alert))
         return push_providers.ProviderResponse(status, revoke=status == 404)
@@ -886,24 +886,106 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
             session.merge(
                 db.AppMeta(key=alarm._STALE_NOTED_KEY, value=json.dumps([{"member": "stale-drop"}, "stale-drop"]))
             )
-            # Check _stale_reached_phones edge branches: other user, missing stale row, missing progress row, and unrelated base.
-            self.assertEqual(credential_warnings._stale_reached_phones(session, "other"), set())
+            # Check _stale_reached_phones edge branches: other user, missing stale row, missing progress row, unrelated base, and newer phone.
+            self.assertEqual(credential_warnings._stale_reached_phones(session, PHONE, "other"), set())
+            self.assertEqual(credential_warnings._stale_reached_phones(session, SECOND, "member"), set())
             saved_stale = session.get(db.AppMeta, alarm._STALE_NOTED_KEY).value
             session.delete(session.get(db.AppMeta, alarm._STALE_NOTED_KEY))
-            self.assertEqual(credential_warnings._stale_reached_phones(session, "member"), set())
+            self.assertEqual(credential_warnings._stale_reached_phones(session, PHONE, "member"), set())
             session.merge(db.AppMeta(key=alarm._STALE_NOTED_KEY, value=saved_stale))
             session.delete(session.get(db.AppMeta, alarm._PROGRESS_KEYS[alarm.PUSH_AUTO_STALE]))
-            self.assertEqual(credential_warnings._stale_reached_phones(session, "member"), set())
+            self.assertEqual(credential_warnings._stale_reached_phones(session, PHONE, "member"), set())
             session.merge(db.AppMeta(
                 key=alarm._PROGRESS_KEYS[alarm.PUSH_AUTO_STALE], value=json.dumps(["other", self.clock(), ["x"]]),
             ))
-            self.assertEqual(credential_warnings._stale_reached_phones(session, "member"), set())
+            self.assertEqual(credential_warnings._stale_reached_phones(session, PHONE, "member"), set())
             session.merge(db.AppMeta(key=alarm._PROGRESS_KEYS[alarm.PUSH_AUTO_STALE], value=saved_progress))
         self.sent.clear()
         self.replies["mgr-2"] = 200
         await self._pass()
         self.assertEqual(self.sent, [("mgr-2", MANAGERS)])
         self.assertEqual(self._stored()[PHONE]["managers_told"], [21])
+
+    async def test_dropped_auto_stale_does_not_consume_dual_role_member_warning(self):
+        self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
+        self._add_second_manager()
+        self._pair(PHONE, "manager")
+        self._register("manager", "mgr-tablet", THIRD)
+        self._register("manager2", "mgr-2", FOURTH)
+        self.replies["mgr-2"] = 503
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=alarm._NOTICE_KEYS[alarm.PUSH_AUTO_STALE], value="stale-self"))
+            session.merge(db.AppMeta(key=alarm._STALE_NOTED_KEY, value=json.dumps([{"manager": "stale-self"}, None])))
+        self.clock.value = self.start + LIFE - 20 * DAY
+        self.assertFalse(await self.notifier._try_notice(
+            self.engine, push_providers.AUTO_STALE, self.notifier.providers, "stale-self",
+        ))
+        self.assertEqual(self.sent, [("mgr-tablet", push_providers.AUTO_STALE)])
+        with self.sessions.begin() as session:
+            session.delete(session.get(db.AppMeta, alarm._NOTICE_KEYS[alarm.PUSH_AUTO_STALE]))
+            session.merge(
+                db.AppMeta(key=alarm._STALE_NOTED_KEY, value=json.dumps([{"manager": "stale-self"}, "stale-self"]))
+            )
+        # While silent, mgr-tablet is spared and mgr-2 fails; the stale receipt is not saved as expiry progress.
+        self.sent.clear()
+        await self._pass()
+        self.assertEqual(self.sent, [])
+        self.assertNotIn("reached", self._stored()[PHONE])
+        self.assertEqual(self._stored()[PHONE]["managers_progress"][2], [])
+        # When the silent phone reports again, the dual-role member still receives the 21-day credential warning.
+        self.engine.report_presence(PHONE, "manager", "home")
+        self.clock.advance(60)
+        await self._pass()
+        self.assertEqual(self.sent, [("mgr-tablet", OWN)])
+        self.assertEqual(self._stored()[PHONE]["told"], [21])
+
+    async def test_silent_phone_without_manager_push_keeps_daily_retry_limit_and_in_memory_receipt(self):
+        self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
+        attempts = []
+
+        async def track_send(destination, alert):
+            attempts.append((destination.token, alert))
+            return await self._send(destination, alert)
+
+        self.notifier.providers["fcm"].send = track_send
+        self._pair()
+        self._register("member", "member-phone")
+        self.replies["member-phone"] = 503
+        self.clock.value = self.start + LIFE - 20 * DAY
+        await self._pass()
+        first_try_count = len(attempts)
+        self.assertGreater(first_try_count, 0)
+        # Two days later, one pass a minute for 10 minutes retries only on the first pass, not every pass.
+        attempts.clear()
+        self.clock.advance(2 * DAY)
+        for _ in range(10):
+            await self._pass()
+            self.clock.advance(60)
+        self.assertEqual(len(attempts), first_try_count)
+
+        # If the own push succeeds while both persistence writes fail, the next scan keeps the in-memory receipt.
+        self.sent.clear()
+        self.replies["member-phone"] = 200
+        self.clock.advance(DAY)
+        with (
+            mock.patch.object(
+                credential_warnings.CredentialWarning, "store_notice_progress", side_effect=RuntimeError("busy"),
+            ),
+            mock.patch.object(
+                credential_warnings.CredentialWarning, "idle_notice_sent", side_effect=RuntimeError("busy"),
+            ),
+            self.assertLogs("hestia.alarm_push", level="WARNING"),
+        ):
+            await self._pass()
+        self.assertEqual(self.sent, [("member-phone", OWN)])
+        self.sent.clear()
+        self.clock.advance(60)
+        await self._pass()
+        self.assertEqual(self.sent, [])
+        self.clock.advance(DAY)
+        await self._pass()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self._stored()[PHONE]["told"], [21])
 
     async def test_manager_who_is_also_the_member_receives_each_stage_once(self):
         self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
@@ -953,6 +1035,29 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self._register("manager", "mgr-new-tablet", THIRD)
         await self._pass()
         self.assertEqual(self.sent, [("mgr-new-tablet", OWN)])
+
+        # Stage 3 opposite order: member send fails, manager escalation reaches the dual-role phone, and the
+        # cached member attempt does not warn that phone a second time on the next daily retry.
+        self.sent.clear()
+        self.replies.clear()
+        self.start = self.clock()
+        self.engine.unenroll(FOURTH)
+        with self.sessions.begin() as session:
+            session.execute(delete(db.PushToken))
+        self._pair(SECOND, "manager")
+        self._register("manager", "mgr-dual-phone", SECOND)
+        self.replies[("mgr-dual-phone", OWN)] = 503
+        await self._left(3 * DAY)
+        self.assertEqual(self.sent, [])
+        self.clock.advance(25 * 3600)
+        await self._pass()
+        self.assertEqual(self.sent, [("mgr-dual-phone", MANAGERS)])
+        self.sent.clear()
+        self.replies.clear()
+        self.clock.advance(25 * 3600)
+        await self._pass()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self._stored()[SECOND]["told"], [3])
 
 
 class CredentialApiTests(unittest.IsolatedAsyncioTestCase):

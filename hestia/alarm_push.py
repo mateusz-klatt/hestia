@@ -657,7 +657,7 @@ class PushAlarmNotifier:
         # Keep nothing of a phone that is gone, or that needs no warning any more.
         kept = {
             *alarm._NOTICE_KEYS,
-            *(warning.device_id for warning in warnings if not warning.force_managers),
+            *(warning.device_id for warning in warnings),
             *(f"{warning.device_id}.managers" for warning in warnings),
         }
         self._notice_tries = {key: state for key, state in self._notice_tries.items() if key in kept}
@@ -710,13 +710,18 @@ class PushAlarmNotifier:
         """Send a notice to each phone that doesn't have it yet. It stays stored until none is left."""
         key = key or alert.kind
         state = self._notice_tries.get(key)
-        if state is None or state.notice != notice:
+        already_cached = state is not None and state.notice == notice
+        if not already_cached:
             state = await self._load_notice_progress(engine, key, notice)
             self._notice_tries[key] = state
         now, moment = self._clock(), _monotonic()
         due = state.due(now)
         if not due and moment >= state.day_ends:
             return False
+        if already_cached and key != alert.kind:
+            stored = await asyncio.to_thread(engine.notice_progress, key)
+            if stored is not None and alarm.notice_base(stored[0]) == alarm.notice_base(notice):
+                state.reached.update(stored[2])
         retry = state.since is not None
         if not retry:
             state.since = now

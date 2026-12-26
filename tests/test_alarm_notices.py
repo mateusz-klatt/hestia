@@ -960,7 +960,8 @@ class NoticeTests(unittest.TestCase):
         self._count("lodger", "home")
         self.assertEqual(self._pending(), [])
 
-        # Returning from manual armed to Auto and queueing a newer Auto notice clears the armed-notice marker.
+        # Returning to Auto and queueing a newer Auto notice preserves the delayed withdrawal on rearming
+        # until that delayed member recovers or the notice is delivered.
         self._both_home()
         self._count("lodger", "home")
         self.notifier.offline = True
@@ -969,10 +970,25 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(self._pending(), [MISSING])
         self.engine.set_mode("auto", "owner")
         self.engine.unenroll("spouse-phone")
+        self.engine.set_mode("armed", "owner")
+        self.assertEqual(self._pending(), [MISSING])
+        # Once lodger recovers in Auto leaving only spouse missing, rearming drops the Auto-only notice.
+        self.engine.set_mode("auto", "owner")
+        self._count("lodger", "home")
         with self.sessions() as session:
             self.assertIsNone(session.get(db.AppMeta, alarm._MISSING_ARMED_NOTICE_KEY))
         self.engine.set_mode("armed", "owner")
         self.assertEqual(self._pending(), [])
+
+        # Delivering a manual-arm missing notice also removes the stored armed-member marker.
+        self._both_home()
+        self._count("lodger", "home")
+        self.notifier.offline = False
+        self.engine.withdraw_presence("lodger-phone", "lodger")
+        self.engine.set_mode("armed", "owner")
+        self._assert_sent(MISSING)
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AppMeta, alarm._MISSING_ARMED_NOTICE_KEY))
 
 
 class NoticeApiTests(unittest.IsolatedAsyncioTestCase):

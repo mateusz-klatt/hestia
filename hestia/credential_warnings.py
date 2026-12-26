@@ -14,7 +14,7 @@ from sqlalchemy import select, text
 
 from . import alarm, authz
 from .budget.device_token import _issued_mask
-from .db import AlarmPresence, AlarmSettings, AppMeta
+from .db import AlarmPresence, AlarmSettings, AppMeta, BudgetReceiptDeviceToken
 
 # ``app_meta``, for each enrolled device: the stages told, and the progress of a warning that hasn't reached everyone.
 _KEY = "alarm_credential_warnings"
@@ -30,8 +30,8 @@ def _stored(session) -> dict:
 _replaced = alarm.credential_replaced
 
 
-def _stale_reached_phones(session, username: str) -> set[str]:
-    """Manager phones already reached by a dropped ``auto_stale`` notice for ``username``'s current silence."""
+def _stale_reached_phones(session, device_id: str, username: str) -> set[str]:
+    """Manager phones already reached by a dropped ``auto_stale`` notice for ``device_id``'s current silence."""
     raw = session.scalar(select(AppMeta.value).where(AppMeta.key == alarm._STALE_NOTED_KEY))
     if raw is None:
         return set()
@@ -42,8 +42,15 @@ def _stale_reached_phones(session, username: str) -> set[str]:
     progress_raw = session.scalar(select(AppMeta.value).where(AppMeta.key == alarm._PROGRESS_KEYS[alarm.PUSH_AUTO_STALE]))
     if progress_raw is None:
         return set()
-    progress_notice, _since, reached = json.loads(progress_raw)
-    return set(reached) if alarm.notice_base(progress_notice) == alarm.notice_base(notice) else set()
+    progress_notice, progress_since, reached = json.loads(progress_raw)
+    if alarm.notice_base(progress_notice) != alarm.notice_base(notice):
+        return set()
+    row = session.get(AlarmPresence, device_id)
+    token = session.get(BudgetReceiptDeviceToken, device_id)
+    silent_s = session.scalar(select(AlarmSettings.silent_device_threshold_s)) or alarm.DEFAULT_SILENT_DEVICE_S
+    if row is None or token is None or not alarm.device_inactive(row, token, progress_since, silent_s):
+        return set()
+    return set(reached)
 
 
 def _managers_told_silent(session, username: str) -> bool:
@@ -107,7 +114,7 @@ class CredentialWarning:
         told_field = self._told_field()
         progress_field = self._progress_field()
 
-        def mark(entry):
+        def mark(entry, _session):
             existing = entry.get(told_field, [])
             if self.days not in existing:
                 entry[told_field] = [*existing, self.days]
@@ -124,7 +131,7 @@ class CredentialWarning:
         with self.engine._factory()() as session:
             entry = _stored(session).get(self.device_id, _NOTHING_TOLD)
             progress = entry.get(self._progress_field())
-            extra = _stale_reached_phones(session, self.username) if self.to_managers else set()
+            extra = _stale_reached_phones(session, self.device_id, self.username) if self.force_managers else set()
         shared = entry.get("reached")
         if shared is not None and shared[0] == base:
             phones = set(shared[1])
@@ -136,13 +143,20 @@ class CredentialWarning:
     def store_notice_progress(self, _target: str, notice: str, since: float, reached) -> None:
         progress_field = self._progress_field()
         base = alarm.notice_base(notice)
-        phones = sorted(reached)
 
-        def store(entry):
+        def store(entry, session):
+            prior_progress = entry.get(progress_field)
+            prior_own = (
+                set(prior_progress[2])
+                if prior_progress is not None and alarm.notice_base(prior_progress[0]) == base
+                else set()
+            )
+            prior_shared = entry.get("reached")
+            earlier = set(prior_shared[1]) if prior_shared is not None and prior_shared[0] == base else set()
+            spared = _stale_reached_phones(session, self.device_id, self.username) if self.force_managers else set()
+            phones = sorted((set(reached) - spared) | prior_own)
             entry[progress_field] = [notice, since, phones]
-            if phones:
-                prior = entry.get("reached")
-                earlier = set(prior[1]) if prior is not None and prior[0] == base else set()
+            if phones or earlier:
                 entry["reached"] = [base, sorted(set(phones) | earlier)]
 
         self._update(store)
@@ -152,7 +166,7 @@ class CredentialWarning:
         with self.engine._factory().begin() as session:
             session.execute(text("BEGIN IMMEDIATE"))
             stored = _stored(session)
-            change(stored.setdefault(self.device_id, dict(_NOTHING_TOLD)))
+            change(stored.setdefault(self.device_id, dict(_NOTHING_TOLD)), session)
             enrolled = set(session.scalars(select(AlarmPresence.device_id)))
             kept = {device_id: entry for device_id, entry in stored.items() if device_id in enrolled}
             session.merge(AppMeta(key=_KEY, value=json.dumps(kept)))
