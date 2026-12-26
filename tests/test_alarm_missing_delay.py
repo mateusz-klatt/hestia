@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 
 from hestia import alarm, db, store_sql
 from hestia.alarm import AlarmEngine
-from tests.test_alarm import _Clock, _Registry, _live_token
+from tests.test_alarm import _Clock, _Registry, _live_token, stopped_afterwards
 
 PRESENCE_SCOPE = json.dumps([alarm.PERMISSION_REPORT])
 
@@ -34,8 +34,10 @@ class MemberMissingDelayTests(unittest.TestCase):
         self._count("spouse", "home")
 
     def _engine(self):
-        return AlarmEngine(sessions=self.sessions, clock=self.clock, zone=ZoneInfo("Europe/Warsaw"),
-                           registry=_Registry({"18": {"type": "door"}}))
+        return stopped_afterwards(self, AlarmEngine(
+            sessions=self.sessions, clock=self.clock, zone=ZoneInfo("Europe/Warsaw"),
+            registry=_Registry({"18": {"type": "door"}}),
+        ))
 
     def _count(self, username, state, device_id=None):
         device_id = device_id or f"{username}-phone"
