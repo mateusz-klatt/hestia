@@ -771,3 +771,13 @@ def without_closed_series(hints: Sequence[recurring.RecurringHint], transactions
         elif closed_accounts.issuperset(hint.account_ids):
             result[index] = replace(hint, matching_only=True)
     return tuple(result)
+
+
+def baseline_hints(hints: Sequence[recurring.RecurringHint],
+                   projected: Sequence[recurring.RecurringHint]) -> tuple[recurring.RecurringHint, ...]:
+    """The series for category-baseline conflict checks: moved series carry their new account and date, while unmoved
+    closed-account series keep blocking their category baseline until they would have lapsed."""
+    return tuple(
+        replace(updated, matching_only=original.matching_only)
+        for original, updated in zip(hints, projected)
+    )

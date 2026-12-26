@@ -1054,6 +1054,46 @@ class StoreTests(ProjectionCase):
         self.assertEqual(self.projected(), ([], [], []))
         self.assertEqual(self.store.forecast("owner")["summary"]["lapsed_recurring_count"], 1)
 
+    def test_category_baselines_track_moved_and_unmoved_closed_series(self):
+        config = json.dumps({"owner": {"category_ids": [self.categories["food"]], "history_months": 3}})
+        conflict = [{"category_id": self.categories["food"], "reason": "recurring"}]
+
+        def baseline_sources():
+            forecast = self.store.forecast("owner", months="2")
+            cashflow = self.store.cashflow_projection(
+                "owner", currency="PLN", horizon_days=60, include_category_baselines=True)
+            return (
+                forecast["summary"]["baseline_conflicts"],
+                any(item["source"] == "category_baseline" for m in forecast["months"] for item in m["items"]),
+                any(e["source"] == "category_baseline" for d in cashflow["days"] for e in d["events"]),
+            )
+
+        with mock.patch.dict(os.environ, {commitments.FORECAST_CONFIG_ENV: config}):
+            # Unmoved closed-account series keeps blocking its category baseline until day 46, then unblocks it.
+            self.store.set_account_closed("owner", self.accounts["a"], True, actor="owner")
+            self.now = noon("2026-11-25")
+            self.assertEqual(baseline_sources(), (conflict, False, False))
+            self.now = noon("2026-12-06")
+            self.assertEqual(baseline_sources(), ([], True, True))
+
+            # Reopen account a (stale since 2026-11-10) and move the series to fresh account b on 2026-11-20.
+            self.store.set_account_closed("owner", self.accounts["a"], False, actor="owner")
+            with self.sessions.begin() as session:
+                session.get(db.BudgetAccount, self.accounts["b"]).enabled = True
+            self.pay_from("b", "300", "2026-11-20", "Synthetic gym")
+            views.clear_projection_cache()
+            # Day 47 after old account a's last payment: active on b, so category baseline stays blocked (no double count).
+            self.now = noon("2026-12-06")
+            self.assertEqual(baseline_sources(), (conflict, False, False))
+            # Day 47 after account b's 2026-11-20 payment (with b fresh and a still stale): lapsed on b -> baseline returns.
+            self.now = noon("2027-01-06")
+            with self.sessions.begin() as session:
+                for operation in ("balances", "transactions"):
+                    session.merge(db.BudgetComponent(account_id=self.accounts["b"], operation=operation,
+                                                     last_success=self.now - 60))
+            views.clear_projection_cache()
+            self.assertEqual(baseline_sources(), ([], True, True))
+
     def test_a_series_of_its_own_doesnt_keep_the_closed_one(self):
         self.close_the_old_account()
         for day in ("2026-08-22", "2026-09-22", "2026-10-22", "2026-11-22"):

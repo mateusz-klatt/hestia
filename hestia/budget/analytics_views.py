@@ -1734,13 +1734,15 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 hints = _forecast_recurring(snapshot)
                 closed_accounts = self._closed_accounts(session, owner)
             # The detached inputs describe one SQLite snapshot. Pairing needs no shared lock.
+            projected_hints = month_forecast_mod.without_closed_series(hints, snapshot["transactions"], closed_accounts)
             baselines, estimator, conflicts = forecast_mod.baselines_for_snapshot(
-                snapshot, evaluation_date, hints, schedule_models, account_timestamps=account_timestamps)
+                snapshot, evaluation_date, month_forecast_mod.baseline_hints(hints, projected_hints),
+                schedule_models, account_timestamps=account_timestamps)
             result = forecast_mod.evaluate_forecast(
                 owner=owner, evaluation_date=evaluation_date, months=months, currency=currency,
                 account_timestamps=account_timestamps, excluded_accounts=snapshot["counts"]["excluded_accounts"],
                 schedules=schedule_models,
-                hints=month_forecast_mod.without_closed_series(hints, snapshot["transactions"], closed_accounts),
+                hints=projected_hints,
                 snapshot_digest=snapshot["digest"], schedules_version=schedules_version,
                 baselines=baselines, baseline_estimator=estimator, baseline_conflicts=conflicts,
                 include_schedule_links=include_schedule_links,
@@ -2166,9 +2168,13 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 )
                 hints = _forecast_recurring(cutoff_snapshot)
                 closed_accounts = self._closed_accounts(session, owner)
+            projected_hints = month_forecast_mod.without_closed_series(
+                hints, cutoff_snapshot["transactions"], closed_accounts)
             baselines, estimator, conflicts = (
                 forecast_mod.baselines_for_snapshot(
-                    cutoff_snapshot, evaluation_date, hints, schedule_models, account_timestamps=account_timestamps,
+                    cutoff_snapshot, evaluation_date,
+                    month_forecast_mod.baseline_hints(hints, projected_hints),
+                    schedule_models, account_timestamps=account_timestamps,
                 )
                 if parsed["include_category_baselines"]
                 else ((), "median", ())
@@ -2179,8 +2185,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 settings=settings, account_timestamps=account_timestamps,
                 excluded_accounts=snapshot["counts"]["excluded_accounts"],
                 schedules=schedule_models,
-                hints=month_forecast_mod.without_closed_series(
-                    hints, cutoff_snapshot["transactions"], closed_accounts),
+                hints=projected_hints,
                 snapshot_digest=snapshot["digest"], schedules_version=schedules_version,
                 identities=snapshot["identities"], transfers=snapshot["_transfers"],
                 scan_limited=snapshot["_scan_limited"],
