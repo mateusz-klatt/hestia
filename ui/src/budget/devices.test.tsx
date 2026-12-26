@@ -236,6 +236,8 @@ describe("receipt devices", () => {
     await act(async () => { button("Revoke").click(); await Promise.resolve(); });
     expect(host.querySelector("li")).toBeNull();
     expect(host.textContent).not.toContain("No devices yet.");  // Nobody knows that while the read fails.
+    client.receiptDevices.mockImplementationOnce(() => new Promise(() => undefined));  // A try that hangs.
+    await act(async () => { button("Retry").click(); await Promise.resolve(); });
     client.receiptDevices.mockImplementation(() => ok([]));
     await act(async () => { button("Retry").click(); await Promise.resolve(); });
     expect(host.querySelector('[role="alert"]')).toBeNull();

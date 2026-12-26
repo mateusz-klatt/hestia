@@ -195,7 +195,10 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
       {listState === "failed" ? (
         <div className="budget-notice budget-entries-action" role="alert">
           <span>{t("budget.devices.listError")}</span>
-          <button type="button" onClick={readAgain}>{t("budget.receipts.retry")}</button>
+          <button type="button" onClick={() => {
+            // The button stays until an answer comes, in case this request hangs.
+            setListRevision((current) => current + 1);
+          }}>{t("budget.receipts.retry")}</button>
         </div>
       ) : null}
       <StatusLine text={notice === "" ? null : notice} />
