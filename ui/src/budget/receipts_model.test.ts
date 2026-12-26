@@ -1010,6 +1010,14 @@ describe("receipts_model", () => {
     });
   });
 
+  it("does not confirm a receipt with a filled-in date together with others", () => {
+    const build = (changes: object) =>
+      buildPlainBulkConfirmRequest({ receipt: detailOf({ status: "draft", ...changes }), candidates: [] }, "Summary");
+    expect(build({}).ok).toBe(true);
+    expect(build({ date_assumed: false }).ok).toBe(true);
+    expect(build({ date_assumed: true })).toEqual({ ok: false, errorCode: "budget_receipt_invalid_request" });
+  });
+
   it("requires an explicit empty candidate list and no other evidence before building an unlinked confirmation", () => {
     const receipt = detailOf({ status: "draft" });
     const weak = candidateOf({ match_strength: "weak", match_rule: "rounded_up" });

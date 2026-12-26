@@ -84,6 +84,18 @@ class ReceiptBulkTests(fixture.AnalyticsCase):
         self.assertNotEqual(self.candidates(receipt_id)[1]["match_strength"], "distinctive")
         self.assertEqual(self.preview(), {})
 
+    def test_preview_leaves_out_a_filled_in_date_but_still_counts_its_claim(self):
+        guessed = self.receipt()
+        self.bank()
+        self.assertEqual(set(self.preview()), {guessed})
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceipt, guessed).date_assumed = True
+        self.assertEqual(self.preview(), {})
+        self.assertEqual(len(self.candidates(guessed)), 1)
+        # Another receipt must not take the payment as if nobody else could have it.
+        self.receipt()
+        self.assertEqual(self.preview(), {})
+
     def test_preview_excludes_shared_candidates_even_if_the_peer_has_other_choices(self):
         first = self.receipt(day="2026-11-16")
         self.bank()
