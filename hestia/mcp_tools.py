@@ -273,8 +273,9 @@ TOOLS = {tool.name: tool for tool in (
          scope=mcp_oauth.SCOPE_BUDGET, permission=BUDGET_VIEW, properties={}, operation=_SYNC_STATUS),
     Tool(name="list_receipts", title="List receipts",
          description=("Receipts and invoices, newest first: shop, date, total, status, and whether a bank transaction "
-                      "is linked. line_count is the number of lines, and difference is their sum minus the total. Filter "
-                      "them, or search with query. Documents imported from Gmail are not included."),
+                      "is linked. line_count is the number of lines, and difference is their sum minus the total. If "
+                      "date_assumed is true, the date couldn't be read: receipt_date is only the day it was added, "
+                      "until the user confirms the receipt. Filter them, or search with query. Documents imported from Gmail are not included."),
          scope=mcp_oauth.SCOPE_RECEIPTS_READ, permission=RECEIPTS_VIEW, properties=receipt_mcp.LIST_PROPERTIES,
          operation="receipts/list", integers=("limit",)),
     Tool(name="get_receipt_status", title="Receipt status",

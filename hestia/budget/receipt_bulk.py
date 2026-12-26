@@ -202,7 +202,8 @@ class ReceiptBulkPreview(BudgetReceiptStore):
                 if len(candidates) != 1 or not (own_draft or can_edit):
                     continue
                 candidate, = candidates
-                if not _strong_debit(receipt, candidate):
+                # A date that Hestia filled in is no evidence: a person has to look at that receipt by itself (#740).
+                if receipt.date_assumed or not _strong_debit(receipt, candidate):
                     continue
                 current_link = receipt.linked_account_id, entry_reference_digest(receipt.linked_entry_ref)
                 if current_link == (None, None) or current_link == _debit_key(candidate):

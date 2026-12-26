@@ -342,7 +342,7 @@ of those except `receipt_add` also `readOnlyHint: true` and `idempotentHint: tru
 | `budget_loans` | `months` (1–12, default 3), `currency` | Loan and mortgage schedules with their next instalments, the matching bank debits, linked loan insurance, and regular loan debits without a schedule. Not the remaining debt: banks don't send it |
 | `bank_sync_status` | none | When each bank connection and account was last read, what is stale, which days the stored transactions cover, and which consents must be renewed. `deferred` is no problem: the next read isn't due yet. Errors only for the owner of the ledger |
 | `list_receipts` | `month`, `status` (`draft`, `confirmed`, `needs_review`), `document_kind` (`receipt`, `invoice`), `linked` (`all`, `linked`, `unlinked`), or `query` instead of them; `limit` (1–50, default 20), `cursor` | Receipts and invoices, newest first; page with `next_cursor`. See [Reading receipts](#reading-receipts) |
-| `get_receipt_status` | `receipt_id` (required) | The same fields and the sum of the lines |
+| `get_receipt_status` | `receipt_id` (required) | The same fields and the sum of the lines. `date_assumed` is true if the date couldn't be read, so `receipt_date` is only the day the draft was added |
 | `receipt_add` | See [Adding receipts](#adding-receipts) | Whether a draft was created, the sum of its lines, the difference from the total, and warnings |
 | `alarm_status` | none | Mode, effective armed state, household and per-member presence, last event, why Auto mode cannot arm, which members it does not count |
 | `device_status` | none | The devices with their state. See [Reading devices](#reading-devices) |
