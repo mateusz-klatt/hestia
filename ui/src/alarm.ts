@@ -357,6 +357,22 @@ function ownDeviceRow(device: AlarmOwnPresenceDevice): HTMLLIElement {
   return row;
 }
 
+/** Which answer counts if requests overlap: the newest one, but a refusal at once unless a newer answer has come. */
+class AnswerOrder {
+  private asked = 0;
+  private answered = 0;
+
+  next(): number {
+    return ++this.asked;
+  }
+
+  accept(request: number, refused: boolean): boolean {
+    if (refused ? request < this.answered : request !== this.asked) return false;
+    this.answered = request;
+    return true;
+  }
+}
+
 /** The own phones of a member who reports presence but may not see the alarm: read-only, without the rest of the page. */
 export function mountOwnAlarmDevices(
   panel: HTMLElement, fetchDevices: NonNullable<AlarmApi["fetchDevices"]>,
@@ -376,12 +392,13 @@ export function mountOwnAlarmDevices(
   section.append(title, list, empty, status, reload);
   panel.replaceChildren(section);
   panel.hidden = false;
-  let generation = 0;
+  const order = new AnswerOrder();
 
   async function refresh(): Promise<void> {
-    const current = ++generation;
-    const page = await fetchDevices().catch(() => null); // refused, or no answer
-    if (current !== generation) return;
+    const request = order.next();
+    let refused = false;
+    const page = await fetchDevices().catch(() => { refused = true; return null; });
+    if (!order.accept(request, refused)) return;
     // Show only what the last answer allows: after a refusal or a failure the right may be gone.
     const phones = page !== null && "own_only" in page ? page.devices : null;
     list.replaceChildren(...(phones ?? []).map(ownDeviceRow));
@@ -583,7 +600,7 @@ export function mountAlarm(
   devicesRefresh.addEventListener("click", () => { void refreshDevices(); });
   devicesSection.append(devicesTitle, devicesList, devicesEmpty, devicesStatus, removalStatus, devicesRefresh);
   devicesSection.hidden = true;
-  let devicesGen = 0;
+  const devicesOrder = new AnswerOrder();
   let devicesPaintKey: string | null = null;
   let shownDevices: AlarmPresenceDevice[] = [];
   let removing = false;
@@ -1246,19 +1263,11 @@ export function mountAlarm(
 
   async function refreshDevices(): Promise<void> {
     if (stopped || devicesApi === null) return;
-    const gen = ++devicesGen;
-    let page: AlarmDevicesResponse | null;
-    try {
-      page = await devicesApi.fetch();
-    } catch (err) {
-      // Losing device management must not hide the rest of the alarm panel.
-      if (err instanceof AlarmAccessError && !isStopped() && gen === devicesGen) {
-        devicesSection.hidden = true;
-        clearDevices();
-      }
-      return;
-    }
-    if (isStopped() || gen !== devicesGen) return;
+    const request = devicesOrder.next();
+    let refused = false;
+    // Losing device management must not hide the rest of the alarm panel.
+    const page = await devicesApi.fetch().catch((): null => { refused = true; return null; });
+    if (isStopped() || !devicesOrder.accept(request, refused)) return;
     devicesSection.hidden = false;
     if (page === null) {
       // The rights may have changed meanwhile, so nothing stays that no answer has confirmed.
@@ -1293,7 +1302,10 @@ export function mountAlarm(
     } else {
       removalStatus.textContent = t("alarm.devices.unenrolled", { device: device.device_name });
       removalStatus.className = "status ok";
-      paintDevices(shownDevices.filter((shown) => shown.device_id !== device.device_id));
+      // A refresh meanwhile may have failed or shown less: only a list that still has the phone loses it here.
+      if (shownDevices.some((shown) => shown.device_id === device.device_id)) {
+        paintDevices(shownDevices.filter((shown) => shown.device_id !== device.device_id));
+      }
       void refreshStatus();
     }
     // Disabling or removing the row's button drops keyboard focus; hand it back unless it moved elsewhere.
