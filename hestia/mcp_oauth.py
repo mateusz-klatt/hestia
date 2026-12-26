@@ -340,12 +340,10 @@ def _is_combined(session, client_id: str) -> bool:
     return session.get(AppMeta, _combined_key(client_id)) is not None
 
 
-def _has_active_device_grant(session, client_id: str) -> bool:
+def _has_device_grant(session, client_id: str) -> bool:
     return any(
         SCOPE_DEVICES_WRITE in _scopes(scopes)
-        for scopes in session.scalars(select(McpOAuthGrant.scopes).where(
-            McpOAuthGrant.client_id == client_id, McpOAuthGrant.revoked_at.is_(None),
-        ))
+        for scopes in session.scalars(select(McpOAuthGrant.scopes).where(McpOAuthGrant.client_id == client_id))
     )
 
 
@@ -353,7 +351,7 @@ def _is_device_isolated(session, client, own) -> bool:
     return (
         SCOPE_DEVICES_WRITE in own
         or session.get(AppMeta, _devices_key(client.client_id)) is not None
-        or _has_active_device_grant(session, client.client_id)
+        or _has_device_grant(session, client.client_id)
     )
 
 
@@ -850,6 +848,14 @@ def _live_token(session, token_hash, now):
     return row, grant, client
 
 
+def _effective_access_scopes(session, row, grant, client) -> frozenset:
+    return (
+        frozenset(_scopes(row.scopes))
+        & frozenset(_scopes(grant.scopes))
+        & frozenset(_client_scopes(session, client))
+    )
+
+
 def authenticate_access(raw) -> "AccessGrant | None":
     """Verify a presented bearer access token; ``None`` when unknown, expired or revoked anywhere."""
     if not isinstance(raw, str) or not raw.startswith(_ACCESS_PREFIX) or len(raw) > _MAX_TOKEN_TEXT:
@@ -861,11 +867,7 @@ def authenticate_access(raw) -> "AccessGrant | None":
         if live is None:
             return None
         row, grant, client = live
-        scopes = (
-            frozenset(_scopes(row.scopes))
-            & frozenset(_scopes(grant.scopes))
-            & frozenset(_client_scopes(session, client))
-        )
+        scopes = _effective_access_scopes(session, row, grant, client)
         if not scopes:
             return None
         access = AccessGrant(username=grant.username, grant_id=grant.id, client_id=grant.client_id,
@@ -889,7 +891,12 @@ def _note_use(grant_id, now) -> None:
         session.commit()
 
 
-def is_live(session, *, grant_id, token_hash, username) -> bool:
-    """In the caller's transaction: the bound access token, grant, client and user are all still live."""
+def is_live(session, *, grant_id, token_hash, username, ceiling=None) -> bool:
+    """In the caller's transaction: token, grant, client, user and effective scope ceiling are all still live."""
     live = _live_token(session, token_hash, _clock())
-    return live is not None and live[1].id == grant_id and live[1].username == username
+    if live is None or live[1].id != grant_id or live[1].username != username:
+        return False
+    scopes = _effective_access_scopes(session, *live)
+    if not scopes:
+        return False
+    return ceiling is None or ceiling <= scope_ceiling(scopes)

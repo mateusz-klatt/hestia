@@ -576,6 +576,61 @@ class AccessTests(McpServiceBase):
         with mock.patch.object(mcp_oauth, "_clock", return_value=first + mcp_oauth.ACCESS_TTL):
             self.assertIsNone(mcp_oauth.authenticate_access(self.raw))
 
+    def test_is_live_rechecks_effective_scopes_and_revoked_legacy_device_grant(self):
+        from hestia.budget import ingress_credential
+        from hestia.budget.views import BudgetAccessDenied
+
+        combined, combined_secret = self.new_client(allow_devices=True, allow_devices_with_budget=True)
+        budget_body, budget_grant_id = self.tokens(
+            combined, combined_secret, user="viewer", scope=mcp_oauth.SCOPE_BUDGET)
+        both_body, both_grant_id = self.tokens(
+            combined, combined_secret, user="viewer", scope=f"{mcp_oauth.SCOPE_DEVICES_WRITE} {mcp_oauth.SCOPE_BUDGET}")
+        budget_hash = mcp_oauth.digest(budget_body["access_token"])
+        both_hash = mcp_oauth.digest(both_body["access_token"])
+        budget_ceiling = mcp_oauth.scope_ceiling({mcp_oauth.SCOPE_BUDGET})
+
+        with self.sessions() as session:
+            self.assertTrue(mcp_oauth.is_live(
+                session, grant_id=budget_grant_id, token_hash=budget_hash, username="viewer",
+                ceiling=budget_ceiling))
+            self.assertTrue(mcp_oauth.is_live(
+                session, grant_id=both_grant_id, token_hash=both_hash, username="viewer",
+                ceiling=budget_ceiling))
+
+        # Removing mcp_client_combined:<id> invalidates in-flight budget calls even before token expiry.
+        with self.sessions.begin() as session:
+            session.delete(session.get(db.AppMeta, mcp_oauth._combined_key(combined)))
+        with self.sessions() as session:
+            # Budget-only grant now has empty effective scopes.
+            self.assertFalse(mcp_oauth.is_live(
+                session, grant_id=budget_grant_id, token_hash=budget_hash, username="viewer",
+                ceiling=budget_ceiling))
+            # Combined grant retains devices.write (non-empty) but no longer satisfies the budget ceiling.
+            self.assertFalse(mcp_oauth.is_live(
+                session, grant_id=both_grant_id, token_hash=both_hash, username="viewer",
+                ceiling=budget_ceiling))
+            self.assertTrue(mcp_oauth.is_live(
+                session, grant_id=both_grant_id, token_hash=both_hash, username="viewer",
+                ceiling=mcp_oauth.scope_ceiling({mcp_oauth.SCOPE_DEVICES_WRITE})))
+            credential = ingress_credential.IngressCredential(
+                username="viewer", generation=None, owner="viewer",
+                mcp_grant_id=both_grant_id, mcp_token_hash=both_hash, mcp_ceiling=budget_ceiling,
+            )
+            with ingress_credential.bound(credential), self.assertRaises(BudgetAccessDenied) as denied:
+                ingress_credential.verify_request_binding(session, "viewer", "budget.view")
+            self.assertEqual(denied.exception.status, 401)
+
+        # A legacy pre-#719 client whose devices.write grant was revoked (and lacks the marker) stays isolated.
+        legacy, legacy_secret = self.new_client(allow_devices=True)
+        _, legacy_grant = self.tokens(legacy, legacy_secret, scope=mcp_oauth.SCOPE_DEVICES_WRITE)
+        with self.sessions.begin() as session:
+            session.delete(session.get(db.AppMeta, mcp_oauth._devices_key(legacy)))
+            session.get(db.McpOAuthClient, legacy).scopes = mcp_oauth.SCOPE_BUDGET
+            session.get(db.McpOAuthGrant, legacy_grant).revoked_at = 1.0
+        with self.sessions() as session:
+            self.assertNotIn(mcp_oauth.SCOPE_BUDGET,
+                             mcp_oauth._client_scopes(session, session.get(db.McpOAuthClient, legacy)))
+
     def test_liveness_follows_token_grant_client_and_user(self):
         def mutate(change):
             with self.sessions.begin() as session:
