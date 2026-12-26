@@ -666,7 +666,7 @@ describe("mountAlarm", () => {
     expect(rows[0]?.querySelector(".alarm-device-user")).toBeNull();
     expect(rows[1]?.textContent).toContain("Phone B");
     expect(rows[1]?.querySelector(".alarm-device-silent")?.textContent).toBe("Silent");
-    expect(rows[1]?.querySelector(".alarm-device-ending")?.textContent).toBe("Unpair and pair again");
+    expect(rows[1]?.querySelector(".alarm-device-ending")?.textContent).toBe("Sign in again, then unpair and pair again");
     expect(rows[1]?.querySelector(".alarm-device-remove")).toBeNull();
   });
 
@@ -715,7 +715,7 @@ describe("mountAlarm", () => {
     const ending = (id: string) => els.panel.querySelector(`.alarm-device[data-id="${id}"] .alarm-device-ending`);
     expect(ends("test-phone")?.textContent).toMatch(/^Pairing valid until .+/);
     expect(ends("test-phone")?.querySelector("time")?.dateTime).toBe("2027-01-16T08:00:00.000Z");
-    expect(ending("test-phone")?.textContent).toBe("Unpair and pair again");
+    expect(ending("test-phone")?.textContent).toBe("Sign in again, then unpair and pair again");
     expect(ends("test-watch")?.querySelector("time")?.dateTime).toBe("2027-07-14T08:00:00.000Z");
     expect(ending("test-watch")).toBeNull();
     expect([ends("test-tablet"), ending("test-tablet")]).toEqual([null, null]); // a server before 0.107.0

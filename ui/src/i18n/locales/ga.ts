@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Níor thuairiscigh sé riamh",
   "alarm.devices.silent": "Gan tuairisc",
   "alarm.devices.endsAt": "Péireáil bailí go dtí {time}",
-  "alarm.devices.pairAgain": "Díphéireáil agus péireáil arís",
+  "alarm.devices.pairAgain": "Sínigh isteach arís, ansin díphéireáil agus péireáil arís",
   "alarm.devices.unenroll": "Bain",
   "alarm.devices.unenrollConfirm": "An mbainfear {device} ({user}) den bhrath láithreachta? Chun é a chlárú arís, cumasaigh comhroinnt láithreachta ar an ngléas arís.",
   "alarm.devices.unenrollArmWarning": "Sa mhód Auto, má bhaintear an fón deireanach atá ag duine, d’fhéadfadh an t-aláram dul ar siúl láithreach, múchadh, nó gan dul ar siúl go dtí go bhfágfaidh bainisteoir an duine sin ar lár.",
@@ -607,6 +607,7 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Níorbh fhéidir an cód péireála a chealú.",
   "budget.devices.pairError": "Níorbh fhéidir an cód péireála a chruthú.",
   "budget.devices.revokeError": "Níorbh fhéidir cead an ghléis a chúlghairm.",
+  "budget.devices.ended": "Tá deireadh leis an rochtain",
   "budget.devices.presenceKept": "Níl rochtain ag {device} ar an mbuiséad a thuilleadh. Tá sé fós i mbrath láithreachta an aláraim; ní féidir ach le bainisteoir aláraim é a bhaint as sin.",
 
   "budget.receipts.title": "Admhálacha agus doiciméid",

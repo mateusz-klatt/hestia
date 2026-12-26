@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Ei ole koskaan ilmoittanut",
   "alarm.devices.silent": "Ei ilmoituksia",
   "alarm.devices.endsAt": "Laitepari voimassa {time} asti",
-  "alarm.devices.pairAgain": "Poista laitepari ja muodosta se uudelleen",
+  "alarm.devices.pairAgain": "Kirjaudu uudelleen, poista sitten laitepari ja muodosta se uudelleen",
   "alarm.devices.unenroll": "Poista",
   "alarm.devices.unenrollConfirm": "Poistetaanko {device} ({user}) läsnäolon tunnistuksesta? Laitteen läsnäolon jakaminen on otettava uudelleen käyttöön, jotta se voidaan liittää uudelleen.",
   "alarm.devices.unenrollArmWarning": "Auto-tilassa henkilön viimeisen puhelimen poistaminen voi kytkeä hälytyksen heti päälle, kytkeä sen pois päältä tai estää sitä kytkeytymästä päälle, kunnes ylläpitäjä jättää henkilön pois.",
@@ -606,6 +606,7 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Parituskoodia ei voitu peruuttaa.",
   "budget.devices.pairError": "Parituskoodia ei voitu luoda.",
   "budget.devices.revokeError": "Laitteen käyttöoikeutta ei voitu perua.",
+  "budget.devices.ended": "Käyttöoikeus on päättynyt",
   "budget.devices.presenceKept": "Laitteella {device} ei ole enää pääsyä budjettiin. Se on edelleen mukana hälytyksen läsnäolon tunnistuksessa, josta sen voi poistaa vain hälytyksen ylläpitäjä.",
 
   "budget.receipts.title": "Kuitit ja tositteet",

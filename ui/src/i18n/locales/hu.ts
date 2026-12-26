@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Még nem küldött jelentést",
   "alarm.devices.silent": "Inaktív",
   "alarm.devices.endsAt": "A párosítás érvényes eddig: {time}",
-  "alarm.devices.pairAgain": "Szüntesse meg a párosítást, majd párosítsa újra",
+  "alarm.devices.pairAgain": "Jelentkezzen be újra, majd szüntesse meg a párosítást, és párosítsa újra",
   "alarm.devices.unenroll": "Eltávolítás",
   "alarm.devices.unenrollConfirm": "Eltávolítja a következő eszközt a jelenlétérzékelésből: {device} ({user})? Az újbóli csatlakozáshoz újra engedélyezni kell a jelenlét megosztását az eszközön.",
   "alarm.devices.unenrollArmWarning": "Auto módban egy személy utolsó telefonjának eltávolítása azonnal élesítheti a riasztót, kikapcsolhatja, vagy megakadályozhatja az élesítését, amíg egy kezelő ki nem hagyja az adott személyt.",
@@ -606,6 +606,7 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "A párosítási kód nem vonható vissza.",
   "budget.devices.pairError": "A párosítási kód nem hozható létre.",
   "budget.devices.revokeError": "Az eszköz hozzáférése nem vonható vissza.",
+  "budget.devices.ended": "A hozzáférés lejárt",
   "budget.devices.presenceKept": "A(z) {device} eszköz már nem fér hozzá a költségvetéshez. A riasztó jelenlétérzékelésében benne marad; onnan csak a riasztó kezelője távolíthatja el.",
 
   "budget.receipts.title": "Nyugták és bizonylatok",

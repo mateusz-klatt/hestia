@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Har aldrig rapporterat",
   "alarm.devices.silent": "Ingen rapport",
   "alarm.devices.endsAt": "Parkopplingen gäller till {time}",
-  "alarm.devices.pairAgain": "Koppla från och parkoppla igen",
+  "alarm.devices.pairAgain": "Logga in igen, koppla sedan från och parkoppla igen",
   "alarm.devices.unenroll": "Ta bort",
   "alarm.devices.unenrollConfirm": "Vill du ta bort {device} ({user}) från närvarodetekteringen? För att lägga till enheten igen måste närvarodelning aktiveras på enheten på nytt.",
   "alarm.devices.unenrollArmWarning": "I läget Auto kan borttagning av en persons sista telefon slå på larmet direkt, stänga av det eller hindra att det slås på tills en administratör utelämnar personen.",
@@ -605,6 +605,7 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Parkopplingskoden kunde inte avbrytas.",
   "budget.devices.pairError": "Parkopplingskoden kunde inte skapas.",
   "budget.devices.revokeError": "Enhetens åtkomst kunde inte återkallas.",
+  "budget.devices.ended": "Åtkomsten har upphört",
   "budget.devices.presenceKept": "{device} har inte längre åtkomst till budgeten. Enheten finns kvar i larmets närvarodetektering; bara en larmadministratör kan ta bort den därifrån.",
 
   "budget.receipts.title": "Kvitton och underlag",

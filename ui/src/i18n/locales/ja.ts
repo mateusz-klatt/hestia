@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "通知の履歴なし",
   "alarm.devices.silent": "通知なし",
   "alarm.devices.endsAt": "ペアリングの有効期限：{time}",
-  "alarm.devices.pairAgain": "ペアリングを解除して再度ペアリング",
+  "alarm.devices.pairAgain": "再度サインインし、ペアリングを解除して再度ペアリング",
   "alarm.devices.unenroll": "削除",
   "alarm.devices.unenrollConfirm": "{device}（{user}）を在宅検知から削除しますか？再登録するには、デバイスで在宅状況の共有を再度有効にしてください。",
   "alarm.devices.unenrollArmWarning": "Auto モードでは、ある人の最後のスマートフォンを削除すると、すぐにアラームの警戒が開始されたり、解除されたり、管理者がその人を除外するまで警戒が開始されなくなったりすることがあります。",
@@ -607,6 +607,7 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "ペアリングコードを取り消せませんでした。",
   "budget.devices.pairError": "ペアリングコードを作成できませんでした。",
   "budget.devices.revokeError": "デバイスの登録を解除できませんでした。",
+  "budget.devices.ended": "アクセス期限切れ",
   "budget.devices.presenceKept": "{device} は予算にアクセスできなくなりました。アラームの在宅検知には引き続き含まれ、そこから削除できるのはアラームの管理者だけです。",
 
   "budget.receipts.title": "レシート・証憑",

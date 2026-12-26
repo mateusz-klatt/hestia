@@ -231,6 +231,7 @@ ALARM_CREDENTIAL_VERSION = tuple(int(part) for part in ALARM_CREDENTIAL_VERSION_
 _AUDIT_CREDENTIAL_NOTE = (
     f" An alarm_push action with the target credential_ending is sent only from {ALARM_CREDENTIAL_VERSION_LABEL}."
 )
+_DEVICE_ENDED_NOTE = " From 0.136.0, ended says whether the token's time is over."
 _DEVICE_LIST_NOTE = " Another member's device that has only presence.report is not listed."
 _DEVICE_REVOKE_NOTE = (
     " Another member's device that reports presence for the alarm is always cut off from the budget, but it leaves "
@@ -391,7 +392,11 @@ MCP_COMBINED_CLIENT_VERSION = tuple(int(part) for part in MCP_COMBINED_CLIENT_VE
 #          stored mark differs. Negotiated via X-Hestia-Contract-Version. No migration.
 MONTH_SETTLED_EXPECTED_VERSION_LABEL = "0.135.0"
 MONTH_SETTLED_EXPECTED_VERSION = tuple(int(part) for part in MONTH_SETTLED_EXPECTED_VERSION_LABEL.split("."))
-CONTRACT_VERSION = MONTH_SETTLED_EXPECTED_VERSION_LABEL
+# 0.136.0: ``ended`` on POST /api/budget/receipts/device-token/list (#736): the token's time is over. Negotiated via
+#          X-Hestia-Contract-Version. No migration.
+DEVICE_ENDED_VERSION_LABEL = "0.136.0"
+DEVICE_ENDED_VERSION = tuple(int(part) for part in DEVICE_ENDED_VERSION_LABEL.split("."))
+CONTRACT_VERSION = DEVICE_ENDED_VERSION_LABEL
 _AUTOMATION_VERSION_DESC = (
     "An opaque digest of the rule, for expected_version. Omitted before "
     f"{AUTOMATION_VERSION_VERSION_LABEL} in X-Hestia-Contract-Version.")
@@ -1436,8 +1441,8 @@ class AlarmPresenceDevice(BaseModel):
     credential_ends_at: Annotated[float, Field(
         default=None, json_schema_extra=_OMIT,
         description="Epoch seconds of the earlier of the credential's sliding limit (90 days without use) and hard "
-                    "limit (180 days). After it the device can report only with a new credential: unpair it and pair "
-                    f"it again. Omitted before {ALARM_CREDENTIAL_VERSION_LABEL}.",
+                    "limit (180 days). After it the device can report only with a new credential: sign in again, then "
+                    f"unpair it and pair it again. Omitted before {ALARM_CREDENTIAL_VERSION_LABEL}.",
     )] = None
     credential_ending: Annotated[bool, Field(
         default=None, json_schema_extra=_OMIT,
@@ -5485,6 +5490,11 @@ class BudgetReceiptDeviceToken(BaseModel):
         default=None, json_schema_extra=_OMIT,
         description="The account that holds the device. Sent only when X-Hestia-Contract-Version is 0.87.0 or later.",
     )] = None
+    ended: Annotated[bool, Field(
+        default=None, json_schema_extra=_OMIT,
+        description="True once the token no longer works because its time is over. The device may have a newer one in "
+                    f"this list. Omitted before {DEVICE_ENDED_VERSION_LABEL}.",
+    )] = None
 
 
 class BudgetReceiptDeviceRevokeRequest(BaseModel):
@@ -8103,7 +8113,7 @@ def _device_token_paths():
             "parameters": [{
                 "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
                 "description": "Request each device's actor from 0.87.0. An omitted, invalid, or unsupported "
-                               "version omits the field.",
+                               f"version omits the field.{_DEVICE_ENDED_NOTE}",
                 "schema": {"type": "string", "pattern": r"^0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$"},
             }],
             "requestBody": {"required": True, "content": {_APP_JSON: {

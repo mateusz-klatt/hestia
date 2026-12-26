@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "কখনও রিপোর্ট পাঠায়নি",
   "alarm.devices.silent": "নীরব",
   "alarm.devices.endsAt": "পেয়ারিং {time} পর্যন্ত বৈধ",
-  "alarm.devices.pairAgain": "পেয়ারিং বাতিল করে আবার পেয়ার করুন",
+  "alarm.devices.pairAgain": "আবার সাইন ইন করুন, তারপর পেয়ারিং বাতিল করে আবার পেয়ার করুন",
   "alarm.devices.unenroll": "সরান",
   "alarm.devices.unenrollConfirm": "উপস্থিতি গণনা থেকে {device} ({user}) সরাবেন? আবার যোগ দিতে ডিভাইসটিতে উপস্থিতি শেয়ারিং পুনরায় চালু করতে হবে।",
   "alarm.devices.unenrollArmWarning": "Auto মোডে কারও শেষ ফোনটি সরালে অ্যালার্ম সঙ্গে সঙ্গে চালু হয়ে যেতে পারে, বন্ধ হয়ে যেতে পারে, অথবা কোনো ম্যানেজার ওই ব্যক্তিকে বাদ না দেওয়া পর্যন্ত অ্যালার্ম চালু নাও হতে পারে।",
@@ -607,6 +607,7 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "পেয়ারিং কোড বাতিল করা যায়নি।",
   "budget.devices.pairError": "পেয়ারিং কোড তৈরি করা যায়নি।",
   "budget.devices.revokeError": "ডিভাইসের অনুমতি প্রত্যাহার করা যায়নি।",
+  "budget.devices.ended": "অনুমতির মেয়াদ শেষ",
   "budget.devices.presenceKept": "{device}-এর বাজেট অ্যাক্সেস সরানো হয়েছে। ডিভাইসটি অ্যালার্মের উপস্থিতি গণনায় রয়ে গেছে; সেখান থেকে শুধু অ্যালার্মের ব্যবস্থাপক এটি সরাতে পারেন।",
 
   "budget.receipts.title": "রসিদ ও নথি",

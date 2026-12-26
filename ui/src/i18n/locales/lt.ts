@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Dar nepranešė",
   "alarm.devices.silent": "Be pranešimų",
   "alarm.devices.endsAt": "Susiejimas galioja iki {time}",
-  "alarm.devices.pairAgain": "Atsiekite ir susiekite iš naujo",
+  "alarm.devices.pairAgain": "Prisijunkite iš naujo, tada atsiekite ir susiekite iš naujo",
   "alarm.devices.unenroll": "Pašalinti",
   "alarm.devices.unenrollConfirm": "Pašalinti {device} ({user}) iš buvimo nustatymo? Norint vėl pridėti įrenginį, jame reikia iš naujo įjungti buvimo duomenų bendrinimą.",
   "alarm.devices.unenrollArmWarning": "Veikiant režimui Auto, pašalinus paskutinį žmogaus telefoną signalizacija gali iškart įsijungti, išsijungti arba neįsijungti, kol valdytojas nepraleis to žmogaus.",
@@ -606,6 +606,7 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Nepavyko atšaukti susiejimo kodo.",
   "budget.devices.pairError": "Nepavyko sukurti susiejimo kodo.",
   "budget.devices.revokeError": "Nepavyko atšaukti įrenginio prieigos.",
+  "budget.devices.ended": "Prieiga baigėsi",
   "budget.devices.presenceKept": "Įrenginys {device} nebeturi prieigos prie biudžeto. Jis lieka signalizacijos buvimo nustatyme; iš ten jį pašalinti gali tik signalizacijos valdytojas.",
 
   "budget.receipts.title": "Kvitai ir dokumentai",

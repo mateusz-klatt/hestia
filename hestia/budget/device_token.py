@@ -1333,9 +1333,10 @@ class DeviceTokenStore:
             "alarm_push": alarm.PERMISSION_REPORT in permissions or replaced_push,
         }, (needs_slide or needs_narrow) and not write
 
-    def list_tokens(self, owner, *, include_actor=False):
+    def list_tokens(self, owner, *, include_actor=False, include_ended=False):
         with self._transaction() as session:
             self._require_owner(session, owner)
+            moment = self._moment()
             rows = session.scalars(select(DeviceToken).where(
                 DeviceToken.owner == owner, DeviceToken.revoked_at.is_(None),
             ).order_by(DeviceToken.created_at, DeviceToken.id))
@@ -1344,6 +1345,8 @@ class DeviceTokenStore:
                 "last_used_at": row.last_used_at, "expires_at": row.expires_at,
                 # Negotiated (#413): which account holds the device, so a delegate's phone is told apart.
                 **({"actor": row.actor or row.owner} if include_actor else {}),
+                # Negotiated (#736): the list keeps ended tokens, so they are told apart from their replacements.
+                **({"ended": not alarm.device_token_live(row, moment)} if include_ended else {}),
             } for row in rows if not _others_presence_only(row, owner)]
 
     @staticmethod

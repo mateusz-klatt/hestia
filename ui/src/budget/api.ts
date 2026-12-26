@@ -76,6 +76,7 @@ const RECEIPT_CANDIDATE_TEXT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.
 const RECEIPT_DATE_ASSUMED_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.131.0" } as const;
 const PAYSLIP_LIST_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.98.0" } as const;
 const RECEIPT_DEVICE_REVOKE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.96.0" } as const;
+const RECEIPT_DEVICE_LIST_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.136.0" } as const;
 /** Asks /api/me/capabilities for `delegated_budget` with `can_edit` (#432). A server older than this version
  *  refuses the header as unsupported and omits the key; the client then asks again at the #413 version. */
 export const DELEGATED_BUDGET_CONTRACT_VERSION = "0.95.0";
@@ -109,6 +110,8 @@ export interface ReceiptDevice {
   created_at: number;
   last_used_at: number | null;
   expires_at: number;
+  /** Its time is over; the device may have a newer entry. Absent from servers before 0.136.0. */
+  ended?: boolean;
 }
 
 export interface ReceiptPair {
@@ -542,7 +545,7 @@ export function createBudgetApi(expectedActor: string | null = null) {
   markInbox: (request: AnalyticsInboxMarkRequest) =>
     post<{ inbox: AnalyticsInboxMarkSaved }>("analytics/inbox-mark", request),
   /** Unrevoked receipts devices. A 404 means the receipts flag is off. */
-  receiptDevices: () => post<ReceiptDevice[]>("receipts/device-token/list", {}, {}, false),
+  receiptDevices: () => post<ReceiptDevice[]>("receipts/device-token/list", {}, RECEIPT_DEVICE_LIST_CONTRACT_HEADERS, false),
   pairReceiptDevice: () => post<ReceiptPair>("receipts/device-token/pair-code", {}),
   cancelReceiptPairCode: (codeId: string) =>
     post<{ ok: true }>("receipts/device-token/pair-code-cancel", { code_id: codeId }),

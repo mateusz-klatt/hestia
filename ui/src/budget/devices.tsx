@@ -98,6 +98,7 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
   const [hidden, setHidden] = useState(true);
   const [devices, setDevices] = useState<ReceiptDevice[]>([]);
   const [error, setError] = useState("");
+  const [listState, setListState] = useState<"reading" | "read" | "failed">("reading");
   const [notice, setNotice] = useState("");
   const [pairing, setPairing] = useState<ReceiptPair | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -126,13 +127,19 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
         return;
       }
       setHidden(false);
-      setError(result.ok ? "" : t("budget.devices.listError"));
-      setDevices(result.ok && Array.isArray(result.data) ? result.data : []);
+      setListState(result.ok ? "read" : "failed");
+      // A read that fails says nothing about the devices, so the ones already shown keep their buttons.
+      if (result.ok) setDevices(Array.isArray(result.data) ? result.data : []);
     });
     return () => { listGeneration.current += 1; };
   }, [api, revision, listRevision, onAccessLoss, hide]);
 
-  useEffect(() => () => { actionGeneration.current += 1; }, [api]);
+  useEffect(() => () => {
+    actionGeneration.current += 1;
+    // Another account's API must not inherit this one's list.
+    setDevices([]);
+    setListState("reading");
+  }, [api]);
 
   useEffect(() => {
     if (hidden || focusRevision === 0) return;
@@ -165,9 +172,14 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
     else setError(message);
   };
 
+  const readAgain = () => {
+    setListState("reading");
+    setListRevision((current) => current + 1);
+  };
+
   const closePairing = () => {
     setPairing(null);
-    setListRevision((current) => current + 1);
+    readAgain();
   };
 
   if (hidden) return null;
@@ -180,6 +192,15 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
           onClick={() => { void run(api.pairReceiptDevice, setPairing, t("budget.devices.pairError")); }}>{t("budget.devices.add")}</button>
       </header>
       {error === "" ? null : <p className="budget-notice" role="alert">{error}</p>}
+      {listState === "failed" ? (
+        <div className="budget-notice budget-entries-action" role="alert">
+          <span>{t("budget.devices.listError")}</span>
+          <button type="button" onClick={() => {
+            // The button stays until an answer comes, in case this request hangs.
+            setListRevision((current) => current + 1);
+          }}>{t("budget.receipts.retry")}</button>
+        </div>
+      ) : null}
       <StatusLine text={notice === "" ? null : notice} />
       {pairing === null ? null : (
         <div className="budget-pair">
@@ -197,11 +218,12 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
           </div>
         </div>
       )}
-      {devices.length === 0 ? <p className="budget-muted">{t("budget.devices.empty")}</p> : (
+      {devices.length === 0 ? (listState === "read" ? <p className="budget-muted">{t("budget.devices.empty")}</p> : null) : (
         <ul className="budget-facts">
           {devices.map((device) => (
             <li key={device.token_id}>
               {device.device_name}
+              {device.ended === true ? <span className="budget-muted">{t("budget.devices.ended")}</span> : null}
               <button type="button" disabled={busy} onClick={() => {
                 void run(() => api.revokeReceiptDevice(device.token_id), (outcome) => {
                   listGeneration.current += 1;
@@ -209,6 +231,8 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
                   if (outcome.presence_kept === true) {
                     setNotice(t("budget.devices.presenceKept", { device: device.device_name }));
                   }
+                  // The phone may have renewed its access since the list was read: that newer entry has to show up.
+                  readAgain();
                 }, t("budget.devices.revokeError"));
               }}>{t("budget.devices.revoke")}</button>
             </li>

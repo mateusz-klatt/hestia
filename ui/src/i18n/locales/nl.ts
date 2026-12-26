@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Nog nooit gemeld",
   "alarm.devices.silent": "Geen melding",
   "alarm.devices.endsAt": "Koppeling geldig tot {time}",
-  "alarm.devices.pairAgain": "Ontkoppelen en opnieuw koppelen",
+  "alarm.devices.pairAgain": "Opnieuw inloggen, daarna ontkoppelen en opnieuw koppelen",
   "alarm.devices.unenroll": "Verwijderen",
   "alarm.devices.unenrollConfirm": "{device} ({user}) uit de aanwezigheidsdetectie verwijderen? Schakel op het apparaat het delen van aanwezigheid opnieuw in om het weer toe te voegen.",
   "alarm.devices.unenrollArmWarning": "In de modus Auto kan het verwijderen van iemands laatste telefoon het alarm direct inschakelen, het uitschakelen of voorkomen dat het wordt ingeschakeld totdat een beheerder die persoon weglaat.",
@@ -605,6 +605,7 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "De koppelcode kon niet worden geannuleerd.",
   "budget.devices.pairError": "De koppelcode kon niet worden aangemaakt.",
   "budget.devices.revokeError": "De apparaattoegang kon niet worden ingetrokken.",
+  "budget.devices.ended": "Toegang is verlopen",
   "budget.devices.presenceKept": "{device} heeft geen toegang meer tot het budget. Het apparaat blijft in de aanwezigheidsdetectie van het alarm; alleen een beheerder van het alarm kan het daar verwijderen.",
 
   "budget.receipts.title": "Bonnen en documenten",

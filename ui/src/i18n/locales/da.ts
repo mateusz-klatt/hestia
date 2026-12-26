@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Har aldrig rapporteret",
   "alarm.devices.silent": "Ingen rapportering",
   "alarm.devices.endsAt": "Parringen gælder til {time}",
-  "alarm.devices.pairAgain": "Ophæv parringen, og par igen",
+  "alarm.devices.pairAgain": "Log ind igen, ophæv derefter parringen, og par igen",
   "alarm.devices.unenroll": "Fjern",
   "alarm.devices.unenrollConfirm": "Fjern {device} ({user}) fra registrering af tilstedeværelse? For at tilmelde den igen skal tilstedeværelsesdeling aktiveres på enheden igen.",
   "alarm.devices.unenrollArmWarning": "I tilstanden Auto kan det at fjerne en persons sidste telefon straks slå alarmen til, slå den fra eller forhindre, at den slås til, indtil en administrator udelader personen.",
@@ -606,6 +606,7 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Parringskoden kunne ikke annulleres.",
   "budget.devices.pairError": "Parringskoden kunne ikke oprettes.",
   "budget.devices.revokeError": "Enhedens adgang kunne ikke tilbagekaldes.",
+  "budget.devices.ended": "Adgangen er udløbet",
   "budget.devices.presenceKept": "{device} har ikke længere adgang til budgettet. Enheden indgår fortsat i alarmens registrering af tilstedeværelse; kun en alarmadministrator kan fjerne den der.",
 
   "budget.receipts.title": "Kvitteringer og bilag",

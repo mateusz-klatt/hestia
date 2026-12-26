@@ -62,6 +62,22 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.136.0 (#736): the device list marks ended tokens.
+        device = schemas["BudgetReceiptDeviceToken"]
+        self.assertNotIn("ended", device["required"])
+        added = device["properties"].pop("ended")
+        self.assertNotIn("default", added)
+        self.assertIn(api_contract.DEVICE_ENDED_VERSION_LABEL, added["description"])
+        listed, = paths["/api/budget/receipts/device-token/list"]["post"]["parameters"]
+        self.assertTrue(listed["description"].endswith(api_contract._DEVICE_ENDED_NOTE))
+        listed["description"] = listed["description"].removesuffix(api_contract._DEVICE_ENDED_NOTE)
+        ends_at = schemas["AlarmPresenceDevice"]["properties"]["credential_ends_at"]  # Only the advice changed.
+        self.assertIn("credential: sign in again, then unpair it", ends_at["description"])
+        ends_at["description"] = ends_at["description"].replace("sign in again, then unpair", "unpair")
+        document["info"]["version"] = "0.135.0"
+        canonical_0_135 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_135).hexdigest(),
+                         "0c43c8016b339abb2ac199e25ad7cfce482cde5d41e1ab0694c997091ef3ab8b")
         # 0.135.0 (#639): optional expected_settled precondition on POST /api/budget/analytics/month-settled.
         expected_label = api_contract.MONTH_SETTLED_EXPECTED_VERSION_LABEL
         settled_request = schemas["BudgetAnalyticsMonthSettledRequest"]

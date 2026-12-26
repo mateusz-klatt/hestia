@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Noch nie gemeldet",
   "alarm.devices.silent": "Ohne Meldung",
   "alarm.devices.endsAt": "Kopplung gültig bis {time}",
-  "alarm.devices.pairAgain": "Entkoppeln und neu koppeln",
+  "alarm.devices.pairAgain": "Neu anmelden, dann entkoppeln und neu koppeln",
   "alarm.devices.unenroll": "Entfernen",
   "alarm.devices.unenrollConfirm": "{device} ({user}) aus der Anwesenheitserkennung entfernen? Zur erneuten Teilnahme muss die Anwesenheitsfreigabe auf dem Gerät wieder aktiviert werden.",
   "alarm.devices.unenrollArmWarning": "Im Modus Auto kann das Entfernen des letzten Telefons einer Person die Alarmanlage sofort scharf schalten, sie ausschalten oder verhindern, dass sie scharf geschaltet wird, bis ein Verwalter die Person auslässt.",
@@ -605,6 +605,7 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Der Kopplungscode konnte nicht aufgehoben werden.",
   "budget.devices.pairError": "Der Kopplungscode konnte nicht erstellt werden.",
   "budget.devices.revokeError": "Der Gerätezugriff konnte nicht widerrufen werden.",
+  "budget.devices.ended": "Zugriff abgelaufen",
   "budget.devices.presenceKept": "{device} hat keinen Zugriff auf das Budget mehr. Das Gerät bleibt in der Anwesenheitserkennung der Alarmanlage; dort kann es nur entfernen, wer die Alarmanlage verwaltet.",
 
   "budget.receipts.title": "Belege und Dokumente",

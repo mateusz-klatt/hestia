@@ -1137,6 +1137,30 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._device_state(issued), (PRESENCE_ONLY, False, True))
         return issued
 
+    async def test_the_owner_sees_which_token_ended(self):
+        current = api_contract.DEVICE_ENDED_VERSION_LABEL
+        self.grant(*FULL)
+
+        async def listed(version=current):
+            response = await self.post(device_token.LIST_PATH, {}, self.cookie("owner", version=version, origin=True))
+            rows = await response.json()
+            for row in rows:
+                api_contract.BudgetReceiptDeviceToken.model_validate(row)
+            return {row["token_id"]: row.get("ended") for row in rows}
+
+        phone = await self.exchange(version=current)
+        self.set_token(phone, expires_at=web._now() - 1)
+        newer = await self.exchange(prior=phone["token"], version=current)
+        self.assertEqual(await listed(), {phone["token_id"]: True, newer["token_id"]: False})
+        for older in ("0.135.0", "garbage", None):
+            with self.subTest(version=older):
+                self.assertEqual(await listed(older), {phone["token_id"]: None, newer["token_id"]: None})
+        await self._revoke(phone)
+        self.assertEqual(await listed(), {newer["token_id"]: False})
+        ended = web._now() - 1
+        self.set_token(newer, expires_at=ended, hard_expires_at=ended)
+        self.assertEqual(await listed(), {newer["token_id"]: True})
+
     async def test_owner_without_alarm_rights_cuts_the_budget_and_leaves_presence(self):
         self.grant(*FULL)
         for right in (alarm.PERMISSION_CONTROL, "system.manage_users"):

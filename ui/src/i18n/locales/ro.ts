@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Nu a raportat niciodată",
   "alarm.devices.silent": "Fără raportare",
   "alarm.devices.endsAt": "Asociere valabilă până la {time}",
-  "alarm.devices.pairAgain": "Anulați asocierea și asociați din nou",
+  "alarm.devices.pairAgain": "Conectați-vă din nou, apoi anulați asocierea și asociați din nou",
   "alarm.devices.unenroll": "Elimină",
   "alarm.devices.unenrollConfirm": "Eliminați {device} ({user}) din detectarea prezenței? Pentru a-l adăuga din nou, reactivați partajarea prezenței pe dispozitiv.",
   "alarm.devices.unenrollArmWarning": "În modul Auto, eliminarea ultimului telefon al unei persoane poate arma imediat alarma, o poate dezactiva sau poate împiedica armarea ei până când un administrator exclude persoana.",
@@ -606,6 +606,7 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Codul de asociere nu a putut fi anulat.",
   "budget.devices.pairError": "Codul de asociere nu a putut fi creat.",
   "budget.devices.revokeError": "Accesul dispozitivului nu a putut fi revocat.",
+  "budget.devices.ended": "Accesul a expirat",
   "budget.devices.presenceKept": "{device} nu mai are acces la buget. Rămâne în detectarea prezenței pentru alarmă; numai un administrator al alarmei îl poate elimina de acolo.",
 
   "budget.receipts.title": "Bonuri fiscale și documente",

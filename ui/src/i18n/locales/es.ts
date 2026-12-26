@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Nunca ha enviado un informe",
   "alarm.devices.silent": "Sin informes",
   "alarm.devices.endsAt": "Vinculación válida hasta {time}",
-  "alarm.devices.pairAgain": "Desvincular y volver a vincular",
+  "alarm.devices.pairAgain": "Iniciar sesión de nuevo, luego desvincular y volver a vincular",
   "alarm.devices.unenroll": "Eliminar",
   "alarm.devices.unenrollConfirm": "¿Eliminar {device} ({user}) de la detección de presencia? Para volver a añadirlo, hay que reactivar el uso compartido de presencia en el dispositivo.",
   "alarm.devices.unenrollArmWarning": "En el modo Auto, eliminar el último teléfono de una persona puede armar la alarma de inmediato, desactivarla o impedir que se arme hasta que un administrador excluya a esa persona.",
@@ -605,6 +605,7 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "No se pudo cancelar el código de vinculación.",
   "budget.devices.pairError": "No se pudo crear el código de vinculación.",
   "budget.devices.revokeError": "No se pudo revocar el acceso del dispositivo.",
+  "budget.devices.ended": "El acceso ha caducado",
   "budget.devices.presenceKept": "{device} ya no tiene acceso al presupuesto. Sigue en la detección de presencia de la alarma; solo un administrador de la alarma puede quitarlo de ahí.",
 
   "budget.receipts.title": "Recibos y documentos",

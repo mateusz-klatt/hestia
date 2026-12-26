@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Chưa từng báo cáo",
   "alarm.devices.silent": "Không báo cáo",
   "alarm.devices.endsAt": "Ghép nối có hiệu lực đến {time}",
-  "alarm.devices.pairAgain": "Hủy ghép nối rồi ghép nối lại",
+  "alarm.devices.pairAgain": "Đăng nhập lại, sau đó hủy ghép nối rồi ghép nối lại",
   "alarm.devices.unenroll": "Gỡ bỏ",
   "alarm.devices.unenrollConfirm": "Gỡ {device} ({user}) khỏi tính năng phát hiện hiện diện? Để thêm lại, hãy bật lại tính năng chia sẻ trạng thái hiện diện trên thiết bị.",
   "alarm.devices.unenrollArmWarning": "Ở chế độ Auto, việc gỡ điện thoại cuối cùng của một người có thể bật hệ thống báo động ngay lập tức, tắt hệ thống này hoặc khiến hệ thống không bật được cho đến khi người quản lý loại trừ người đó.",
@@ -607,6 +607,7 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Không hủy được mã ghép nối.",
   "budget.devices.pairError": "Không tạo được mã ghép nối.",
   "budget.devices.revokeError": "Không thu hồi được thiết bị.",
+  "budget.devices.ended": "Quyền truy cập đã hết hạn",
   "budget.devices.presenceKept": "{device} không còn quyền truy cập ngân sách. Thiết bị vẫn nằm trong tính năng phát hiện hiện diện của hệ thống báo động; chỉ người quản lý báo động mới có thể gỡ thiết bị khỏi đó.",
 
   "budget.receipts.title": "Biên lai và chứng từ",

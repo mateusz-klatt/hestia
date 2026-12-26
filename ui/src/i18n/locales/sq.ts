@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Nuk ka raportuar kurrë",
   "alarm.devices.silent": "Pa raportim",
   "alarm.devices.endsAt": "Çiftimi është i vlefshëm deri më {time}",
-  "alarm.devices.pairAgain": "Hiqni çiftimin dhe çiftojeni përsëri",
+  "alarm.devices.pairAgain": "Identifikohuni përsëri, pastaj hiqni çiftimin dhe çiftojeni përsëri",
   "alarm.devices.unenroll": "Hiq",
   "alarm.devices.unenrollConfirm": "Ta heqësh {device} ({user}) nga kontrolli i pranisë? Për ta shtuar përsëri, duhet të riaktivizosh ndarjen e pranisë në pajisje.",
   "alarm.devices.unenrollArmWarning": "Në modalitetin Auto, heqja e telefonit të fundit të një personi mund ta aktivizojë alarmin menjëherë, ta çaktivizojë ose ta pengojë aktivizimin e tij derisa një administrues ta përjashtojë atë person.",
@@ -607,6 +607,7 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Kodi i çiftimit nuk mund të anulohej.",
   "budget.devices.pairError": "Kodi i çiftimit nuk mund të krijohej.",
   "budget.devices.revokeError": "Pajisja nuk mund të revokohej.",
+  "budget.devices.ended": "Qasja ka përfunduar",
   "budget.devices.presenceKept": "{device} nuk ka më qasje në buxhet. Pajisja mbetet në kontrollin e pranisë për alarmin; vetëm një administrator i alarmit mund ta heqë prej andej.",
 
   "budget.receipts.title": "Dëftesat dhe dokumentet",

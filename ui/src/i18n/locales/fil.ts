@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Hindi pa nag-ulat",
   "alarm.devices.silent": "Walang ulat",
   "alarm.devices.endsAt": "May bisa ang pagpapares hanggang {time}",
-  "alarm.devices.pairAgain": "Alisin ang pagkakapares at ipares muli",
+  "alarm.devices.pairAgain": "Mag-sign in muli, saka alisin ang pagkakapares at ipares muli",
   "alarm.devices.unenroll": "Alisin",
   "alarm.devices.unenrollConfirm": "Alisin ang {device} ({user}) sa pagtukoy ng presensya? Kailangang i-enable muli ang pagbabahagi ng presensya sa device para makasali ulit.",
   "alarm.devices.unenrollArmWarning": "Sa Auto mode, kapag inalis ang huling telepono ng isang tao, maaaring agad na ma-activate ang alarma, ma-off ito, o hindi ito ma-activate hangga’t hindi inaalis ng isang manager ang taong iyon sa bilang.",
@@ -607,6 +607,7 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Hindi makansela ang code sa pagpapares.",
   "budget.devices.pairError": "Hindi makagawa ng code sa pagpapares.",
   "budget.devices.revokeError": "Hindi mabawi ang access ng aparato.",
+  "budget.devices.ended": "Natapos na ang access",
   "budget.devices.presenceKept": "Wala nang access sa badyet ang {device}. Kasama pa rin ito sa pagtukoy ng presensya para sa alarma; tagapamahala ng alarma lang ang makakapag-alis nito roon.",
 
   "budget.receipts.title": "Mga resibo at dokumento",

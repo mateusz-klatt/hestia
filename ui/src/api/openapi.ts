@@ -3614,7 +3614,7 @@ export interface components {
             credential_ending?: boolean;
             /**
              * Credential Ends At
-             * @description Epoch seconds of the earlier of the credential's sliding limit (90 days without use) and hard limit (180 days). After it the device can report only with a new credential: unpair it and pair it again. Omitted before 0.107.0.
+             * @description Epoch seconds of the earlier of the credential's sliding limit (90 days without use) and hard limit (180 days). After it the device can report only with a new credential: sign in again, then unpair it and pair it again. Omitted before 0.107.0.
              */
             credential_ends_at?: number;
             /**
@@ -9514,6 +9514,11 @@ export interface components {
             created_at: number;
             /** Device Name */
             device_name: string;
+            /**
+             * Ended
+             * @description True once the token no longer works because its time is over. The device may have a newer one in this list. Omitted before 0.136.0.
+             */
+            ended?: boolean;
             /** Expires At */
             expires_at: number;
             /** Last Used At */
@@ -22359,7 +22364,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Request each device's actor from 0.87.0. An omitted, invalid, or unsupported version omits the field. */
+                /** @description Request each device's actor from 0.87.0. An omitted, invalid, or unsupported version omits the field. From 0.136.0, ended says whether the token's time is over. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

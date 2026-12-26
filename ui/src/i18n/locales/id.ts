@@ -278,7 +278,7 @@ const messages: Partial<Messages> = {
   "alarm.devices.neverSeen": "Belum pernah melapor",
   "alarm.devices.silent": "Tanpa laporan",
   "alarm.devices.endsAt": "Penyandingan berlaku hingga {time}",
-  "alarm.devices.pairAgain": "Batalkan penyandingan, lalu sandingkan lagi",
+  "alarm.devices.pairAgain": "Masuk lagi, lalu batalkan penyandingan dan sandingkan lagi",
   "alarm.devices.unenroll": "Hapus",
   "alarm.devices.unenrollConfirm": "Hapus {device} ({user}) dari deteksi kehadiran? Untuk bergabung lagi, aktifkan kembali berbagi kehadiran di perangkat.",
   "alarm.devices.unenrollArmWarning": "Dalam mode Auto, menghapus ponsel terakhir seseorang dapat langsung mengaktifkan alarm, mematikannya, atau mencegahnya aktif sampai pengelola mengecualikan orang tersebut.",
@@ -607,6 +607,7 @@ const messages: Partial<Messages> = {
   "budget.devices.cancelError": "Kode pemasangan tidak dapat dibatalkan.",
   "budget.devices.pairError": "Kode pemasangan tidak dapat dibuat.",
   "budget.devices.revokeError": "Akses perangkat tidak dapat dicabut.",
+  "budget.devices.ended": "Akses telah berakhir",
   "budget.devices.presenceKept": "{device} tidak lagi memiliki akses ke anggaran. Perangkat ini tetap dalam deteksi kehadiran alarm; hanya pengelola alarm yang dapat menghapusnya dari sana.",
 
   "budget.receipts.title": "Struk dan dokumen",

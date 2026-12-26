@@ -79,7 +79,10 @@ describe("receipt devices", () => {
     const client = api([device]);
     const pair = pairing();
     client.pairReceiptDevice.mockImplementation(() => ok(pair));
-    client.revokeReceiptDevice.mockImplementation(() => ok({ ok: true }));
+    client.revokeReceiptDevice.mockImplementation(() => {
+      client.receiptDevices.mockImplementation(() => ok([]));
+      return ok({ ok: true });
+    });
     await render(client, "pl");
     expect(host.textContent).toContain("Urządzenia");
     expect(host.textContent).toContain("Vesta");
@@ -175,9 +178,16 @@ describe("receipt devices", () => {
   });
 
   it("says so when a revoke leaves the phone in the alarm's presence detection, until the next action", async () => {
-    const client = api([device, { ...device, token_id: "22222222-2222-4222-8222-222222222222", device_name: "Pixel" }]);
-    client.revokeReceiptDevice.mockImplementationOnce(() => ok({ ok: true, presence_kept: true }));
-    client.revokeReceiptDevice.mockImplementationOnce(() => ok({ ok: true, presence_kept: false }));
+    const pixel = { ...device, token_id: "22222222-2222-4222-8222-222222222222", device_name: "Pixel" };
+    const client = api([device, pixel]);
+    const revoked = (left: ReceiptDevice[], kept: boolean) => {
+      client.revokeReceiptDevice.mockImplementationOnce(() => {
+        client.receiptDevices.mockImplementation(() => ok(left));
+        return ok({ ok: true, presence_kept: kept });
+      });
+    };
+    revoked([pixel], true);
+    revoked([], false);
     await render(client);
     const region = host.querySelector('[role="status"]');  // Screen readers need it there before the text.
     const notice = () => host.querySelector('[role="status"]')?.textContent;
@@ -190,6 +200,60 @@ describe("receipt devices", () => {
     expect(notice()).toBe("");
     expect(host.querySelector('[role="status"]')).toBe(region);
     expect(host.querySelector("li")).toBeNull();
+  });
+
+  it("marks an ended access and reads the list again after every revoke", async () => {
+    const other = { ...device, token_id: "33333333-3333-4333-8333-333333333333", device_name: "Pixel", ended: false };
+    const newer = { ...device, token_id: "22222222-2222-4222-8222-222222222222", ended: false };
+    const client = api([{ ...device, ended: true }, other]);
+    let answer: (result: BudgetResult<ReceiptDevice[]>) => void = () => undefined;
+    client.revokeReceiptDevice.mockImplementation(() => ok({ ok: true, presence_kept: false }));
+    const rows = () => [...host.querySelectorAll("li")].map((row) => row.textContent);
+    await render(client);
+    expect(rows()).toEqual(["VestaAccess has endedRevoke", "PixelRevoke"]);
+    // The first re-read hangs. The second revoke replaces it with its own, so the newer entry is not lost.
+    client.receiptDevices.mockImplementationOnce(() => new Promise(() => undefined));
+    await act(async () => { button("Revoke").click(); await Promise.resolve(); });
+    expect(rows()).toEqual(["PixelRevoke"]);
+    client.receiptDevices.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+    await act(async () => { button("Revoke").click(); await Promise.resolve(); });
+    expect(client.receiptDevices).toHaveBeenCalledTimes(3);
+    expect(rows()).toEqual([]);
+    expect(host.textContent).not.toContain("No devices yet.");  // The answer can still bring a newer entry.
+    await act(async () => { answer({ ok: true, data: [newer] }); await Promise.resolve(); });
+    expect(rows()).toEqual(["VestaRevoke"]);
+  });
+
+  it("keeps the other devices if the list can't be read after a revoke, and offers another try", async () => {
+    const pixel = { ...device, token_id: "33333333-3333-4333-8333-333333333333", device_name: "Pixel" };
+    const client = api([device, pixel]);
+    client.revokeReceiptDevice.mockImplementation(() => ok({ ok: true }));
+    await render(client);
+    client.receiptDevices.mockImplementation(() => fail(503, "budget_unavailable"));
+    await act(async () => { button("Revoke").click(); await Promise.resolve(); });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Devices could not be loaded.");
+    expect([...host.querySelectorAll("li")].map((row) => row.textContent)).toEqual(["PixelRevoke"]);
+    await act(async () => { button("Revoke").click(); await Promise.resolve(); });
+    expect(host.querySelector("li")).toBeNull();
+    expect(host.textContent).not.toContain("No devices yet.");  // Nobody knows that while the read fails.
+    client.receiptDevices.mockImplementationOnce(() => new Promise(() => undefined));  // A try that hangs.
+    await act(async () => { button("Retry").click(); await Promise.resolve(); });
+    client.receiptDevices.mockImplementation(() => ok([]));
+    await act(async () => { button("Retry").click(); await Promise.resolve(); });
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).toContain("No devices yet.");
+  });
+
+  it("drops the devices of one account when another one's list can't be read", async () => {
+    await render(api([device]));
+    const other = api();
+    let answer: (result: BudgetResult<ReceiptDevice[]>) => void = () => undefined;
+    other.receiptDevices.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+    await render(other);
+    const shown = () => ["Vesta", "No devices yet."].filter((text) => host.textContent.includes(text));
+    expect(shown()).toEqual([]);
+    await act(async () => { answer({ ok: false, status: 503, error: "budget_unavailable" }); await Promise.resolve(); });
+    expect(shown()).toEqual([]);
   });
 
   it("keeps the device on a failed revoke and reports loss of access to the budget", async () => {
