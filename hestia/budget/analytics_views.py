@@ -1981,12 +1981,21 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             include_month_result=include_month_result, include_income_suggestions=include_income_suggestions,
         )
 
-    def settle_month(self, owner, *, period, currency, amount):
+    _ANY = object()
+
+    def settle_month(self, owner, *, period, currency, amount, expected_settled=_ANY):
         """Mark an ended month as settled with savings, or take the mark back if ``amount`` is ``None``.
 
-        ``amount`` is the result that the person saw. The mark is refused if the result has changed since then.
+        ``amount`` is the result that the person saw. ``expected_settled`` optionally checks the settled mark they saw
+        (``None`` means none). The mark is refused if either has changed since then.
         """
         period, currency = _monthly_budget_query(period, currency)
+        if expected_settled is not self._ANY and expected_settled is not None:
+            try:
+                expected_day = date.fromisoformat(expected_settled["on"]).isoformat()
+            except ValueError as exc:
+                raise AnalyticsError() from exc
+            expected_settled = {"on": expected_day, "amount": core.canonical_money(expected_settled["amount"])}
         now = float(self._now())
         if period >= month_budget_mod.warsaw_date(now)[1]:
             raise AnalyticsError()
@@ -2004,6 +2013,8 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 raise AnalyticsError("budget_analytics_conflict", 409)
             row = session.get(db.BudgetMonthSettlement, (owner, period, currency))
             before = _settled_mark(row)
+            if expected_settled is not self._ANY and before != expected_settled:
+                raise AnalyticsError("budget_analytics_conflict", 409)
             changed = amount != (None if row is None else row.amount)
             if changed and amount is None:
                 session.delete(row)

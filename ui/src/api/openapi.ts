@@ -5889,6 +5889,16 @@ export interface components {
             on: string;
         };
         /**
+         * BudgetAnalyticsMonthSettledExpected
+         * @description The month_result.settled mark as the caller saw it.
+         */
+        BudgetAnalyticsMonthSettledExpected: {
+            /** Amount */
+            amount: string;
+            /** On */
+            on: string;
+        };
+        /**
          * BudgetAnalyticsMonthSettledRequest
          * @description Mark an ended month as settled with savings, or take the mark back. Hestia moves no money.
          */
@@ -5900,6 +5910,8 @@ export interface components {
             amount: string | null;
             /** Currency */
             currency: string;
+            /** @description From 0.135.0: the month_result.settled mark as the person saw it (null means no mark). If the stored mark differs, the answer is 409 budget_analytics_conflict and nothing is saved. Omitted skips this check. Needs X-Hestia-Contract-Version. */
+            expected_settled?: components["schemas"]["BudgetAnalyticsMonthSettledExpected"] | null;
             /** Period */
             period: string;
         };
@@ -15554,7 +15566,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. */
+                /** @description Negotiate the analytics contract. A delegate's browser must send 0.95.0 or later; other callers may omit it. expected_settled, the settled mark that the person saw, requires 0.135.0. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

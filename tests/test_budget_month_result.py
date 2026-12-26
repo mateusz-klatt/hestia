@@ -730,6 +730,27 @@ class SettledTests(StoredCase):
                                                             ("owner", "2026-11", "PLN")))
         self.assertIsNone(self.read()["month_result"]["settled"])
 
+    def test_expected_settled_prevents_overwriting_or_clearing_another_mark(self):
+        first = {"on": "2027-01-03", "amount": "-350"}
+        # Unmarked month accepts expected_settled=None.
+        self.assertEqual(self.settle("-350", expected_settled=None)["settled"], first)
+        # Once marked, another tab assuming None cannot overwrite or undo it.
+        self.assert_conflict(lambda: self.settle("-350", expected_settled=None))
+        self.assert_conflict(lambda: self.settle(None, expected_settled=None))
+        # Stale date or amount also conflicts and leaves the stored mark and audit intact.
+        self.assert_conflict(lambda: self.settle(None, expected_settled={"on": "2027-01-02", "amount": "-350"}))
+        self.assert_conflict(lambda: self.settle(None, expected_settled={"on": "2027-01-03", "amount": "-349"}))
+        self.assertEqual(self.marks(), [("owner", "2026-12", "PLN", "-350")])
+        self.assertEqual(len(self.audit()), 1)
+        # Invalid date or amount is refused with 400.
+        self.assert_invalid(lambda: self.settle(None, expected_settled={"on": "2027-02-30", "amount": "-350"}))
+        self.assert_invalid(lambda: self.settle(None, expected_settled={"on": "2027-01-03", "amount": "bad"}))
+        # Matching mark (with non-canonical decimal precision) succeeds; omitting skips the check.
+        self.assertEqual(self.settle(None, expected_settled={"on": "2027-01-03", "amount": "-350.00"})["settled"], None)
+        self.assertEqual(self.settle("-350")["settled"], first)
+        self.assertEqual(self.settle(None)["settled"], None)
+        self.assert_conflict(lambda: self.settle("-350", expected_settled=first))
+
 
 class SettlementMigrationTests(unittest.TestCase):
     def test_upgrade_constraints_and_downgrade(self):

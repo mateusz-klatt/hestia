@@ -62,6 +62,18 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.135.0 (#639): optional expected_settled precondition on POST /api/budget/analytics/month-settled.
+        expected_label = api_contract.MONTH_SETTLED_EXPECTED_VERSION_LABEL
+        settled_request = schemas["BudgetAnalyticsMonthSettledRequest"]
+        self.assertNotIn("expected_settled", settled_request["required"])
+        added = settled_request["properties"].pop("expected_settled")
+        self.assertNotIn("default", added)
+        self.assertIn(expected_label, added["description"])
+        schemas.pop("BudgetAnalyticsMonthSettledExpected")
+        settled_header = paths["/api/budget/analytics/month-settled"]["post"]["parameters"][0]
+        settled_note = f" expected_settled, the settled mark that the person saw, requires {expected_label}."
+        self.assertTrue(settled_header["description"].endswith(settled_note))
+        settled_header["description"] = settled_header["description"].removesuffix(settled_note)
         # 0.134.0 (#715): explicit admin opt-in combining allow_devices with budget and receipt scopes.
         created = schemas["McpClientCreateRequest"]
         self.assertNotIn("allow_devices_with_budget", created["required"])
@@ -2134,6 +2146,7 @@ class TolerantResponseContractTests(unittest.TestCase):
         "BudgetAnalyticsTransferDecisionRequest", "BudgetAnalyticsLegRequest",
         "BudgetAnalyticsSpendingLimitSaveRequest", "BudgetAnalyticsMortgageSaveRequest",
         "BudgetAnalyticsMortgagePaymentSetRequest", "BudgetAnalyticsMonthSettledRequest",
+        "BudgetAnalyticsMonthSettledExpected",
         "BudgetAnalyticsInboxKeyRequest",
         "BudgetAnalyticsInboxMarkRequest", "BudgetAnalyticsTransactionsByKeysRequest",
         "BudgetAnalyticsQuarantineBatchRequest",

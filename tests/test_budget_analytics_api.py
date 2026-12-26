@@ -1682,6 +1682,30 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("budget_forecast_config_conflict", text)
             self.assert_private_headers(missing)
 
+    async def test_month_settled_expected_settled_requires_0_135_0(self):
+        base = {"period": "2026-01", "currency": "PLN", "amount": None}
+        origin_headers = self.headers(origin=True)
+        # Below 0.135.0, sending expected_settled (even null) is rejected with 400.
+        older = await self.post(
+            "month-settled", {**base, "expected_settled": None},
+            headers={**origin_headers, "X-Hestia-Contract-Version": "0.134.0"},
+        )
+        self.assertEqual(older.status, 400)
+        # Omitting expected_settled works without the new contract version.
+        omitted = await self.post("month-settled", base, headers=origin_headers)
+        self.assertEqual(omitted.status, 200)
+        # At 0.135.0, expected_settled=null succeeds when unmarked, and a mismatched mark returns 409.
+        modern_headers = {**origin_headers, "X-Hestia-Contract-Version": api_contract.MONTH_SETTLED_EXPECTED_VERSION_LABEL}
+        matched = await self.post("month-settled", {**base, "expected_settled": None}, headers=modern_headers)
+        self.assertEqual(matched.status, 200)
+        stale = await self.post(
+            "month-settled",
+            {**base, "expected_settled": {"on": "2026-02-01", "amount": "10"}},
+            headers=modern_headers,
+        )
+        self.assertEqual(stale.status, 409)
+        self.assertEqual((await stale.json())["error"], "budget_analytics_conflict")
+
 
 if __name__ == "__main__":
     unittest.main()
