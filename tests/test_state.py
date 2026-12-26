@@ -161,6 +161,22 @@ class SnapshotTests(unittest.TestCase):
         st.load_snapshot({"gang": "not a dict"})
         self.assertEqual(st.gang, {7: {1: True}})
 
+    def test_load_snapshot_rejects_bad_meter_level_and_switch_values(self):
+        st = State()
+        bad_numbers = [True, False, "1", None, float("nan"), float("inf"), float("-inf"), -0.5, -1]
+        st.load_snapshot({
+            "levels": {str(i): val for i, val in enumerate(bad_numbers)} | {"99": 0},
+            "switches": {"1": 1, "2": "on", "3": None, "4": True, "5": False},
+            "plug_w": {str(i): val for i, val in enumerate(bad_numbers)} | {"99": 0.0},
+            "plug_kwh": {str(i): val for i, val in enumerate(bad_numbers)} | {"99": 0.0},
+            "plug_v": {str(i): val for i, val in enumerate(bad_numbers)} | {"99": 230.5},
+        })
+        self.assertEqual(st.levels, {99: 0})
+        self.assertEqual(st.switches, {4: True, 5: False})
+        self.assertEqual(st.plug_w, {99: 0.0})
+        self.assertEqual(st.plug_kwh, {99: 0.0})
+        self.assertEqual(st.plug_v, {99: 230.5})
+
 
 class ApplyNonEventTests(unittest.TestCase):
     def test_non_c09_ignored(self):

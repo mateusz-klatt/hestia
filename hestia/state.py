@@ -253,10 +253,25 @@ _COMMAND_APPLIERS = {
 }
 
 
-def _load_int_keyed(target: dict, data) -> None:
+def _is_nonneg_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+
+
+_MAP_VALIDATORS = {
+    "levels": _is_nonneg_number,
+    "switches": lambda value: isinstance(value, bool),
+    "plug_w": _is_nonneg_number,
+    "plug_kwh": _is_nonneg_number,
+    "plug_v": _is_nonneg_number,
+}
+
+
+def _load_int_keyed(target: dict, data, *, valid=None) -> None:
     if not isinstance(data, dict):
         return
     for node, value in data.items():
+        if valid is not None and not valid(value):
+            continue
         try:
             target[int(node)] = value
         except (TypeError, ValueError):
@@ -415,7 +430,7 @@ class State:
         if not isinstance(snap, dict):
             return
         for name in _SNAPSHOT_MAPS:
-            _load_int_keyed(getattr(self, name), snap.get(name))
+            _load_int_keyed(getattr(self, name), snap.get(name), valid=_MAP_VALIDATORS.get(name))
         self.gang.update(_load_gang(snap.get("gang")))
         _load_globals(self, snap.get("globals"))
         self.klima = _load_klima(snap.get("klima"))
