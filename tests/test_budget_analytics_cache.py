@@ -1336,5 +1336,147 @@ class ProductionShapeTests(ProjectionCase):
                              "d14251d8ac4d067a5d06b6becdcda8c99a5eb1b9bd20b672ec3be346569e8156")
 
 
+class RowCacheTests(CacheCase):
+    def _snap(self, *, classify=True, secret=None, key_id=None, owner="owner"):
+        with self.sessions() as session:
+            return views.projection_snapshot(
+                session, owner, classify=classify, account_secret=secret, account_key_id=key_id)
+
+    @staticmethod
+    def _summary(snapshot):
+        return (
+            snapshot["digest"],
+            [
+                (row["account_id"], row["entry_reference"], row["financial_fp"], row["transfer_fp"],
+                 row["metadata"], row["annotation"], row["effective"], row["source"], row["uncertain"],
+                 row["eligible"], row["transfer"])
+                for row in snapshot["_records"]
+            ],
+        )
+
+    def _assert_matches_fresh(self, *, secret=None, key_id=None):
+        incremental = self._snap(secret=secret, key_id=key_id)
+        views.clear_projection_cache()
+        fresh = self._snap(secret=secret, key_id=key_id)
+        self.assertEqual(self._summary(incremental), self._summary(fresh))
+        return incremental
+
+    def test_row_cache_reuses_unchanged_rows_and_tracks_every_input(self):
+        self.add_transaction("c", "second", amount="25.00", remittance_information=["Synthetic OTHER"])
+        self.store.create_category("owner", "Synthetic Food")
+        initial = self._snap()
+        self.assertEqual(len(views._row_cache), 1)
+
+        # Identical second rebuild reuses every row without re-parsing any payload JSON.
+        with mock.patch.object(views, "_payload", side_effect=AssertionError("unexpected payload parse")):
+            repeated = self._snap()
+        self.assertEqual(self._summary(repeated), self._summary(initial))
+
+        # Editing one annotation (even without bumping version) reparses 0 payloads and matches fresh.
+        with self.sessions.begin() as session:
+            session.add(db.BudgetAnnotation(
+                account_id=self.accounts["c"], entry_reference="shop", owner="owner",
+                mode="manual", category_id=None, kind="excluded",
+                ledger_fingerprint=initial["_records"][0]["financial_fp"],
+                version=1, updated_at=self.now,
+            ))
+            shop_fp = next(row["financial_fp"] for row in initial["_records"] if row["entry_reference"] == "shop")
+            session.get(db.BudgetAnnotation, (self.accounts["c"], "shop")).ledger_fingerprint = shop_fp
+        with mock.patch.object(views, "_payload", side_effect=AssertionError("unexpected payload parse")):
+            self._snap()
+        self._assert_matches_fresh()
+
+        # Rewriting an annotation in place with the same version still invalidates that row only.
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetAnnotation, (self.accounts["c"], "shop"))
+            row.kind, row.mode = "auto", "auto"
+        with mock.patch.object(views, "_payload", side_effect=AssertionError("unexpected payload parse")):
+            self._snap()
+        self._assert_matches_fresh()
+
+        # Adding a rule invalidates rules_stamp while reusing parsed base rows for every transaction.
+        with self.sessions.begin() as session:
+            session.add(db.BudgetRule(
+                id="rule-other", owner="owner", field="description", operator="contains", value="Synthetic OTHER",
+                category_id=None, kind="excluded", priority=10, enabled=True, version=1,
+                created_at=self.now, updated_at=self.now,
+            ))
+        self._assert_matches_fresh()
+        with mock.patch.object(views, "_payload", side_effect=AssertionError("unexpected payload parse")):
+            with self.sessions.begin() as session:
+                session.add(db.BudgetRule(
+                    id="rule-shop", owner="owner", field="description", operator="contains", value="Synthetic SHOP",
+                    category_id=None, kind="excluded", priority=5, enabled=True, version=1,
+                    created_at=self.now, updated_at=self.now,
+                ))
+            self._snap()
+        self._assert_matches_fresh()
+
+        # Changing metadata payload_json with the same ledger_fingerprint reparses only that row.
+        with self.sessions.begin() as session:
+            fp = next(r["financial_fp"] for r in self._snap()["_records"] if r["entry_reference"] == "shop")
+            session.merge(db.BudgetTransactionMetadata(
+                account_id=self.accounts["c"], entry_reference="shop", owner="owner",
+                ledger_fingerprint=fp, payload_json=json.dumps({"creditor_name": "Synthetic A"}),
+                provenance_json="{}", source="bank", observed_at=self.now, version=1,
+            ))
+        self._snap()
+        with self.sessions.begin() as session:
+            row = session.get(db.BudgetTransactionMetadata, (self.accounts["c"], "shop"))
+            row.payload_json = json.dumps({"creditor_name": "Synthetic B"})
+        parsed = []
+        real_payload = views._payload
+        with mock.patch.object(views, "_payload", side_effect=lambda raw: (parsed.append(raw), real_payload(raw))[1]):
+            self._snap()
+        self.assertEqual(len(parsed), 1)
+        self._assert_matches_fresh()
+
+        # Changing row source / uncertain or deleting a row updates and evicts cleanly.
+        with self.sessions.begin() as session:
+            tx = session.get(db.BudgetTransaction, (self.accounts["c"], "second"))
+            tx.uncertain = True
+        self._assert_matches_fresh()
+        with self.sessions.begin() as session:
+            session.delete(session.get(db.BudgetTransaction, (self.accounts["c"], "second")))
+        after_delete = self._assert_matches_fresh()
+        entry = next(iter(views._row_cache.values()))
+        self.assertNotIn((self.accounts["c"], "second"), entry[2])
+        self.assertEqual(len(entry[2]), len(after_delete["_records"]))
+
+        # Account identity or card-flag change invalidates env_stamp; classify=False never touches _row_cache.
+        with self.sessions.begin() as session:
+            session.merge(db.BudgetAccountIdentity(
+                account_id=self.accounts["c"], owner="owner",
+                identities_json=json.dumps([identity("PL00000000000000000000000099")]),
+                source="bank", observed_at=self.now, version=2,
+            ))
+        self._assert_matches_fresh()
+        views.clear_projection_cache()
+        bare = self._snap(classify=False)
+        self.assertEqual(views._row_cache, {})
+        self.assertEqual(bare["digest"], self._snap()["digest"])
+
+    def test_row_cache_isolates_rule_secrets_and_bounds_entries(self):
+        secret_a = b"a" * 32
+        secret_b = b"b" * 32
+        kid_a = analytics_core.counterparty_key_id(secret_a)
+        kid_b = analytics_core.counterparty_key_id(secret_b)
+        self._snap(secret=secret_a, key_id=kid_a)
+        self.assertEqual(len(views._row_cache), 1)
+        # Rotating the rule secret replaces the prior entry for the same (bind, owner).
+        self._snap(secret=secret_b, key_id=kid_b)
+        self.assertEqual(len(views._row_cache), 1)
+        self.assertEqual(next(iter(views._row_cache))[4], kid_b)
+        # LRU bound holds at CACHE_ENTRIES across distinct owners.
+        for idx in range(views.CACHE_ENTRIES + 1):
+            owner = f"synthetic-extra-{idx}"
+            with self.sessions.begin() as session:
+                session.add(db.User(username=owner, password_hash="unused", role="admin"))
+            self._snap(owner=owner)
+        self.assertEqual(len(views._row_cache), views.CACHE_ENTRIES)
+        views.clear_projection_cache()
+        self.assertEqual(views._row_cache, {})
+
+
 if __name__ == "__main__":
     unittest.main()
