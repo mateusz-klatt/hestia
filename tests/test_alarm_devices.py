@@ -16,7 +16,7 @@ from sqlalchemy import event, text
 from hestia import alarm, alarm_api, api_contract, auth, authz, db, store_sql, web
 from hestia.alarm import AlarmEngine
 from hestia.budget import device_token
-from tests.test_alarm import _Clock, _live_token, _Registry
+from tests.test_alarm import _Clock, _live_token, _Registry, stopped_afterwards
 from tests import test_alarm_api
 
 DAY = 86400
@@ -40,6 +40,7 @@ class DeviceEngineTests(unittest.TestCase):
             registry=_Registry({"18": {"type": "door"}}),
             zone=ZoneInfo("Europe/Warsaw"),
         )
+        stopped_afterwards(self, self.engine)
 
     def _enroll(self, device_id, username="owner", **fields):
         _live_token(self.sessions, device_id, username, self.clock(), **fields)

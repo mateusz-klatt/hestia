@@ -16,7 +16,7 @@ from hestia import alarm, api_contract, authz, db, store_sql, web
 from hestia.alarm import AlarmEngine
 from hestia.budget import device_token
 from tests import test_alarm_api
-from tests.test_alarm import _Clock, _live_token, _Registry
+from tests.test_alarm import _Clock, _live_token, _Registry, stopped_afterwards
 
 DAY = 86400
 SILENT = alarm.DEFAULT_SILENT_DEVICE_S
@@ -39,8 +39,10 @@ class MemberRuleTests(unittest.TestCase):
         self.engine.put_settings({"entry_delay_s": 0}, "owner")
 
     def _engine(self):
-        return AlarmEngine(sessions=self.sessions, clock=self.clock, zone=ZoneInfo("Europe/Warsaw"),
-                           registry=_Registry({"18": {"type": "door"}}))
+        return stopped_afterwards(self, AlarmEngine(
+            sessions=self.sessions, clock=self.clock, zone=ZoneInfo("Europe/Warsaw"),
+            registry=_Registry({"18": {"type": "door"}}),
+        ))
 
     def _count(self, username, state, device_id=None):
         """Enroll a phone (once) and report from it."""

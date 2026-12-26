@@ -13,7 +13,7 @@ from sqlalchemy.orm import sessionmaker
 
 from hestia import alarm, db, store_sql
 from tests.migration_head import HEAD
-from tests.test_alarm import _live_token, _Registry
+from tests.test_alarm import _live_token, _Registry, stopped_afterwards
 
 _TOKEN = (
     "INSERT INTO budget_receipt_device_tokens (id, owner, actor, token_hmac, device_name, issued_permissions, "
@@ -102,7 +102,8 @@ class HouseholdMembers0055MigrationTests(unittest.TestCase):
     def test_an_ineligible_account_blocks_only_once_it_is_eligible(self):
         engine = self.upgrade()
         sessions = sessionmaker(engine)
-        alarm_engine = alarm.AlarmEngine(sessions=sessions, registry=_Registry({}), zone=ZoneInfo("UTC"))
+        alarm_engine = stopped_afterwards(
+            self, alarm.AlarmEngine(sessions=sessions, registry=_Registry({}), zone=ZoneInfo("UTC")))
 
         def assert_state(armed, missing):
             status = alarm_engine.status()
@@ -143,7 +144,8 @@ class HouseholdMembers0055MigrationTests(unittest.TestCase):
         engine, sessions = db.init_db(self.path)
         self.addCleanup(engine.dispose)
         self.assertEqual(self.seeded(engine), ["disabled", "ledger", "spouse"])
-        alarm_engine = alarm.AlarmEngine(sessions=sessions, registry=_Registry({}), zone=ZoneInfo("UTC"))
+        alarm_engine = stopped_afterwards(
+            self, alarm.AlarmEngine(sessions=sessions, registry=_Registry({}), zone=ZoneInfo("UTC")))
         self.assertTrue(alarm_engine.status()["effective_armed"])
         with sessions.begin() as session:
             self.assertIs(session.get(db.AlarmHouseholdMember, "disabled").held, False)

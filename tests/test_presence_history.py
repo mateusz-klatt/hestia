@@ -21,7 +21,7 @@ from sqlalchemy.exc import OperationalError
 from hestia import alarm, api_contract, db, presence_history, store_sql
 from tests import test_alarm_api
 from tests.migration_head import HEAD
-from tests.test_alarm import _Clock, _live_token, _Registry
+from tests.test_alarm import _Clock, _live_token, _Registry, stopped_afterwards
 
 NEW = {"X-Hestia-Contract-Version": api_contract.PRESENCE_HISTORY_VERSION_LABEL}
 OLD = {"X-Hestia-Contract-Version": api_contract.ALARM_MEMBERS_VERSION_LABEL}
@@ -66,8 +66,9 @@ class RecordingTests(unittest.TestCase):
         with self.sessions.begin() as session:
             for username in (ANNA, BEN):
                 session.add(db.User(username=username, password_hash="unused", role="admin", disabled=False))
-        self.engine = alarm.AlarmEngine(sessions=self.sessions, registry=_Registry({}), clock=self.clock,
-                                        zone=ZoneInfo("UTC"))
+        self.engine = stopped_afterwards(self, alarm.AlarmEngine(
+            sessions=self.sessions, registry=_Registry({}), clock=self.clock, zone=ZoneInfo("UTC"),
+        ))
         for device, username in (("anna-1", ANNA), ("anna-2", ANNA), ("ben-1", BEN)):
             _live_token(self.sessions, device, username, self.start,
                         issued_permissions=json.dumps(["presence.report"]))

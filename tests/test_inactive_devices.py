@@ -538,6 +538,7 @@ class AlarmSensorTests(unittest.TestCase):
         self.registry = Registry("unused.json", {
             "16": {"type": "motion"}, "18": {"type": "door"}, "20": {"type": "door", "inactive": True}})
         self.engine = alarm.AlarmEngine(sessions=sessions, registry=self.registry)
+        self.addCleanup(lambda: asyncio.run(self.engine.shutdown()))
 
     def test_the_default_sensors_leave_out_inactive_ones(self):
         self.assertEqual([row["node"] for row in self.engine.get_settings()["enabled_sensors"]], [16, 18])
