@@ -72,9 +72,10 @@ _PAYLOAD_FIELDS = ("amount", "currency", "credit_debit_indicator", "status", "bo
                    "transaction_date", "remittance_information")
 _METADATA_FIELDS = frozenset({"creditor_name", "debtor_name", "creditor_accounts", "debtor_accounts", "mcc"})
 _KINDS = frozenset({"expense", "income", "refund", "excluded", "unclassified_credit", "transfer"})
-_RULE_MATCH_MEMO_ENTRIES = 2048
+_RULE_MATCH_MEMO_ENTRIES = 16384
 CACHE_ENTRIES = 4
 _cache = OrderedDict()
+_row_cache = OrderedDict()
 _cache_lock = threading.Lock()
 # One analytics read at a time: CPU-bound reads only interleave under the GIL, and their many short
 # SQLite calls then wait for each other's switch interval. Taken before the read transaction opens.
@@ -319,48 +320,96 @@ def _effective(payload, metadata, annotation, categories, rules, *, texts=None, 
     return result
 
 
+def _text_digest(value: str) -> bytes:
+    return hashlib.sha256(value.encode("utf-8")).digest()
+
+
+def _fresh_transfer():
+    return {"status": "none", "decision_id": None, "candidate_count": 0, "ambiguous": False}
+
+
+def _row_stamps(row, sidecar, ann_row):
+    sidecar_stamp = None if sidecar is None else (sidecar.ledger_fingerprint, _text_digest(sidecar.payload_json))
+    ann_stamp = (
+        None if ann_row is None else (
+            ann_row.version, ann_row.mode, ann_row.category_id, ann_row.kind,
+            ann_row.ledger_fingerprint, ann_row.label, ann_row.budget_period,
+        )
+    )
+    base_stamp = (_text_digest(row.payload_json), sidecar_stamp, row.source, row.observed_at,
+                  row.api_observed_at, row.uncertain)
+    return base_stamp, ann_stamp
+
+
 def _records(ledger, identities, metadata, annotations, categories, rules, *, account_secret=None, account_key_id=None, owner=None,
-             selected_accounts=frozenset(), selected_card_accounts=frozenset(), deselected_card_accounts=frozenset()):
+             selected_accounts=frozenset(), selected_card_accounts=frozenset(), deselected_card_accounts=frozenset(),
+             prev_rows=None, same_rules_and_cats=False, next_rows=None):
     result = []
     owned = core.owned_identities(identities) if ledger else None
     account_identities = {} if owned is None else {acct: frozenset(pairs) for acct, pairs in owned.items()}
     counterparty_cache = {}
     rule_match_memo = {} if rules else None
-    compiled, _ = core.compile_rules(rules)
+    compiled = None
     for row in ledger:
-        payload, financial_fp = _payload(row.payload_json)
         key = (row.account_id, row.entry_reference)
         sidecar, metadata_payload = metadata.get(key, (None, None))
-        evidence = _metadata(metadata_payload) if sidecar is not None and sidecar.ledger_fingerprint == financial_fp else None
-        annotation = _annotation(annotations.get(key), financial_fp)
-        allow_bank_transfer = (
-            bool(selected_card_accounts) and payload["credit_debit_indicator"] == "DBIT"
-            and core.bank_card_transfer_allowed(
-                row.account_id, evidence, selected_accounts=selected_accounts, account_identities=account_identities,
-                selected_card_accounts=selected_card_accounts, deselected_card_accounts=deselected_card_accounts,
+        ann_row = annotations.get(key)
+        base_stamp, ann_stamp = _row_stamps(row, sidecar, ann_row) if next_rows is not None else (None, None)
+        cached = None if prev_rows is None else prev_rows.get(key)
+        if cached is not None and cached[0] == base_stamp:
+            prev_rec = cached[2]
+            if same_rules_and_cats and cached[1] == ann_stamp:
+                effective = dict(prev_rec["base_effective"])
+                record = {**prev_rec, "effective": effective, "base_effective": dict(effective),
+                          "transfer": _fresh_transfer()}
+            else:
+                if compiled is None:
+                    compiled, _ = core.compile_rules(rules)
+                payload, financial_fp, evidence = prev_rec["payload"], prev_rec["financial_fp"], prev_rec["metadata"]
+                annotation = _annotation(ann_row, financial_fp)
+                effective = _effective(payload, evidence, annotation, categories, rules,
+                                       texts=prev_rec["_match_texts"], compiled=compiled,
+                                       account_secret=account_secret, account_key_id=account_key_id, owner=owner,
+                                       default_kind=prev_rec["_default_kind"], rule_match_memo=rule_match_memo)
+                record = {**prev_rec, "annotation": annotation, "effective": effective,
+                          "base_effective": dict(effective), "transfer": _fresh_transfer()}
+        else:
+            if compiled is None:
+                compiled, _ = core.compile_rules(rules)
+            payload, financial_fp = _payload(row.payload_json)
+            evidence = _metadata(metadata_payload) if sidecar is not None and sidecar.ledger_fingerprint == financial_fp else None
+            annotation = _annotation(ann_row, financial_fp)
+            allow_bank_transfer = (
+                bool(selected_card_accounts) and payload["credit_debit_indicator"] == "DBIT"
+                and core.bank_card_transfer_allowed(
+                    row.account_id, evidence, selected_accounts=selected_accounts, account_identities=account_identities,
+                    selected_card_accounts=selected_card_accounts, deselected_card_accounts=deselected_card_accounts,
+                )
             )
-        )
-        default_kind = core.default_effective_kind(payload, evidence, allow_bank_transfer=allow_bank_transfer)
-        account_evidence = (core.counterparty_account_evidence(payload, evidence, account_secret, owner=owner,
-                                                                 account_cache=counterparty_cache)
-                            if account_secret is not None and evidence else ())
-        texts = core.match_texts(payload, evidence, account_secret=account_secret, account_key_id=account_key_id,
-                                 account_evidence=account_evidence, owner=owner)
-        effective = _effective(payload, evidence, annotation, categories, rules, texts=texts, compiled=compiled,
-                               account_secret=account_secret, account_key_id=account_key_id, owner=owner,
-                               allow_bank_transfer=allow_bank_transfer, default_kind=default_kind,
-                               rule_match_memo=rule_match_memo)
-        result.append({"account_id": row.account_id, "entry_reference": row.entry_reference, "payload": payload,
-                       "financial_fp": financial_fp,
-                       "transfer_fp": core.pair_fingerprint(row.account_id, row.entry_reference, payload, evidence, identities,
-                                                            financial=financial_fp, owned_ids=owned),
-                       "metadata": evidence, "annotation": annotation, "effective": effective,
-                       "base_effective": dict(effective), "_default_kind": default_kind, "_match_texts": texts,
-                       "_counterparty_accounts": account_evidence or (), "source": row.source,
-                       "observed_at": row.observed_at, "api_observed_at": row.api_observed_at, "uncertain": row.uncertain,
-                       "eligible": not row.uncertain and payload["status"] == "BOOK"
-                       and (payload.get("booking_date") or payload.get("value_date")) is not None,
-                       "transfer": {"status": "none", "decision_id": None, "candidate_count": 0, "ambiguous": False}})
+            default_kind = core.default_effective_kind(payload, evidence, allow_bank_transfer=allow_bank_transfer)
+            account_evidence = (core.counterparty_account_evidence(payload, evidence, account_secret, owner=owner,
+                                                                     account_cache=counterparty_cache)
+                                if account_secret is not None and evidence else ())
+            texts = core.match_texts(payload, evidence, account_secret=account_secret, account_key_id=account_key_id,
+                                     account_evidence=account_evidence, owner=owner)
+            effective = _effective(payload, evidence, annotation, categories, rules, texts=texts, compiled=compiled,
+                                   account_secret=account_secret, account_key_id=account_key_id, owner=owner,
+                                   allow_bank_transfer=allow_bank_transfer, default_kind=default_kind,
+                                   rule_match_memo=rule_match_memo)
+            record = {"account_id": row.account_id, "entry_reference": row.entry_reference, "payload": payload,
+                      "financial_fp": financial_fp,
+                      "transfer_fp": core.pair_fingerprint(row.account_id, row.entry_reference, payload, evidence, identities,
+                                                           financial=financial_fp, owned_ids=owned),
+                      "metadata": evidence, "annotation": annotation, "effective": effective,
+                      "base_effective": dict(effective), "_default_kind": default_kind, "_match_texts": texts,
+                      "_counterparty_accounts": account_evidence or (), "source": row.source,
+                      "observed_at": row.observed_at, "api_observed_at": row.api_observed_at, "uncertain": row.uncertain,
+                      "eligible": not row.uncertain and payload["status"] == "BOOK"
+                      and (payload.get("booking_date") or payload.get("value_date")) is not None,
+                      "transfer": _fresh_transfer()}
+        if next_rows is not None:
+            next_rows[key] = (base_stamp, ann_stamp, record)
+        result.append(record)
     return result
 
 
@@ -415,10 +464,29 @@ def projection_snapshot(session, owner, *, classify=True, account_secret=None, a
         row.id for row in accounts if not row.enabled and row.kind == "credit_card"
     )
     applied = rules if classify else ()
+    row_scope_key = env_stamp = rules_stamp = prev_rows = next_rows = None
+    same_rules_and_cats = False
+    if classify:
+        secret_digest = None if account_secret is None else hashlib.sha256(account_secret).digest()
+        row_scope_key = (session.get_bind(), owner, MAX_ROWS, MAX_EDGES, account_key_id, secret_digest,
+                         core.CLASSIFICATION_VERSION)
+        identities_stamp = tuple(
+            (acct, tuple((item["scheme"], item["identification"]) for item in values), ver)
+            for acct, values, ver in identity_state
+        )
+        env_stamp = (identities_stamp, selected_accounts, selected_card_accounts, deselected_card_accounts)
+        rules_stamp = core.projection_digest([sorted(cat["id"] for cat in categories),
+                                              [_semantic(rule) for rule in applied]])
+        prev_entry = _cached_rows(row_scope_key)
+        if prev_entry is not None and prev_entry[0] == env_stamp:
+            prev_rows = prev_entry[2]
+            same_rules_and_cats = prev_entry[1] == rules_stamp
+        next_rows = {}
     records = _records(ledger, identities, metadata, annotations, {row["id"]: row for row in categories}, applied,
                        account_secret=account_secret if classify else None, account_key_id=account_key_id, owner=owner,
                        selected_accounts=selected_accounts, selected_card_accounts=selected_card_accounts,
-                       deselected_card_accounts=deselected_card_accounts)
+                       deselected_card_accounts=deselected_card_accounts, prev_rows=prev_rows,
+                       same_rules_and_cats=same_rules_and_cats, next_rows=next_rows)
     account_state = [{"id": row.id, "connection_id": row.connection_id, "enabled": row.enabled,
                       "configured": row.configured, "control_version": row.control_version, "kind": row.kind,
                       "kind_confirmed_at": row.kind_confirmed_at} for row in accounts]
@@ -439,6 +507,8 @@ def projection_snapshot(session, owner, *, classify=True, account_secret=None, a
                 "categories": [_semantic(row) for row in categories], "rules": [_semantic(row) for row in rules],
                 "decisions": [_semantic(row) for row in decisions]}
     snapshot["digest"] = core.projection_digest(semantic)
+    if next_rows is not None:
+        _remember_rows(row_scope_key, (env_stamp, rules_stamp, next_rows))
     if classify:
         _accepted_projection(snapshot)
     return snapshot
@@ -1188,6 +1258,24 @@ def _projection_revision(session, owner):
 def clear_projection_cache():
     with _cache_lock:
         _cache.clear()
+        _row_cache.clear()
+
+
+def _cached_rows(key):
+    with _cache_lock:
+        value = _row_cache.get(key)
+        if value is not None:
+            _row_cache.move_to_end(key)
+        return value
+
+
+def _remember_rows(key, value):
+    with _cache_lock:
+        for other in [item for item in _row_cache if item[:2] == key[:2]]:
+            del _row_cache[other]
+        _row_cache[key] = value
+        while len(_row_cache) > CACHE_ENTRIES:
+            _row_cache.popitem(last=False)
 
 
 def _cached(key):
