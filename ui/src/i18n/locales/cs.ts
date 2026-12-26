@@ -188,7 +188,7 @@ const messages: Partial<Messages> = {
   "audit.push.auto_idle": "Žádné aktivní zařízení přítomnosti",
   "audit.push.member_missing": "Člen se v režimu Auto nepočítá",
   "audit.push.auto_blocked": "Režim Auto zůstal nezajištěný",
-  "audit.push.auto_stale": "Telefon nehlásí polohu",
+  "audit.push.auto_stale": "Telefon se nehlásí",
   "audit.push.credential_ending": "Párování telefonu brzy končí",
   "audit.push.sent": "Odesláno: {count}",
   "audit.push.failed": "Selhalo: {count}",
