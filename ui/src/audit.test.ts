@@ -195,7 +195,32 @@ describe("formatAuditAction", () => {
     expect(formatAuditAction("alarm_member_uncounted")).toBe("Alarm: member no longer counted in Auto");
     expect(formatAuditAction("alarm_member_left_out")).toBe("Alarm: member left out of Auto");
     expect(formatAuditAction("alarm_member_restored")).toBe("Alarm: member no longer left out of Auto");
+    expect(formatAuditAction("alarm_push")).toBe("Alarm notification");
+    expect(formatAuditAction("alarm_push_takeover")).toBe("Alarm notification registration moved");
     expect(formatAuditAction("mystery")).toBe("mystery");
+  });
+});
+
+describe("alarm push audit rows", () => {
+  it("localizes known notice targets and push counts while keeping event ids and unknown payloads raw", () => {
+    expect(formatAuditTarget("auto_idle", "alarm_push", {})).toBe("No active presence device");
+    expect(formatAuditTarget("member_missing", "alarm_push", {})).toBe("Member not counted in Auto");
+    expect(formatAuditTarget("auto_blocked", "alarm_push", {})).toBe("Auto mode kept unarmed");
+    expect(formatAuditTarget("auto_stale", "alarm_push", {})).toBe("Phone not reporting");
+    expect(formatAuditTarget("credential_ending", "alarm_push", {})).toBe("Phone pairing ending soon");
+    expect(formatAuditTarget("synthetic-event-id", "alarm_push", {})).toBe("synthetic-event-id");
+    expect(formatAuditDetail('{"sent": 2, "failed": 0, "revoked": 0}', "alarm_push", "auto_stale", {}))
+      .toBe("Sent: 2");
+    expect(formatAuditDetail('{"sent": 1, "failed": 1, "revoked": 2}', "alarm_push", "auto_blocked", {}))
+      .toBe("Sent: 1 · Failed: 1 · Removed: 2");
+    expect(formatAuditDetail('{"sent": 0, "failed": 0, "revoked": 0}', "alarm_push", "auto_idle", {}))
+      .toBe("Sent: 0");
+    expect(formatAuditDetail('{"dispatch_errors": 1}', "alarm_push", "credential_ending", {}))
+      .toBe("Errors: 1");
+    expect(formatAuditDetail('{"dropped": 1}', "alarm_push", "synthetic-event-id", {}))
+      .toBe("Dropped: 1");
+    expect(formatAuditDetail('{"unexpected": 1}', "alarm_push", "auto_idle", {}))
+      .toBe('{"unexpected": 1}');
   });
 });
 

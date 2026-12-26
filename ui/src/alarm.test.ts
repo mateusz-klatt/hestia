@@ -1152,6 +1152,75 @@ describe("mountAlarm", () => {
     refusal.resolve(null);
     await first;
     expect(panel.querySelectorAll(".alarm-device")).toHaveLength(1);
+    own.dispose();
+  });
+
+  it("waits for the newest initial request in own-phones views and handles promotion, periodic refresh, and removal-status clearing", async () => {
+    vi.useFakeTimers();
+    const { panel } = harness();
+    document.body.append(panel);
+    const first = deferred<AlarmOwnDevicesPage>();
+    const second = deferred<AlarmOwnDevicesPage>();
+    const fetchOwn = vi.fn<NonNullable<AlarmApi["fetchDevices"]>>()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+      .mockResolvedValueOnce({
+        silent_device_threshold_s: 604800,
+        devices: [{
+          device_id: "promoted-phone", username: "alex", device_name: "Promoted Phone",
+          platform: "android", state: "home", last_seen_at: 1_800_000_000, enrolled_at: 1_790_000_000, silent: false,
+        }],
+      });
+    const own = mountOwnAlarmDevices(panel, fetchOwn);
+    const r1 = own.refresh();
+    const r2 = own.refresh();
+    // First overlapping answer must not paint while a newer request is already running.
+    first.resolve({ own_only: true, devices: [
+      { device_name: "Stale Phone", counted: true, credential_ends_at: 1_815_552_000, credential_ending: false },
+    ] });
+    await r1;
+    expect(panel.querySelector(".alarm-device")).toBeNull();
+    second.resolve({ own_only: true, devices: [
+      { device_name: "Newest Phone", counted: true, credential_ends_at: 1_815_552_000, credential_ending: false },
+    ] });
+    await r2;
+    expect(panel.querySelector(".alarm-device-name")?.textContent).toBe("Newest Phone");
+    // Periodic timer refreshes while connected and renders the full list without error after a promotion.
+    await vi.advanceTimersByTimeAsync(ALARM_POLL_SLOW_MS);
+    await flush();
+    expect(panel.querySelector(".status.err")).toBeNull();
+    expect(panel.querySelector(".alarm-device-name")?.textContent).toBe("Promoted Phone");
+    expect(panel.querySelector(".alarm-device-remove")).toBeNull();
+    own.dispose();
+    panel.remove();
+
+    // In manager view, losing rights (narrower answer or refusal) clears the "Removed ..." line, and the timer polls.
+    for (const loss of ["narrow", "refused"] as const) {
+      const els = harness();
+      const phone: AlarmDevicesPage["devices"][number] = {
+        device_id: "p1", username: "owner", device_name: "Old Phone",
+        platform: null, state: "home", last_seen_at: 1_800_000_000, enrolled_at: 1_790_000_000, silent: false,
+      };
+      const fetchDevices = vi.fn<NonNullable<AlarmApi["fetchDevices"]>>()
+        .mockResolvedValueOnce({ devices: [phone], silent_device_threshold_s: 604800 })
+        .mockResolvedValueOnce({ devices: [], silent_device_threshold_s: 604800 })
+        .mockImplementationOnce(() => loss === "narrow"
+          ? Promise.resolve({ own_only: true, devices: [] })
+          : Promise.reject(new AlarmAccessError(403)));
+      const handle = mounted(els, api({
+        fetchDevices,
+        unenrollDevice: () => Promise.resolve({ ok: true, device_id: "p1", username: "owner", effective_armed: false }),
+        confirm: () => true,
+      }));
+      await flush();
+      els.panel.querySelector<HTMLButtonElement>(".alarm-device-remove")?.click();
+      await flush();
+      expect(els.panel.textContent).toContain("Removed Old Phone");
+      await vi.advanceTimersByTimeAsync(ALARM_POLL_SLOW_MS);
+      await flush();
+      expect(els.panel.textContent).not.toContain("Removed Old Phone");
+      handle.dispose();
+    }
   });
 
   it("does not repaint a removed phone's list after a refresh has failed or shown less", async () => {

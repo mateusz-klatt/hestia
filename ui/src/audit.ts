@@ -17,6 +17,14 @@ const DEVICE_ACTIONS: ReadonlySet<string> = new Set([
   "alarm_pending", "alarm_triggered", "alarm_cancelled", "inactive_set", "assistant_set",
 ]);
 
+const PUSH_TARGET_KEYS: Record<string, MessageKey> = {
+  auto_idle: "audit.push.auto_idle",
+  member_missing: "audit.push.member_missing",
+  auto_blocked: "audit.push.auto_blocked",
+  auto_stale: "audit.push.auto_stale",
+  credential_ending: "audit.push.credential_ending",
+};
+
 /** Map a device-action audit target (a bare-integer node id) to "name · room" using the current
  *  device map; falls back to the raw target for a non-device action, a non-integer target, or an
  *  unknown/removed node. Pure (testable) — `main.ts` passes the live discovery devices. */
@@ -26,6 +34,10 @@ export function formatAuditTarget(
   devices: Record<string, DeviceInfo>,
 ): string | null {
   if ((action === "inactive_set" || action === "assistant_set") && target === "klima") return t("inactive.klima");
+  if (action === "alarm_push" && target !== null) {
+    const key = PUSH_TARGET_KEYS[target];
+    return key === undefined ? target : t(key);
+  }
   if (target === null || !DEVICE_ACTIONS.has(action) || !/^\d+$/.test(target)) return target;
   const info = devices[target];
   if (info === undefined) return target;
@@ -91,6 +103,8 @@ const ACTION_KEYS: Record<string, MessageKey> = {
   alarm_member_uncounted: "audit.action.alarm_member_uncounted",
   alarm_member_left_out: "audit.action.alarm_member_left_out",
   alarm_member_restored: "audit.action.alarm_member_restored",
+  alarm_push: "audit.action.alarm_push",
+  alarm_push_takeover: "audit.action.alarm_push_takeover",
   inactive_set: "inactive.title",
   assistant_set: "assistant.title",
 };
@@ -238,6 +252,30 @@ function humanizeObject(
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
+const PUSH_COUNT_KEYS: ReadonlyArray<readonly [string, MessageKey]> = [
+  ["sent", "audit.push.sent"],
+  ["failed", "audit.push.failed"],
+  ["revoked", "audit.push.revoked"],
+  ["dispatch_errors", "audit.push.dispatchErrors"],
+  ["dropped", "audit.push.dropped"],
+];
+
+function humanizePushCounts(obj: Record<string, unknown>): string | null {
+  const known = new Map(PUSH_COUNT_KEYS);
+  const keys = Object.keys(obj);
+  if (keys.length === 0 || !keys.every((key) => known.has(key) && typeof obj[key] === "number" && Number.isFinite(obj[key]))) {
+    return null;
+  }
+  const parts: string[] = [];
+  for (const [field, messageKey] of PUSH_COUNT_KEYS) {
+    const count = obj[field];
+    if (typeof count === "number" && (field === "sent" || count > 0 || keys.length === 1)) {
+      parts.push(t(messageKey, { count }));
+    }
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
 /** Humanise the audit `detail` at display time: substitute machine values (true/false → On/Off,
  *  endpoint number → channel name, setpoint → temperature) inside the existing structure. Anything
  *  unrecognised is shown raw, so no information is lost. Pure — testable in isolation. */
@@ -268,7 +306,9 @@ export function formatAuditDetail(
   }
   if (value === null) return detail; // a literal None/null — show the raw text, not "null"
   if (typeof value === "object" && !Array.isArray(value)) {
-    return humanizeObject(value as Record<string, unknown>, action, epNames, coverScale) ?? detail;
+    const obj = value as Record<string, unknown>;
+    if (action === "alarm_push") return humanizePushCounts(obj) ?? detail;
+    return humanizeObject(obj, action, epNames, coverScale) ?? detail;
   }
   return humanizeScalar(value, action, coverScale);
 }
