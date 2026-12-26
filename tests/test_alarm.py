@@ -43,6 +43,13 @@ async def until(condition):
             await asyncio.sleep(0.01)
 
 
+def stopped_afterwards(test, engine):
+    """Shut the engine down when the test ends. Its history worker still writes after the last commit, and must be
+    done before the directory with the database goes. Call it after registering the cleanup of that directory."""
+    test.addCleanup(lambda: asyncio.run(engine.shutdown()))
+    return engine
+
+
 class _Clock:
     def __init__(self, value=1_700_000_000.0):
         self.value = value
@@ -207,6 +214,7 @@ class EngineTests(unittest.TestCase):
             registry=_Registry({"18": {"type": "door"}, "16": {"type": "motion"}}),
             zone=ZoneInfo("Europe/Warsaw"),
         )
+        stopped_afterwards(self, self.engine)
 
     def _arm_sensors(self):
         self.engine.put_settings({
@@ -878,7 +886,7 @@ class EngineTests(unittest.TestCase):
                 id="idle", node=18, kind="door", occurred_at=self.clock.value, state="pending",
                 fire_at=self.clock.value + 10,
             ))
-        idle = AlarmEngine(sessions=self.sessions, clock=self.clock)
+        idle = stopped_afterwards(self, AlarmEngine(sessions=self.sessions, clock=self.clock))
         idle.recover()
         with self.sessions() as session:
             self.assertEqual(session.get(db.AlarmEventRow, "idle").state, "cancelled")
@@ -963,15 +971,15 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.engine.status()["last_event"]["state"], "fired")
         self.engine._complete("missing", "fired")
         self.engine._complete(event_id, "fired")
-        AlarmEngine(sessions=self.sessions, clock=self.clock).status()
+        stopped_afterwards(self, AlarmEngine(sessions=self.sessions, clock=self.clock)).status()
         self.engine._factory()  # cached
-        bare = AlarmEngine(sessions=self.sessions, clock=self.clock)
+        bare = stopped_afterwards(self, AlarmEngine(sessions=self.sessions, clock=self.clock))
         self.assertIsNone(bare.handle_state(1, {"level": 1}))
         with mock.patch.object(alarm, "init_db", return_value=(None, self.sessions)):
             AlarmEngine(clock=self.clock)._factory()
         with self.sessions.begin() as session:
             self.assertIn(self.engine.occupancy(session)["household"], {"empty", "occupied", "unknown"})
-        silent = AlarmEngine(sessions=self.sessions, clock=self.clock)
+        silent = stopped_afterwards(self, AlarmEngine(sessions=self.sessions, clock=self.clock))
         silent.put_settings({"entry_delay_s": 0, "enabled_sensors": [{"node": 18, "kind": "door"}]}, "owner")
         silent.set_mode("armed", "owner")
         self.clock.advance(61)

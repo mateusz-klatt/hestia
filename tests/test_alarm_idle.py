@@ -20,7 +20,7 @@ from hestia import alarm, api_contract, auth, db, store_sql, web
 from hestia.alarm import AlarmEngine
 from hestia.budget import device_token
 from tests import test_alarm_api
-from tests.test_alarm import _Clock, _live_token, _Registry
+from tests.test_alarm import _Clock, _live_token, _Registry, stopped_afterwards
 
 DAY = 86400
 SILENT = alarm.DEFAULT_SILENT_DEVICE_S
@@ -73,11 +73,11 @@ class IdleEngineTests(unittest.TestCase):
         self.addCleanup(watched.__exit__, None, None, None)
 
     def _engine(self):
-        return AlarmEngine(
+        return stopped_afterwards(self, AlarmEngine(
             sessions=self.sessions, clock=self.clock, zone=ZoneInfo("Europe/Warsaw"),
             notifier=self.notifier,
             registry=_Registry({"18": {"type": "door"}}),
-        )
+        ))
 
     def _enroll(self, device_id, username="owner", **fields):
         _live_token(self.sessions, device_id, username, self.clock(), **fields)
