@@ -12,7 +12,6 @@ import {
   deleteRule,
   eventsUrl,
   fetchAlarmDevices,
-  fetchAlarmOwnDevicesAvailable,
   fetchAlarmEvents,
   fetchAlarmSettings,
   fetchAlarmStatus,
@@ -51,7 +50,7 @@ import {
   whoami,
 } from "./api/client";
 import type { DeviceInfo, Rule } from "./api/types";
-import { canControlAlarmUi, canShowAlarmUi, mountAlarm, type AlarmHandle } from "./alarm";
+import { canControlAlarmUi, canShowAlarmUi, mountAlarm, mountOwnAlarmDevices, type AlarmHandle } from "./alarm";
 import { mountPresenceHistory } from "./presence-history";
 import { renderAssistantDevices, type AssistantDevicesPanel } from "./assistant-devices";
 import { renderAuditFeed } from "./audit";
@@ -113,7 +112,7 @@ let canManageUsers = false;
 let canViewBudget = false;
 let canViewAlarm = false;
 let canControlAlarm = false;
-let canViewOwnAlarmDevices = false;
+let reportsPresence = false; // may see their own phones, also without alarm.view
 let alarmHandle: AlarmHandle | null = null;
 let inactivePanel: InactivePanel | null = null;
 let assistantDevices: AssistantDevicesPanel | null = null;
@@ -275,9 +274,13 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
         canControl: canControlAlarm,
         canManage: canControlAlarm && canManageUsers,
         canViewSettings: canManageUsers,
-        canViewOwnDevices: canViewOwnAlarmDevices,
+        canViewOwnDevices: !(canControlAlarm && canManageUsers),
       },
     )
+    : null;
+
+  const ownPhones = !canViewAlarm && reportsPresence
+    ? mountOwnAlarmDevices(el("alarm-panel"), fetchAlarmDevices)
     : null;
 
   const presenceHistory = canViewAlarm
@@ -305,7 +308,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
       adminEl: el("admin-view"),
       calendarEl: el("calendar-view"),
       ...(budget === null ? {} : { budgetEl: el("budget-view") }),
-      ...(alarmHandle === null ? {} : { alarmEl: el("alarm-view") }),
+      ...(alarmHandle === null && ownPhones === null ? {} : { alarmEl: el("alarm-view") }),
     },
     (view) => {
       currentView = view;
@@ -318,6 +321,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
         void audit.refresh(); // 📜 the event log is its own top-level view now
       } else if (view === "alarm") {
         void alarmHandle?.refresh();
+        void ownPhones?.refresh();
         void presenceHistory?.refresh();
       } else if (view === "admin") {
         if (isAdmin) {
@@ -488,8 +492,7 @@ void (async () => {
   // The alarm requires an authenticated account with alarm permissions.
   canViewAlarm = !authOff && discovered.ok && canShowAlarmUi(discovered.data.installation_permissions);
   canControlAlarm = !authOff && discovered.ok && canControlAlarmUi(discovered.data.installation_permissions);
-  canViewOwnAlarmDevices = canViewAlarm && !(canControlAlarm && canManageUsers)
-    && await fetchAlarmOwnDevicesAvailable();
+  reportsPresence = !authOff && discovered.ok && discovered.data.installation_permissions.includes("presence.report");
   // Own ledger or a delegated one, read-only or editable (#413, #432); a server without delegated_budget keeps today's gate.
   canViewBudget = discovered.ok ? canOpenBudget(discovered.data) : discovered.status === 404;
   // Always render the user/settings chip; auth-off (me.user === null) shows a settings-only menu

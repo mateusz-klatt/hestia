@@ -628,20 +628,6 @@ export function fetchAlarmDevices(): Promise<AlarmDevicesPage | AlarmOwnDevicesP
   return alarmGet<AlarmDevicesPage | AlarmOwnDevicesPage>("alarm/devices", ALARM_OWN_DEVICES_CONTRACT_VERSION);
 }
 
-/** Probe whether the server enables `GET /api/alarm/devices` for a non-manager member (#555). */
-export async function fetchAlarmOwnDevicesAvailable(): Promise<boolean> {
-  try {
-    const response = await fetch(apiUrl("me/capabilities"), {
-      headers: { [CONTRACT_HEADER]: ALARM_OWN_DEVICES_CONTRACT_VERSION },
-    });
-    if (!response.ok) return false;
-    const data = (await response.json()) as { alarm_own_devices?: unknown };
-    return data.alarm_own_devices === true;
-  } catch {
-    return false;
-  }
-}
-
 /** POST `/api/alarm/devices/unenroll` — remove a device from the presence quorum. */
 export function unenrollAlarmDevice(deviceId: string): Promise<AlarmDeviceUnenrollResult | null> {
   return alarmMutate<AlarmDeviceUnenrollResult>(

@@ -326,6 +326,81 @@ class AlarmActivity {
   }
 }
 
+/** A device text with the moment in place of `{time}`. */
+function deviceTime(className: string, key: "alarm.devices.lastSeen" | "alarm.devices.endsAt", epochS: number): HTMLElement {
+  const text = el("span", className);
+  const when = el("time");
+  when.dateTime = new Date(epochS * 1000).toISOString();
+  when.dir = "ltr";
+  when.textContent = formatTs(epochS);
+  const [before = "", after = ""] = t(key, { time: "\u0000" }).split("\u0000");
+  text.append(before, when, after);
+  return text;
+}
+
+function ownDeviceRow(device: AlarmOwnPresenceDevice): HTMLLIElement {
+  const row = el("li", "alarm-device");
+  row.dataset.silent = device.counted ? "false" : "true";
+  const name = el("bdi", "alarm-device-name");
+  name.textContent = device.device_name;
+  row.append(name, deviceTime("alarm-device-ends", "alarm.devices.endsAt", device.credential_ends_at));
+  if (device.credential_ending) {
+    const badge = el("span", "alarm-device-ending");
+    badge.textContent = t("alarm.devices.pairAgain");
+    row.appendChild(badge);
+  }
+  if (!device.counted) {
+    const badge = el("span", "alarm-device-silent");
+    badge.textContent = t("alarm.devices.silent");
+    row.appendChild(badge);
+  }
+  return row;
+}
+
+/** The own phones of a member who reports presence but may not see the alarm: read-only, without the rest of the page. */
+export function mountOwnAlarmDevices(
+  panel: HTMLElement, fetchDevices: NonNullable<AlarmApi["fetchDevices"]>,
+): { refresh: () => Promise<void> } {
+  const section = el("section", "alarm-devices");
+  const title = el("h3");
+  title.textContent = t("alarm.devices.title");
+  const list = el("ul", "alarm-device-list");
+  const empty = el("p", "alarm-devices-empty");
+  empty.textContent = t("alarm.devices.empty");
+  empty.hidden = true;
+  const status = statusRegion();
+  const reload = el("button");
+  reload.type = "button";
+  reload.textContent = t("common.refresh");
+  reload.addEventListener("click", () => { void refresh(); });
+  section.append(title, list, empty, status, reload);
+  panel.replaceChildren(section);
+  panel.hidden = false;
+  let generation = 0;
+
+  async function refresh(): Promise<void> {
+    const current = ++generation;
+    let page: AlarmDevicesResponse | null;
+    try {
+      page = await fetchDevices();
+    } catch {
+      // The right to see them is gone.
+      if (current === generation) panel.hidden = true;
+      return;
+    }
+    if (current !== generation) return;
+    panel.hidden = false;
+    const failed = page === null || !("own_only" in page);
+    status.textContent = failed ? t("alarm.devices.loadError") : "";
+    status.className = failed ? "status err" : "status";
+    if (page === null || !("own_only" in page)) return;
+    list.replaceChildren(...page.devices.map(ownDeviceRow));
+    empty.hidden = page.devices.length !== 0;
+  }
+
+  return { refresh };
+}
+
 export function mountAlarm(
   els: AlarmEls,
   api: AlarmApi,
@@ -1091,18 +1166,6 @@ export function mountAlarm(
     await Promise.all(updates);
   }
 
-  /** A device text with the moment in place of `{time}`. */
-  function deviceTime(className: string, key: "alarm.devices.lastSeen" | "alarm.devices.endsAt", epochS: number): HTMLElement {
-    const text = el("span", className);
-    const when = el("time");
-    when.dateTime = new Date(epochS * 1000).toISOString();
-    when.dir = "ltr";
-    when.textContent = formatTs(epochS);
-    const [before = "", after = ""] = t(key, { time: "\u0000" }).split("\u0000");
-    text.append(before, when, after);
-    return text;
-  }
-
   function deviceRow(device: AlarmPresenceDevice): HTMLLIElement {
     const row = el("li", "alarm-device");
     row.dataset.id = device.device_id;
@@ -1151,25 +1214,6 @@ export function mountAlarm(
 
   function rowButton(deviceId: string | undefined): HTMLButtonElement | undefined {
     return removeButtons().find((button) => button.closest<HTMLElement>(".alarm-device")?.dataset.id === deviceId);
-  }
-
-  function ownDeviceRow(device: AlarmOwnPresenceDevice): HTMLLIElement {
-    const row = el("li", "alarm-device");
-    row.dataset.silent = device.counted ? "false" : "true";
-    const name = el("bdi", "alarm-device-name");
-    name.textContent = device.device_name;
-    row.append(name, deviceTime("alarm-device-ends", "alarm.devices.endsAt", device.credential_ends_at));
-    if (device.credential_ending) {
-      const badge = el("span", "alarm-device-ending");
-      badge.textContent = t("alarm.devices.pairAgain");
-      row.appendChild(badge);
-    }
-    if (!device.counted) {
-      const badge = el("span", "alarm-device-silent");
-      badge.textContent = t("alarm.devices.silent");
-      row.appendChild(badge);
-    }
-    return row;
   }
 
   function paintDevices(devices: AlarmPresenceDevice[]): void {

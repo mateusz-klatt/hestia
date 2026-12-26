@@ -8,6 +8,7 @@ import {
   canShowAlarmUi,
   DAY_S,
   mountAlarm,
+  mountOwnAlarmDevices,
   occupancyChipKey,
   sensorLabel,
   type AlarmApi,
@@ -668,6 +669,46 @@ describe("mountAlarm", () => {
     expect(rows[1]?.querySelector(".alarm-device-silent")?.textContent).toBe("Silent");
     expect(rows[1]?.querySelector(".alarm-device-ending")?.textContent).toBe("Unpair and pair again");
     expect(rows[1]?.querySelector(".alarm-device-remove")).toBeNull();
+  });
+
+  it("keeps a member's own phones through a failed refresh, and hides them once the right is gone", async () => {
+    const { panel } = harness();
+    const phone = { device_name: "Phone A", counted: true, credential_ends_at: 1_815_552_000, credential_ending: false };
+    const fetchDevices = vi.fn<NonNullable<AlarmApi["fetchDevices"]>>()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ own_only: true, devices: [phone] })
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ own_only: true, devices: [] })
+      .mockRejectedValueOnce(new AlarmAccessError(403));
+    const own = mountOwnAlarmDevices(panel, fetchDevices);
+    const names = () => [...panel.querySelectorAll(".alarm-device-name")].map((name) => name.textContent);
+    const failed = () => panel.querySelector(".status.err") !== null;
+    await own.refresh();
+    expect([names(), failed(), panel.hidden]).toEqual([[], true, false]);
+    panel.querySelector("button")?.click();   // one failure at the start hides nothing for good
+    await flush();
+    expect([names(), failed()]).toEqual([["Phone A"], false]);
+    await own.refresh();
+    expect([names(), failed()]).toEqual([["Phone A"], true]);
+    await own.refresh();
+    expect([names(), failed()]).toEqual([[], false]);
+    expect(panel.querySelector<HTMLElement>(".alarm-devices-empty")?.hidden).toBe(false);
+    await own.refresh();
+    expect(panel.hidden).toBe(true);
+  });
+
+  it("ignores an older answer that comes after a newer one", async () => {
+    const { panel } = harness();
+    const answers: ((page: null) => void)[] = [];
+    const own = mountOwnAlarmDevices(panel, () => new Promise((resolve) => { answers.push(resolve); }));
+    const first = own.refresh();
+    const second = own.refresh();
+    answers[1]?.(null);
+    await second;
+    const shown = panel.innerHTML;
+    answers[0]?.(null);
+    await first;
+    expect(panel.innerHTML).toBe(shown);
   });
 
   it("shows presence device details and removes a device only after confirmation", async () => {
