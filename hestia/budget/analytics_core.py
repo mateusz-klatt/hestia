@@ -632,6 +632,9 @@ def compile_rules(rules):
     return {direction: _index_exact(candidates) for direction, candidates in compiled.items()}, safe
 
 
+_GUARD_PREFIX = 16
+
+
 def _trie_tail(ch, sub):
     prefix = [ch]
     while len(sub) == 1:
@@ -658,18 +661,25 @@ def _trie_pattern(node):
     return parts[0] if len(parts) == 1 else "(?:" + "|".join(parts) + ")"
 
 
+def _insert_prefix(root, prefix):
+    node = root
+    last = len(prefix) - 1
+    for index, ch in enumerate(prefix):
+        if ch in node and not node[ch]:
+            return
+        if index == last:
+            node[ch] = {}
+        else:
+            node = node.setdefault(ch, {})
+
+
 def _contains_guard(needles):
-    minimal = []
-    for needle in sorted(dict.fromkeys(needles), key=len):
-        if not any(short in needle for short in minimal):
-            minimal.append(needle)
-    if minimal == [""]:
+    prefixes = sorted(dict.fromkeys(needle[:_GUARD_PREFIX] for needle in needles), key=len)
+    if prefixes[0] == "":
         return re.compile("")
     root = {}
-    for needle in minimal:
-        node = root
-        for ch in needle:
-            node = node.setdefault(ch, {})
+    for prefix in prefixes:
+        _insert_prefix(root, prefix)
     return re.compile(_trie_pattern(root))
 
 

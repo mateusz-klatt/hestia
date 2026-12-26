@@ -370,6 +370,30 @@ class PeriodAndRuleTests(unittest.TestCase):
         with self.assertRaises(AnalyticsError):
             match_rule(guarded, shop_only_body, match_texts(shop_only_body))
 
+    def test_contains_guard_bounds_deep_casefold_prefixes_and_max_rule_sets(self):
+        base = {"enabled": True, "kind": "expense", "field": "description", "operator": "contains"}
+        # U+FB03 expands 3x under casefold(); deep shared prefixes stay bounded without RecursionError
+        # while still verifying the full needle beyond the 16-char guard prefix.
+        deep_rules = [
+            base | {"id": f"d-{i}-{suffix}", "value": "ﬃ" * i + suffix + "z" * (255 - i - len(suffix) + 1)}
+            for i in range(253)
+            for suffix in ("g", "fh", "ffk")
+        ]
+        compiled, safe = compile_rules(deep_rules)
+        self.assertTrue(safe)
+        target = deep_rules[-1]
+        hit_body = payload(remittance_information=[target["value"]])
+        self.assertIs(match_rule(compiled, hit_body, match_texts(hit_body))[0], target)
+        # Matching only the 16-char guard prefix without the full 256-char needle must not false-match.
+        near_miss = payload(remittance_information=["ffi" * 8 + "unmatched"])
+        self.assertIsNone(match_rule(compiled, near_miss, match_texts(near_miss))[0])
+
+        large_rules = [base | {"id": f"m-{i:04d}", "value": f"rule-{i:04d}-" + ("x" * 246)} for i in range(5000)]
+        large_compiled, large_safe = compile_rules(large_rules)
+        self.assertTrue(large_safe)
+        last_hit = payload(remittance_information=[large_rules[-1]["value"]])
+        self.assertIs(match_rule(large_compiled, last_hit, match_texts(last_hit))[0], large_rules[-1])
+
     def test_bank_card_repayment_detection_and_scope_guards(self):
         positives = (
             ("standard", payload(remittance_information=["Spłata karty kredytowej"]), None),
