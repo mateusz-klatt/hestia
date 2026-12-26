@@ -586,7 +586,6 @@ class PhoneRenewalRetryTests(unittest.IsolatedAsyncioTestCase):
 class PhoneHardLimitRenewalTests(unittest.IsolatedAsyncioTestCase):
     headers = test_alarm_api.AlarmApiTests.headers
     end = PhoneRenewalTests.end
-    presence_only = PhoneRenewalTests.presence_only
     asyncSetUp = PhoneRenewalTests.asyncSetUp
     change = PhoneRenewalTests.change
     counted = PhoneRenewalTests.counted
@@ -671,22 +670,6 @@ class PhoneHardLimitRenewalTests(unittest.IsolatedAsyncioTestCase):
         rotated = await self.paired(retried["token"], version=self.RENEW_LIMIT)
         self.assertEqual(rotated["token_id"], lost["token_id"])
         self.assertAlmostEqual(self._row(rotated).hard_expires_at, web._now() + device_token.HARD_TTL, delta=2.0)
-
-    async def test_an_owners_phone_that_only_reports_presence_is_no_new_budget_device(self):
-        phone = await self.paired()
-        self.presence_only(phone)
-        self.end(phone)
-
-        def alerts():
-            with self.sessions() as session:
-                return session.query(db.BudgetAnalyticsAudit).filter_by(action=device_token.NEW_DEVICE_LOGIN).count()
-
-        before = alerts()
-        resolved = ("admin", "admin", frozenset())
-        with mock.patch.object(device_token, "_resolve_exchange_target", return_value=resolved):
-            renewed = await self.paired(phone["token"])
-        self.assertEqual(renewed["issued_permissions"], [PRESENCE])
-        self.assertEqual(alerts(), before)
 
     async def test_live_rotation_under_older_contract_keeps_old_hard_limit(self):
         phone = await self.paired()

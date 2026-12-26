@@ -162,10 +162,10 @@ The same managers get three more notices, also without names, sent and retried l
   so arm it by hand if nobody is home.
 
 A phone's credential ends 180 days after pairing (or 90 days after its last use, whichever comes first). `credential_ending` warns of that
-21 days before and again 3 days before, in every mode: the phone must be unpaired in the app and paired again. Pairing
-again without unpairing only rotates the credential. From contract 0.129.0 that starts the 180 days anew, unless the
-person signed in before a budget owner revoked one of their phones. With an older app it keeps the 180-day limit and
-moves only the 90 days of inactivity, up to that limit. Both warnings use the same text, which asks for that
+21 days before and again 3 days before, in every mode. Unpairing the phone in the app and pairing it again always helps.
+Pairing again without unpairing only rotates the credential. From contract 0.129.0 that starts the 180 days anew, unless
+the person signed in before a budget owner revoked one of their phones; then they sign in again first. With an older app
+it keeps the 180-day limit and moves only the 90 days of inactivity, up to that limit. Both warnings use the same text, which asks for that
 at once and names no period. The warning goes to the phones of the member
 whose phone it is. If none of them gets alerts, it goes to the alarm managers, without a name. If the phone is silent
 and managers were not reached by `auto_stale`, it goes straight to the managers (falling back to the member if no
@@ -178,7 +178,8 @@ date for each phone, and from contract 0.128.0 members with `alarm.view` or `pre
 An app that knows contract 0.115.0 can pair again by itself after that date (#606), as long as the member is signed in
 on the phone and may use a budget. A sign-in lasts 30 days; after that, the app asks for a new one first. The phone then
 counts for the alarm again, unless it had been taken out of it or its credential was revoked. If the answer of the
-server got lost, the member turns the reporting on again in the app (#643).
+server got lost, an app that knows contract 0.126.0 can ask again by itself. With an older one, the member turns the
+reporting on again in the app (#643).
 
 If no device can report at all, only “There is no active presence device” is sent. The journal records each member who
 drops out (`alarm_member_uncounted`), and why each presence device left: `withdrawn` by the phone (also by a
