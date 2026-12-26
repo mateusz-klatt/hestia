@@ -98,6 +98,7 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
   const [hidden, setHidden] = useState(true);
   const [devices, setDevices] = useState<ReceiptDevice[]>([]);
   const [error, setError] = useState("");
+  const [listFailed, setListFailed] = useState(false);
   const [notice, setNotice] = useState("");
   const [pairing, setPairing] = useState<ReceiptPair | null>(null);
   const [now, setNow] = useState(() => Date.now());
@@ -126,13 +127,17 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
         return;
       }
       setHidden(false);
-      setError(result.ok ? "" : t("budget.devices.listError"));
-      setDevices(result.ok && Array.isArray(result.data) ? result.data : []);
+      setListFailed(!result.ok);
+      // A read that fails says nothing about the devices, so the ones already shown keep their buttons.
+      if (result.ok) setDevices(Array.isArray(result.data) ? result.data : []);
     });
     return () => { listGeneration.current += 1; };
   }, [api, revision, listRevision, onAccessLoss, hide]);
 
-  useEffect(() => () => { actionGeneration.current += 1; }, [api]);
+  useEffect(() => () => {
+    actionGeneration.current += 1;
+    setDevices([]);  // Another account's API must not inherit this one's list.
+  }, [api]);
 
   useEffect(() => {
     if (hidden || focusRevision === 0) return;
@@ -180,6 +185,12 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
           onClick={() => { void run(api.pairReceiptDevice, setPairing, t("budget.devices.pairError")); }}>{t("budget.devices.add")}</button>
       </header>
       {error === "" ? null : <p className="budget-notice" role="alert">{error}</p>}
+      {listFailed ? (
+        <div className="budget-notice budget-entries-action" role="alert">
+          <span>{t("budget.devices.listError")}</span>
+          <button type="button" onClick={() => { setListRevision((current) => current + 1); }}>{t("budget.receipts.retry")}</button>
+        </div>
+      ) : null}
       <StatusLine text={notice === "" ? null : notice} />
       {pairing === null ? null : (
         <div className="budget-pair">
@@ -197,7 +208,7 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
           </div>
         </div>
       )}
-      {devices.length === 0 ? <p className="budget-muted">{t("budget.devices.empty")}</p> : (
+      {devices.length === 0 ? (listFailed ? null : <p className="budget-muted">{t("budget.devices.empty")}</p>) : (
         <ul className="budget-facts">
           {devices.map((device) => (
             <li key={device.token_id}>

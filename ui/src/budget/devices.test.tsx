@@ -220,6 +220,32 @@ describe("receipt devices", () => {
     expect(rows()).toEqual(["VestaRevoke"]);
   });
 
+  it("keeps the other devices if the list can't be read after a revoke, and offers another try", async () => {
+    const pixel = { ...device, token_id: "33333333-3333-4333-8333-333333333333", device_name: "Pixel" };
+    const client = api([device, pixel]);
+    client.revokeReceiptDevice.mockImplementation(() => ok({ ok: true }));
+    await render(client);
+    client.receiptDevices.mockImplementation(() => fail(503, "budget_unavailable"));
+    await act(async () => { button("Revoke").click(); await Promise.resolve(); });
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Devices could not be loaded.");
+    expect([...host.querySelectorAll("li")].map((row) => row.textContent)).toEqual(["PixelRevoke"]);
+    await act(async () => { button("Revoke").click(); await Promise.resolve(); });
+    expect(host.querySelector("li")).toBeNull();
+    expect(host.textContent).not.toContain("No devices yet.");  // Nobody knows that while the read fails.
+    client.receiptDevices.mockImplementation(() => ok([]));
+    await act(async () => { button("Retry").click(); await Promise.resolve(); });
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+    expect(host.textContent).toContain("No devices yet.");
+  });
+
+  it("drops the devices of one account when another one's list can't be read", async () => {
+    await render(api([device]));
+    const other = api();
+    other.receiptDevices.mockImplementation(() => fail(503, "budget_unavailable"));
+    await render(other);
+    expect(host.textContent).not.toContain("Vesta");
+  });
+
   it("keeps the device on a failed revoke and reports loss of access to the budget", async () => {
     const client = api([device]);
     client.revokeReceiptDevice.mockImplementationOnce(() => fail(503, "budget_unavailable"));
