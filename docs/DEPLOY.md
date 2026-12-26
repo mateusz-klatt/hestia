@@ -156,9 +156,10 @@ The same managers get three more notices, also without names, sent and retried l
   and is sent only if the alarm is still kept unarmed then. It replaces `member_missing` when both have the same cause.
 - `auto_stale`, when a counted member's phone went quiet and so keeps Auto mode from being armed: it has sent nothing for
   longer than `presence_stale_s`, or its sign-in has expired. A new sign-in that never reports counts as quiet once it
-  is `presence_stale_s` old. It is sent while nobody counted is known to be home and another
-  counted member is known to be away. If Auto mode had the alarm armed, it is also sent when every counted phone went quiet. One for each silence, until that phone reports again; phones that go quiet one after the other are
-  told one by one. It is not sent while `auto_blocked` has already told of the same unarmed home. The alarm stays idle,
+  is `presence_stale_s` old. It is sent while nobody counted is known to be home, also when the last phone that reported
+  goes quiet at home and Auto mode had not armed the alarm: nobody can tell then whether the home is empty. So it can
+  also reach a person who is at home with a phone that is off. One for each silence, until that phone reports again;
+  phones that go quiet one after the other are told one by one. It is not sent while `auto_blocked` has already told of the same unarmed home. The alarm stays idle,
   so arm it by hand if nobody is home.
 
 A phone's credential ends 180 days after pairing (or 90 days after its last use, whichever comes first). `credential_ending` warns of that

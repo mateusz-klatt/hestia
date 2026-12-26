@@ -1333,10 +1333,13 @@ class AlarmEngine:
 
     def _note_quiet_phones(self, session, occ: dict, *, tell: bool, idle: bool) -> None:
         """One notice for each silence of a counted member's phone that keeps Auto from arming while nobody is known
-        to be home. The silence lasts until the member's presence is known again, whatever happens meanwhile. Phones
-        that go quiet one after the other are told one by one, and together if one evaluation finds them.
+        to be home, also if Auto hadn't armed and nobody is known to be away: the last phone that reported may be the
+        one that died, and then no other phone can tell that the home is empty. The silence lasts until the member's
+        presence is known again, whatever happens meanwhile. Phones that go quiet one after the other are told one by
+        one, and together if one evaluation finds them. Nothing is told if the managers know that a missing member
+        blocks Auto.
 
-        A notice dropped unsent is stored again if somebody leaves during the same silence, for the phones that
+        A notice dropped unsent is stored again if it becomes true again during the same silence, for the phones that
         don't have it.
         """
         row = session.get(AppMeta, _STALE_NOTED_KEY)
@@ -1357,7 +1360,7 @@ class AlarmEngine:
         waiting = {name for name, notice in told.items() if notice == pending}
         new = quiet - told.keys()
         due = new if dropped is None else new | (waiting & quiet)
-        if due and idle and tell and self._quiet_is_news(session, presence, (told.keys() & quiet) - due):
+        if due and idle and tell and not self._block_told(session):
             notice = self._queue_notice(session, PUSH_AUTO_STALE, None if new else dropped)
             told.update(dict.fromkeys(sorted(new | waiting), notice))
             dropped = None
@@ -1365,17 +1368,13 @@ class AlarmEngine:
             session.merge(AppMeta(key=_STALE_NOTED_KEY, value=json.dumps([told, dropped])))
 
     @staticmethod
-    def _quiet_is_news(session, presence: dict, told: "set[str]") -> bool:
-        """Whether an unarmed home with a newly quiet phone is worth a notice: a counted member is known to be away,
-        or Auto had the alarm armed and no quiet phone has been told yet. If the managers know that a missing member
-        blocks Auto, it is not."""
+    def _block_told(session) -> bool:
+        """Whether the managers know that a missing member blocks Auto."""
         blocked = session.get(AppMeta, _BLOCKED_NOTED_KEY)
-        if blocked is not None:
-            _noted_at, block_told, dropped = json.loads(blocked.value)
-            if block_told and dropped is None:
-                return False
-        return STATE_AWAY in presence.values() or (
-            not told and session.get(AppMeta, _AUTO_WAS_ARMED_KEY) is not None)
+        if blocked is None:
+            return False
+        _noted_at, told, dropped = json.loads(blocked.value)
+        return told and dropped is None
 
     def _tell_auto_idle(self) -> None:
         try:

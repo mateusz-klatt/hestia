@@ -617,9 +617,9 @@ class NoticeTests(unittest.TestCase):
                     self._assert_sent(STALE)
                     continue
                 self._assert_sent(STALE, STALE)
-                self.clock.advance(DAY + 1)  # the owner's phone too, which leaves nobody to hear of
+                self.clock.advance(DAY + 1)  # the owner's phone too, the last one that reported
                 self.engine.status()
-                self._assert_sent(STALE, STALE)
+                self._assert_sent(STALE, STALE, STALE)
 
     def test_a_second_silence_joins_an_unsent_notice(self):
         store_sql.add_user("lodger", "h", "operator", path=self.path)
@@ -702,15 +702,53 @@ class NoticeTests(unittest.TestCase):
         self.engine.status()
         self._assert_sent(STALE, STALE)
 
-    def test_stale_reports_are_no_news_if_auto_was_not_armed_and_nobody_is_known_to_be_away(self):
+    def test_the_last_phones_that_go_quiet_are_told_although_auto_was_not_armed(self):
         for states in (("home", "home"), ("home", "away")):
             with self.subTest(states=states):
                 self._both_home()
                 for username, state in zip(("owner", "spouse"), states):
                     self._report(state, username)
-                self.clock.advance(DAY + 1)
+                self.clock.advance(DAY - 1)
                 self.engine.status()
-                self._assert_sent()
+                self.assertEqual(self.notifier.sent, [])
+                self.clock.advance(2)
+                self.assertFalse(self.engine.status()["effective_armed"])
+                self._assert_sent(STALE)
+
+    def test_the_only_phone_that_dies_at_home_is_told_once_for_each_silence(self):
+        self._count("owner", "home")
+        for silences in (1, 2):
+            self.clock.advance(DAY + 1)
+            self.engine.status()
+            self._assert_sent(*[STALE] * silences)
+            self._report("home", "owner")
+        self.engine.set_mode("disarmed", "owner")
+        self.clock.advance(DAY + 1)
+        self.engine.status()
+        self._assert_sent(STALE, STALE)
+        self.engine.set_mode("auto", "owner")
+        self._assert_sent(STALE, STALE, STALE)
+
+    def test_the_last_phone_is_told_although_an_earlier_silence_was_told_before_somebody_came_home(self):
+        self._everyone_leaves()
+        self._owner_reports_after(DAY + 1)
+        self._assert_sent(STALE)  # the spouse's phone
+        self._report("home", "owner")
+        self._assert_sent(STALE)
+        self.clock.advance(DAY + 1)  # and now the owner's phone dies at home
+        self.engine.status()
+        self._assert_sent(STALE, STALE)
+
+    def test_the_last_phone_is_no_news_after_the_notice_of_a_block(self):
+        store_sql.add_user("lodger", "h", "operator", path=self.path)
+        self._both_home()
+        self._count("lodger", "home")
+        self.engine.unenroll("lodger-phone")
+        self._report("away", "spouse", "owner")
+        self._assert_sent(MISSING, BLOCKED)
+        self.clock.advance(DAY + 1)
+        self.engine.status()
+        self._assert_sent(MISSING, BLOCKED)
 
     def test_a_new_phone_that_has_not_reported_yet_is_not_a_stale_one(self):
         self._count("owner", "away")
@@ -814,12 +852,12 @@ class NoticeTests(unittest.TestCase):
         self.engine.set_mode("auto", "owner")
         self._assert_sent(STALE)
 
-    def test_a_new_sign_in_is_no_news_if_auto_was_not_armed_and_nobody_is_known_to_be_away(self):
+    def test_a_new_sign_in_and_the_last_phone_that_go_quiet_together_are_one_notice(self):
         self._count("owner", "home")
         self._signs_in_without_reporting()
         self.clock.advance(DAY + 1)
         self.engine.status()
-        self._assert_sent()
+        self._assert_sent(STALE)
 
     def test_a_new_sign_in_that_reports_in_time_is_no_news(self):
         self._count("owner", "away")
