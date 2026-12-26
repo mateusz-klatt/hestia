@@ -11398,7 +11398,7 @@ export interface components {
             allow_automations?: boolean;
             /**
              * Allow Devices
-             * @description From 0.125.0: whether the client may be granted hestia.devices.write. Such a client gets no scope for the budget or receipts, so allow_receipts with it is refused. Needs X-Hestia-Contract-Version. Omitted means no.
+             * @description From 0.125.0: whether the client may be granted hestia.devices.write. By default, such a client gets no scope for the budget or receipts, so allow_receipts with it is refused unless allow_devices_with_budget is also set. Needs X-Hestia-Contract-Version. Omitted means no.
              */
             allow_devices?: boolean;
             /**

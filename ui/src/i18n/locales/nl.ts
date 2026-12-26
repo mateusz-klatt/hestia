@@ -80,7 +80,7 @@ const messages: Partial<Messages> = {
   "mcp.admin": "AI-connectoren",
   "mcp.allowReceipts": "Deze app toestaan bonnen als concept toe te voegen",
   "mcp.allowAutomations": "Deze app toestaan de automatiseringen in huis te wijzigen",
-  "mcp.allowDevices": "Deze app toestaan de apparaten te bedienen die voor AI-assistenten zijn gekozen. De app kan dan het budget en de bonnen niet lezen.",
+  "mcp.allowDevices": "Deze app toestaan de apparaten te bedienen die voor AI-assistenten zijn gekozen. Standaard kan de app het budget en de bonnen niet lezen.",
   "mcp.allowDevicesWithBudget": "Sta in deze app voor apparaatbediening ook budget en bonnen toe. Risico: tekst in een overboeking of bon kan de assistent ertoe aanzetten iets in huis te doen.",
   "mcp.authMethod": "Authenticatie bij het token-eindpunt",
   "mcp.clientId": "Client-ID",

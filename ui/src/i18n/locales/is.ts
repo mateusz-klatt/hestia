@@ -80,7 +80,7 @@ const messages: Partial<Messages> = {
   "mcp.admin": "Gervigreindartengingar",
   "mcp.allowReceipts": "Leyfa þessu forriti að bæta við kvittunum sem drögum",
   "mcp.allowAutomations": "Leyfa þessu forriti að breyta sjálfvirkni heimilisins",
-  "mcp.allowDevices": "Leyfa þessu forriti að stýra tækjum sem valin eru fyrir gervigreindaraðstoð. Þá getur það ekki lesið fjárhagsáætlunina eða kvittanir.",
+  "mcp.allowDevices": "Leyfa þessu forriti að stýra tækjum sem valin eru fyrir gervigreindaraðstoð. Sjálfgefið getur það ekki lesið fjárhagsáætlunina eða kvittanir.",
   "mcp.allowDevicesWithBudget": "Leyfa einnig fjárhagsáætlun og kvittanir í þessu tækjastýringarforriti. Áhætta: texti í millifærslu eða kvittun getur fengið aðstoðarmanninn til að framkvæma aðgerðir á heimilinu.",
   "mcp.authMethod": "Auðkenning á endapunkti aðgangslykla",
   "mcp.clientId": "Auðkenni biðlara",

@@ -80,7 +80,7 @@ const messages: Partial<Messages> = {
   "mcp.admin": "Mga konektor ng AI",
   "mcp.allowReceipts": "Payagan ang app na ito na magdagdag ng mga resibo bilang burador",
   "mcp.allowAutomations": "Payagan ang app na ito na baguhin ang mga automation sa bahay",
-  "mcp.allowDevices": "Payagan ang app na ito na kontrolin ang mga device na pinili para sa mga AI assistant. Hindi na nito mababasa ang badyet o mga resibo.",
+  "mcp.allowDevices": "Payagan ang app na ito na kontrolin ang mga device na pinili para sa mga AI assistant. Bilang default, hindi nito mababasa ang badyet o mga resibo.",
   "mcp.allowDevicesWithBudget": "Payagan din ang badyet at mga resibo sa device-control app na ito. Panganib: ang text sa bank transfer o resibo ay maaaring mag-utos sa assistant na kumilos sa bahay.",
   "mcp.authMethod": "Pagpapatunay sa endpoint ng token",
   "mcp.clientId": "ID ng kliyente",

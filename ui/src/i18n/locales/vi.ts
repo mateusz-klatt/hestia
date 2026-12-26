@@ -80,7 +80,7 @@ const messages: Partial<Messages> = {
   "mcp.admin": "Trình kết nối AI",
   "mcp.allowReceipts": "Cho phép ứng dụng này thêm biên lai dưới dạng bản nháp",
   "mcp.allowAutomations": "Cho phép ứng dụng này thay đổi các tự động hóa trong nhà",
-  "mcp.allowDevices": "Cho phép ứng dụng này điều khiển các thiết bị đã chọn cho trợ lý AI. Khi đó ứng dụng không thể đọc ngân sách hay biên lai.",
+  "mcp.allowDevices": "Cho phép ứng dụng này điều khiển các thiết bị đã chọn cho trợ lý AI. Theo mặc định, ứng dụng không thể đọc ngân sách hay biên lai.",
   "mcp.allowDevicesWithBudget": "Cũng cho phép ngân sách và biên lai trên ứng dụng điều khiển thiết bị này. Rủi ro: văn bản trong giao dịch chuyển khoản hoặc biên lai có thể khiến trợ lý tác động đến nhà.",
   "mcp.authMethod": "Xác thực tại điểm cuối cấp mã thông báo",
   "mcp.clientId": "ID ứng dụng khách",

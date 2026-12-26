@@ -1491,7 +1491,7 @@ td.seen.fresh {
   gap: 0.6rem;
 }
 
-.mcp-fields label {
+.mcp-fields label:not([hidden]) {
   display: grid;
   gap: 0.25rem;
   min-width: 0;

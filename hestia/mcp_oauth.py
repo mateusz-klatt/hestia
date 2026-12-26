@@ -100,6 +100,7 @@ ADDED_READ_SCOPES = frozenset({SCOPE_RECEIPTS_READ, SCOPE_DEVICES_READ, SCOPE_AU
 # bank transfer or a receipt, and an assistant could follow an instruction in one.
 NOT_WITH_DEVICES = frozenset({SCOPE_BUDGET, SCOPE_RECEIPTS_READ, SCOPE_RECEIPTS})
 COMBINED_CLIENT_PREFIX = "mcp_client_combined:"
+DEVICE_CLIENT_PREFIX = "mcp_client_devices:"
 AUTH_METHODS = ("client_secret_basic", "client_secret_post")
 PRESETS = {
     "claude": ("https://claude.ai/api/mcp/auth_callback",),
@@ -331,16 +332,42 @@ def _combined_key(client_id: str) -> str:
     return COMBINED_CLIENT_PREFIX + client_id
 
 
+def _devices_key(client_id: str) -> str:
+    return DEVICE_CLIENT_PREFIX + client_id
+
+
 def _is_combined(session, client_id: str) -> bool:
     return session.get(AppMeta, _combined_key(client_id)) is not None
+
+
+def _has_active_device_grant(session, client_id: str) -> bool:
+    return any(
+        SCOPE_DEVICES_WRITE in _scopes(scopes)
+        for scopes in session.scalars(select(McpOAuthGrant.scopes).where(
+            McpOAuthGrant.client_id == client_id, McpOAuthGrant.revoked_at.is_(None),
+        ))
+    )
+
+
+def _is_device_isolated(session, client, own) -> bool:
+    return (
+        SCOPE_DEVICES_WRITE in own
+        or session.get(AppMeta, _devices_key(client.client_id)) is not None
+        or _has_active_device_grant(session, client.client_id)
+    )
 
 
 def _client_scopes(session, client) -> list:
     """What a client may ask for: the scopes it was registered with, and the read scopes added since."""
     own = ADDED_READ_SCOPES.union(_scopes(client.scopes))
-    if SCOPE_DEVICES_WRITE in own and not _is_combined(session, client.client_id):
+    if not _is_combined(session, client.client_id) and _is_device_isolated(session, client, own):
         own -= NOT_WITH_DEVICES
     return [scope for scope in SCOPES_SUPPORTED if scope in own]
+
+
+def _effective_scopes(session, scopes_text: str, client) -> list:
+    allowed = frozenset(_client_scopes(session, client))
+    return [scope for scope in _scopes(scopes_text) if scope in allowed]
 
 
 def _client_view(session, row: McpOAuthClient) -> dict:
@@ -410,6 +437,8 @@ def create_client(*, name, preset, redirect_uris, auth_method, actor, allow_rece
             _check_member_client(session, row, preset=preset, redirect_uris=redirect_uris, opt_in=opt_in)
         _prune(session, now)
         session.add(row)
+        if allow_devices:
+            session.add(AppMeta(key=_devices_key(row.client_id), value="1"))
         if allow_devices_with_budget:
             session.add(AppMeta(key=_combined_key(row.client_id), value="1"))
         session.flush()
@@ -646,9 +675,12 @@ def consent_view(raw, *, username=None) -> dict:
     """What the consent page shows ``username`` for a pending request."""
     with _read() as session:
         row, client = _pending(session, raw, _clock(), username)
+        effective = _effective_scopes(session, row.scopes, client)
+        if not effective:
+            raise OAuthError("invalid_scope")
         return {
             "client_name": client.name,
-            "scopes": [{"scope": scope, "description": SCOPE_DESCRIPTIONS[scope]} for scope in _scopes(row.scopes)],
+            "scopes": [{"scope": scope, "description": SCOPE_DESCRIPTIONS[scope]} for scope in effective],
             "redirect_host": urlsplit(row.redirect_uri).hostname,
             "expires_at": row.expires_at,
         }
@@ -673,8 +705,11 @@ def decide(raw, *, username, approve, browser=None) -> tuple:
         params = {"state": row.state, "iss": resource()}
         if not approve:
             return _with_query(row.redirect_uri, {"error": "access_denied", **params}), None, client.client_id
+        effective = _effective_scopes(session, row.scopes, client)
+        if not effective:
+            raise OAuthError("invalid_scope")
         grant = McpOAuthGrant(id=secrets.token_urlsafe(16), client_id=client.client_id, username=username,
-                              scopes=row.scopes, resource=row.resource, created_at=now, last_used_at=None,
+                              scopes=" ".join(effective), resource=row.resource, created_at=now, last_used_at=None,
                               revoked_at=None, revoked_reason=None)
         code = _CODE_PREFIX + secrets.token_urlsafe(32)
         session.add(grant)
@@ -692,21 +727,22 @@ def _authenticate_client(session, client_id, secret, method):
     return row
 
 
-def _issue(session, grant, family_id, now, access_scopes=None) -> tuple:
+def _issue(session, grant, family_id, now, access_scopes=None, refresh_scopes=None) -> tuple:
     """An access token for ``access_scopes`` (default: the grant's) and, with ``offline_access`` on the
-    grant, a refresh token that always carries the grant's full scope (RFC 6749 §6)."""
-    scopes = grant.scopes if access_scopes is None else access_scopes
+    grant, a refresh token that always carries ``refresh_scopes`` (default: the grant's full scope, RFC 6749 §6)."""
+    grant_scopes = grant.scopes if refresh_scopes is None else refresh_scopes
+    scopes = grant_scopes if access_scopes is None else access_scopes
     access = _ACCESS_PREFIX + secrets.token_urlsafe(32)
     session.add(McpOAuthToken(token_hash=digest(access), grant_id=grant.id, kind="access", family_id=family_id,
                               scopes=scopes, created_at=now, expires_at=now + ACCESS_TTL, used_at=None,
                               replaced_by=None, revoked_at=None))
     body = {"access_token": access, "token_type": "Bearer", "expires_in": ACCESS_TTL, "scope": scopes}
     refresh_hash = None
-    if SCOPE_OFFLINE in _scopes(grant.scopes):
+    if SCOPE_OFFLINE in _scopes(grant_scopes):
         refresh = _REFRESH_PREFIX + secrets.token_urlsafe(32)
         refresh_hash = digest(refresh)
         session.add(McpOAuthToken(token_hash=refresh_hash, grant_id=grant.id, kind="refresh", family_id=family_id,
-                                  scopes=grant.scopes, created_at=now, expires_at=now + REFRESH_TTL, used_at=None,
+                                  scopes=grant_scopes, created_at=now, expires_at=now + REFRESH_TTL, used_at=None,
                                   replaced_by=None, revoked_at=None))
         body["refresh_token"] = refresh
     return body, refresh_hash
@@ -733,8 +769,12 @@ def _exchange_code(session, client, form, now) -> dict:
             or not _verifier_matches(form.get("code_verifier"), code.code_challenge)
             or not _user_live(session, grant.username)):
         raise OAuthError("invalid_grant")
+    effective = _effective_scopes(session, grant.scopes, client)
+    if not effective:
+        raise OAuthError("invalid_grant")
     code.consumed_at = now
-    body, _ = _issue(session, grant, secrets.token_urlsafe(16), now)
+    effective_text = " ".join(effective)
+    body, _ = _issue(session, grant, secrets.token_urlsafe(16), now, effective_text, effective_text)
     return body
 
 
@@ -747,18 +787,19 @@ def _exchange_refresh(session, client, form, now) -> dict:
         revoked = _revoke_grants(session, McpOAuthGrant.id == grant.id, REASON_REFRESH_REUSE, now)
         raise OAuthError("invalid_grant", commit=bool(revoked), audit="mcp_refresh_reuse" if revoked else None,
                          grant_id=grant.id)
+    effective = [scope for scope in _effective_scopes(session, grant.scopes, client) if scope in _scopes(row.scopes)]
     if (row.revoked_at is not None or row.expires_at <= now or grant.revoked_at is not None
-            or SCOPE_OFFLINE not in _scopes(grant.scopes)
+            or SCOPE_OFFLINE not in effective
             or not _user_live(session, grant.username)):
         raise OAuthError("invalid_grant")
     access_scopes = None
     if form.get("scope", "") != "":  # an empty value counts as omitted (RFC 6749 §6)
         requested = _scopes(form["scope"])
-        if not requested or not set(requested) <= set(_scopes(grant.scopes)):
+        if not requested or not set(requested) <= set(effective):
             raise OAuthError("invalid_scope")
         access_scopes = " ".join(requested)
     row.used_at = now
-    body, replacement = _issue(session, grant, row.family_id, now, access_scopes)
+    body, replacement = _issue(session, grant, row.family_id, now, access_scopes, " ".join(effective))
     row.replaced_by = replacement
     return body
 
@@ -797,15 +838,16 @@ def revoke_token(raw, *, client_id, secret, method) -> "str | None":
 
 
 def _live_token(session, token_hash, now):
-    """``(token, grant)`` of a live access token bound to the current resource, else ``None``."""
+    """``(token, grant, client)`` of a live access token bound to the current resource, else ``None``."""
     row = session.get(McpOAuthToken, token_hash)
     if row is None or row.kind != "access" or row.revoked_at is not None or row.expires_at <= now:
         return None
     grant = session.get(McpOAuthGrant, row.grant_id)
+    client = _live_client(session, grant.client_id)
     if (grant.revoked_at is not None or grant.resource != resource()
-            or _live_client(session, grant.client_id) is None or not _user_live(session, grant.username)):
+            or client is None or not _user_live(session, grant.username)):
         return None
-    return row, grant
+    return row, grant, client
 
 
 def authenticate_access(raw) -> "AccessGrant | None":
@@ -818,8 +860,14 @@ def authenticate_access(raw) -> "AccessGrant | None":
         live = _live_token(session, token_hash, now)
         if live is None:
             return None
-        row, grant = live
-        scopes = frozenset(_scopes(row.scopes)) & frozenset(_scopes(grant.scopes))
+        row, grant, client = live
+        scopes = (
+            frozenset(_scopes(row.scopes))
+            & frozenset(_scopes(grant.scopes))
+            & frozenset(_client_scopes(session, client))
+        )
+        if not scopes:
+            return None
         access = AccessGrant(username=grant.username, grant_id=grant.id, client_id=grant.client_id,
                              token_hash=token_hash, scopes=scopes)
         stale = grant.last_used_at is None or now - grant.last_used_at >= _LAST_USED_RESOLUTION

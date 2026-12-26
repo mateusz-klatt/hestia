@@ -106,34 +106,54 @@ describe("MCP administration", () => {
     const automations = nth<HTMLInputElement>(form, "input[type=checkbox]", 1);
     const devices = nth<HTMLInputElement>(form, "input[type=checkbox]", 2);
     const combined = nth<HTMLInputElement>(form, "input[type=checkbox]", 3);
-    expect(combined.closest("label")?.hidden).toBe(true);
+    const combinedLabel = combined.closest("label");
+    expect(combinedLabel).not.toBeNull();
+    expect(combinedLabel?.hidden).toBe(true);
     expect(combined.disabled).toBe(true);
-    expect(combined.closest("label")?.textContent).toContain("Risk: text in a bank transfer or receipt");
+    expect(combinedLabel?.textContent).toContain("Risk: text in a bank transfer or receipt");
 
-    receipts.checked = true;
-    devices.checked = true;
-    devices.dispatchEvent(new Event("change"));
-    expect(combined.closest("label")?.hidden).toBe(false);
-    expect(combined.disabled).toBe(false);
-    expect(combined.checked).toBe(false);
-    expect(receipts.disabled).toBe(true);
-    expect(receipts.checked).toBe(false);
+    const fsModule = "node:fs";
+    const { readFileSync } = (await import(/* @vite-ignore */ fsModule)) as {
+      readFileSync: (path: string, encoding: "utf8") => string;
+    };
+    const css = readFileSync("src/style.css", "utf8");
+    expect(css).toContain(".mcp-fields label:not([hidden]) {");
+    expect(css).not.toMatch(/\.mcp-fields label\s*\{/);
+    const styleEl = document.createElement("style");
+    styleEl.textContent = `[hidden] { display: none; }\n${css.slice(css.indexOf(".mcp-fields:not([hidden])"))}`;
+    document.head.append(styleEl);
+    try {
+      expect(combinedLabel ? getComputedStyle(combinedLabel).display : "").toBe("none");
 
-    combined.checked = true;
-    combined.dispatchEvent(new Event("change"));
-    expect(receipts.disabled).toBe(false);
-    receipts.checked = true;
-    automations.checked = true;
-    q<HTMLInputElement>(form, "input").value = fixtureClient.name;
-    form.requestSubmit();
-    await vi.waitFor(() => { expect(root.textContent).toContain("fixture-secret"); });
-    expect(bodies).toEqual([{
-      name: fixtureClient.name, preset: "claude", auth_method: "client_secret_post",
-      allow_receipts: true, allow_automations: true, allow_devices: true, allow_devices_with_budget: true,
-    }]);
-    expect(combined.closest("label")?.hidden).toBe(true);
-    expect(combined.checked).toBe(false);
-    expect(receipts.disabled).toBe(false);
+      receipts.checked = true;
+      devices.checked = true;
+      devices.dispatchEvent(new Event("change"));
+      expect(combinedLabel?.hidden).toBe(false);
+      expect(combinedLabel ? getComputedStyle(combinedLabel).display : "").toBe("grid");
+      expect(combined.disabled).toBe(false);
+      expect(combined.checked).toBe(false);
+      expect(receipts.disabled).toBe(true);
+      expect(receipts.checked).toBe(false);
+
+      combined.checked = true;
+      combined.dispatchEvent(new Event("change"));
+      expect(receipts.disabled).toBe(false);
+      receipts.checked = true;
+      automations.checked = true;
+      q<HTMLInputElement>(form, "input").value = fixtureClient.name;
+      form.requestSubmit();
+      await vi.waitFor(() => { expect(root.textContent).toContain("fixture-secret"); });
+      expect(bodies).toEqual([{
+        name: fixtureClient.name, preset: "claude", auth_method: "client_secret_post",
+        allow_receipts: true, allow_automations: true, allow_devices: true, allow_devices_with_budget: true,
+      }]);
+      expect(combinedLabel?.hidden).toBe(true);
+      expect(combinedLabel ? getComputedStyle(combinedLabel).display : "").toBe("none");
+      expect(combined.checked).toBe(false);
+      expect(receipts.disabled).toBe(false);
+    } finally {
+      styleEl.remove();
+    }
   });
 
   it.each([

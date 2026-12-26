@@ -1631,7 +1631,8 @@ class McpClientCreateRequest(BaseModel):
     allow_devices: Annotated[bool, Field(
         default=None, json_schema_extra=_OMIT,
         description=f"From {ASSISTANT_DEVICES_VERSION_LABEL}: whether the client may be granted hestia.devices.write. "
-                    "Such a client gets no scope for the budget or receipts, so allow_receipts with it is refused. "
+                    "By default, such a client gets no scope for the budget or receipts, so allow_receipts with it is "
+                    "refused unless allow_devices_with_budget is also set. "
                     "Needs X-Hestia-Contract-Version. Omitted means no.")] = None
     allow_devices_with_budget: Annotated[bool, Field(
         default=None, json_schema_extra=_OMIT,

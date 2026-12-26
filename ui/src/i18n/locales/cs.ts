@@ -80,7 +80,7 @@ const messages: Partial<Messages> = {
   "mcp.admin": "Konektory AI",
   "mcp.allowReceipts": "Povolit této aplikaci přidávat účtenky jako koncepty",
   "mcp.allowAutomations": "Povolit této aplikaci měnit domácí automatizace",
-  "mcp.allowDevices": "Povolit této aplikaci ovládat zařízení vybraná pro asistenty AI. Nemůže pak číst rozpočet ani účtenky.",
+  "mcp.allowDevices": "Povolit této aplikaci ovládat zařízení vybraná pro asistenty AI. Ve výchozím nastavení nemůže číst rozpočet ani účtenky.",
   "mcp.allowDevicesWithBudget": "Povolit této aplikaci pro ovládání zařízení také rozpočet a účtenky. Riziko: text v bankovním převodu nebo na účtence může přimět asistenta jednat v domácnosti.",
   "mcp.authMethod": "Ověřování na koncovém bodu pro tokeny",
   "mcp.clientId": "ID klienta",

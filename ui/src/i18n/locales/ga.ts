@@ -80,7 +80,7 @@ const messages: Partial<Messages> = {
   "mcp.admin": "Nascóirí IS",
   "mcp.allowReceipts": "Lig don aip seo admhálacha a chur leis mar dhréachtaí",
   "mcp.allowAutomations": "Lig don aip seo uathoibrithe an tí a athrú",
-  "mcp.allowDevices": "Lig don aip seo na gléasanna a roghnaíodh do chúntóirí IS a rialú. Ní féidir léi an buiséad ná na hadmhálacha a léamh ansin.",
+  "mcp.allowDevices": "Lig don aip seo na gléasanna a roghnaíodh do chúntóirí IS a rialú. De réir réamhshocraithe, ní féidir léi an buiséad ná na hadmhálacha a léamh.",
   "mcp.allowDevicesWithBudget": "Ceadaigh an buiséad agus na hadmhálacha ar an aip rialaithe gléasanna seo freisin. Riosca: d’fhéadfadh téacs in aistriú bainc nó in admháil cur ar an gcúntóir gníomhú sa teach.",
   "mcp.authMethod": "Fíordheimhniú ag críochphointe na gcomharthaí",
   "mcp.clientId": "Aitheantas an chliaint",

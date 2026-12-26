@@ -82,7 +82,7 @@ const pl: Partial<Messages> = {
   "mcp.admin": "Integracje z AI",
   "mcp.allowReceipts": "Zezwól tej aplikacji dodawać paragony jako szkice",
   "mcp.allowAutomations": "Zezwól tej aplikacji zmieniać automatyzacje w domu",
-  "mcp.allowDevices": "Zezwól tej aplikacji sterować urządzeniami wybranymi dla asystentów AI. Nie odczyta wtedy budżetu ani paragonów.",
+  "mcp.allowDevices": "Zezwól tej aplikacji sterować urządzeniami wybranymi dla asystentów AI. Domyślnie nie odczyta ona budżetu ani paragonów.",
   "mcp.allowDevicesWithBudget": "Zezwól tej aplikacji sterującej urządzeniami także na dostęp do budżetu i paragonów. Ryzyko: tekst w przelewie bankowym lub paragonie może sprawić, że asystent zadziała na urządzeniach w domu.",
   "mcp.authMethod": "Uwierzytelnianie w punkcie końcowym tokenów",
   "mcp.clientId": "Identyfikator klienta",

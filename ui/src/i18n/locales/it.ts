@@ -80,7 +80,7 @@ const messages: Partial<Messages> = {
   "mcp.admin": "Connettori IA",
   "mcp.allowReceipts": "Consenti a questa app di aggiungere scontrini come bozze",
   "mcp.allowAutomations": "Consenti a questa app di modificare le automazioni di casa",
-  "mcp.allowDevices": "Consenti a questa app di controllare i dispositivi scelti per gli assistenti IA. In questo caso non può leggere il budget né gli scontrini.",
+  "mcp.allowDevices": "Consenti a questa app di controllare i dispositivi scelti per gli assistenti IA. Per impostazione predefinita, non può leggere il budget né gli scontrini.",
   "mcp.allowDevicesWithBudget": "Consenti anche il budget e gli scontrini su questa app di controllo dei dispositivi. Rischio: il testo di un bonifico o di uno scontrino può spingere l’assistente ad agire sulla casa.",
   "mcp.authMethod": "Autenticazione dell’endpoint dei token",
   "mcp.clientId": "ID del client",

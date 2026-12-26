@@ -80,7 +80,7 @@ const messages: Partial<Messages> = {
   "mcp.admin": "AI poveznici",
   "mcp.allowReceipts": "Dopusti ovoj aplikaciji dodavanje računa kao skica",
   "mcp.allowAutomations": "Dopusti ovoj aplikaciji mijenjanje kućnih automatizacija",
-  "mcp.allowDevices": "Dopusti ovoj aplikaciji upravljanje uređajima odabranima za AI asistente. Tada ne može čitati proračun ni račune.",
+  "mcp.allowDevices": "Dopusti ovoj aplikaciji upravljanje uređajima odabranima za AI asistente. Zadano ne može čitati proračun ni račune.",
   "mcp.allowDevicesWithBudget": "Dopusti ovoj aplikaciji za upravljanje uređajima i proračun i račune. Rizik: tekst u bankovnom prijenosu ili računu može navesti asistenta da djeluje na dom.",
   "mcp.authMethod": "Autentikacija na krajnjoj točki za tokene",
   "mcp.clientId": "ID klijenta",

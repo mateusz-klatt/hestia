@@ -80,7 +80,7 @@ const messages: Partial<Messages> = {
   "mcp.admin": "KI-Konnektoren",
   "mcp.allowReceipts": "Dieser App erlauben, Belege als Entwürfe hinzuzufügen",
   "mcp.allowAutomations": "Dieser App erlauben, die Automatisierungen deines Zuhauses zu ändern",
-  "mcp.allowDevices": "Dieser App erlauben, die für KI-Assistenten ausgewählten Geräte zu steuern. Budget und Belege kann sie dann nicht lesen.",
+  "mcp.allowDevices": "Dieser App erlauben, die für KI-Assistenten ausgewählten Geräte zu steuern. Standardmäßig kann sie Budget und Belege nicht lesen.",
   "mcp.allowDevicesWithBudget": "Dieser App zur Gerätesteuerung auch Zugriff auf Budget und Belege erlauben. Risiko: Text in einer Überweisung oder einem Beleg kann den Assistenten dazu bringen, im Zuhause zu handeln.",
   "mcp.authMethod": "Authentifizierung am Token-Endpunkt",
   "mcp.clientId": "Client-ID",

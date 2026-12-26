@@ -80,7 +80,7 @@ const messages: Partial<Messages> = {
   "mcp.admin": "Lidhës të IA-së",
   "mcp.allowReceipts": "Lejo këtë aplikacion të shtojë kuponë si skica",
   "mcp.allowAutomations": "Lejo këtë aplikacion të ndryshojë automatizimet e shtëpisë",
-  "mcp.allowDevices": "Lejo këtë aplikacion të komandojë pajisjet e zgjedhura për asistentët e IA-së. Atëherë nuk mund të lexojë buxhetin ose faturat.",
+  "mcp.allowDevices": "Lejo këtë aplikacion të komandojë pajisjet e zgjedhura për asistentët e IA-së. Si parazgjedhje, nuk mund të lexojë buxhetin ose faturat.",
   "mcp.allowDevicesWithBudget": "Lejo edhe buxhetin dhe faturat në këtë aplikacion të kontrollit të pajisjeve. Rreziku: teksti në një transfertë bankare ose faturë mund ta bëjë asistentin të veprojë në shtëpi.",
   "mcp.authMethod": "Autentikimi në pikën fundore të tokenëve",
   "mcp.clientId": "ID-ja e klientit",

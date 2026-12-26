@@ -707,3 +707,126 @@ class RetentionTests(McpServiceBase):
                 self.assertIsNotNone(session.get(db.McpOAuthGrant, grant_id))
                 self.assertIsNone(session.get(db.McpOAuthToken, mcp_oauth.digest(first["refresh_token"])))
                 self.assertIsNotNone(session.get(db.McpOAuthToken, mcp_oauth.digest(second["refresh_token"])))
+
+
+class DeviceIsolationAuditTests(McpServiceBase):
+    """Regressions for Codex audit of #717: mutable SQLite scope rows never bypass device isolation."""
+
+    def test_widened_pending_request_is_narrowed_or_refused_at_consent_and_decision(self):
+        client_id, _ = self.new_client(allow_devices=True)
+        allowed_scope = f"{mcp_oauth.SCOPE_DEVICES_WRITE} {mcp_oauth.SCOPE_OFFLINE}"
+        raw = self.pending(client_id, scope=allowed_scope)
+        with self.sessions.begin() as session:
+            session.get(db.McpOAuthRequest, mcp_oauth.digest(raw)).scopes = (
+                f"{allowed_scope} {mcp_oauth.SCOPE_BUDGET} {mcp_oauth.SCOPE_RECEIPTS_READ}"
+            )
+        view = mcp_oauth.consent_view(raw, username="admin")
+        self.assertEqual([item["scope"] for item in view["scopes"]],
+                         [mcp_oauth.SCOPE_DEVICES_WRITE, mcp_oauth.SCOPE_OFFLINE])
+        redirect, grant_id, _ = mcp_oauth.decide(raw, username="admin", approve=True)
+        self.assertIsNotNone(query_value(redirect, "code"))
+        with self.sessions() as session:
+            self.assertEqual(session.get(db.McpOAuthGrant, grant_id).scopes, allowed_scope)
+
+        # If every scope on a mutated pending request is forbidden, viewing and approving fail closed (denying works).
+        only_budget = self.pending(client_id, scope=allowed_scope)
+        with self.sessions.begin() as session:
+            session.get(db.McpOAuthRequest, mcp_oauth.digest(only_budget)).scopes = mcp_oauth.SCOPE_BUDGET
+        with self.assertRaises(OAuthError) as raised:
+            mcp_oauth.consent_view(only_budget, username="admin")
+        self.assertEqual(raised.exception.code, "invalid_scope")
+        with self.assertRaises(OAuthError) as raised:
+            mcp_oauth.decide(only_budget, username="admin", approve=True)
+        self.assertEqual(raised.exception.code, "invalid_scope")
+        denied, no_grant, _ = mcp_oauth.decide(only_budget, username="admin", approve=False)
+        self.assertEqual(query_value(denied, "error"), "access_denied")
+        self.assertIsNone(no_grant)
+
+    def test_widened_grant_and_tokens_are_rechecked_on_code_refresh_and_access(self):
+        client_id, secret = self.new_client(allow_devices=True)
+        allowed_scope = f"{mcp_oauth.SCOPE_DEVICES_WRITE} {mcp_oauth.SCOPE_OFFLINE}"
+        code, grant_id = self.code(client_id, scope=allowed_scope)
+        with self.sessions.begin() as session:
+            session.get(db.McpOAuthGrant, grant_id).scopes = (
+                f"{allowed_scope} {mcp_oauth.SCOPE_BUDGET} {mcp_oauth.SCOPE_RECEIPTS}"
+            )
+        body = mcp_oauth.token({"grant_type": "authorization_code", "code": code, "redirect_uri": CALLBACK,
+                                "code_verifier": VERIFIER, "resource": RESOURCE},
+                               client_id=client_id, secret=secret, method="client_secret_post")
+        self.assertEqual(body["scope"], allowed_scope)
+        self.assertEqual(mcp_oauth.authenticate_access(body["access_token"]).scopes,
+                         frozenset({mcp_oauth.SCOPE_DEVICES_WRITE, mcp_oauth.SCOPE_OFFLINE}))
+
+        # Widening both the refresh token row and grant row still cannot refresh into budget/receipt scopes.
+        with self.sessions.begin() as session:
+            session.get(db.McpOAuthToken, mcp_oauth.digest(body["refresh_token"])).scopes = (
+                f"{allowed_scope} {mcp_oauth.SCOPE_BUDGET}"
+            )
+        with self.assertRaises(OAuthError) as raised:
+            mcp_oauth.token({"grant_type": "refresh_token", "refresh_token": body["refresh_token"],
+                             "scope": mcp_oauth.SCOPE_BUDGET, "resource": RESOURCE},
+                            client_id=client_id, secret=secret, method="client_secret_post")
+        self.assertEqual(raised.exception.code, "invalid_scope")
+        refreshed = mcp_oauth.token({"grant_type": "refresh_token", "refresh_token": body["refresh_token"],
+                                     "resource": RESOURCE},
+                                    client_id=client_id, secret=secret, method="client_secret_post")
+        self.assertEqual(refreshed["scope"], allowed_scope)
+
+        # Widening the live access token row alongside the grant row is still stripped on authenticate_access.
+        with self.sessions.begin() as session:
+            session.get(db.McpOAuthToken, mcp_oauth.digest(refreshed["access_token"])).scopes = (
+                f"{allowed_scope} {mcp_oauth.SCOPE_BUDGET} {mcp_oauth.SCOPE_RECEIPTS_READ}"
+            )
+        self.assertEqual(mcp_oauth.authenticate_access(refreshed["access_token"]).scopes,
+                         frozenset({mcp_oauth.SCOPE_DEVICES_WRITE, mcp_oauth.SCOPE_OFFLINE}))
+
+        # Empty intersection refuses code exchange, refresh, and bearer authentication.
+        empty_code, empty_grant = self.code(client_id, scope=allowed_scope)
+        with self.sessions.begin() as session:
+            session.get(db.McpOAuthGrant, empty_grant).scopes = mcp_oauth.SCOPE_BUDGET
+        with self.assertRaises(OAuthError) as raised:
+            mcp_oauth.token({"grant_type": "authorization_code", "code": empty_code, "redirect_uri": CALLBACK,
+                             "code_verifier": VERIFIER, "resource": RESOURCE},
+                            client_id=client_id, secret=secret, method="client_secret_post")
+        self.assertEqual(raised.exception.code, "invalid_grant")
+        with self.sessions.begin() as session:
+            session.get(db.McpOAuthGrant, grant_id).scopes = mcp_oauth.SCOPE_BUDGET
+        self.assertIsNone(mcp_oauth.authenticate_access(refreshed["access_token"]))
+        with self.assertRaises(OAuthError) as raised:
+            mcp_oauth.token({"grant_type": "refresh_token", "refresh_token": refreshed["refresh_token"],
+                             "resource": RESOURCE},
+                            client_id=client_id, secret=secret, method="client_secret_post")
+        self.assertEqual(raised.exception.code, "invalid_grant")
+
+    def test_device_isolation_survives_client_scope_removal_and_combined_opt_in_deletion(self):
+        client_id, _ = self.new_client(allow_devices=True)
+        with self.sessions.begin() as session:
+            session.get(db.McpOAuthClient, client_id).scopes = (
+                f"{mcp_oauth.SCOPE_BUDGET} {mcp_oauth.SCOPE_OFFLINE}"
+            )
+        listed = {item["client_id"]: item for item in mcp_oauth.list_clients()}[client_id]
+        for forbidden in mcp_oauth.NOT_WITH_DEVICES:
+            self.assertNotIn(forbidden, listed["scopes"])
+
+        # Legacy client without AppMeta device marker stays isolated while an active device-write grant exists.
+        legacy_id, _ = self.new_client(allow_devices=True)
+        self.code(legacy_id, scope=f"{mcp_oauth.SCOPE_DEVICES_WRITE} {mcp_oauth.SCOPE_OFFLINE}")
+        with self.sessions.begin() as session:
+            session.delete(session.get(db.AppMeta, mcp_oauth._devices_key(legacy_id)))
+            session.get(db.McpOAuthClient, legacy_id).scopes = (
+                f"{mcp_oauth.SCOPE_BUDGET} {mcp_oauth.SCOPE_OFFLINE}"
+            )
+        legacy = {item["client_id"]: item for item in mcp_oauth.list_clients()}[legacy_id]
+        for forbidden in mcp_oauth.NOT_WITH_DEVICES:
+            self.assertNotIn(forbidden, legacy["scopes"])
+
+        # Deleting mcp_client_combined:<id> snaps a combined client back to isolated mode even if scopes omit devices.
+        combined_id, _ = self.new_client(allow_devices=True, allow_receipts=True, allow_devices_with_budget=True)
+        with self.sessions.begin() as session:
+            session.delete(session.get(db.AppMeta, mcp_oauth._combined_key(combined_id)))
+            session.get(db.McpOAuthClient, combined_id).scopes = (
+                f"{mcp_oauth.SCOPE_BUDGET} {mcp_oauth.SCOPE_OFFLINE}"
+            )
+        combined = {item["client_id"]: item for item in mcp_oauth.list_clients()}[combined_id]
+        for forbidden in mcp_oauth.NOT_WITH_DEVICES:
+            self.assertNotIn(forbidden, combined["scopes"])

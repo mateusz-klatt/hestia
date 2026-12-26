@@ -80,7 +80,7 @@ const messages: Partial<Messages> = {
   "mcp.admin": "AI 커넥터",
   "mcp.allowReceipts": "이 앱이 영수증을 초안으로 추가하도록 허용",
   "mcp.allowAutomations": "이 앱이 집의 자동화를 변경하도록 허용",
-  "mcp.allowDevices": "이 앱이 AI 어시스턴트용으로 선택된 기기를 제어하도록 허용합니다. 그러면 예산이나 영수증은 읽을 수 없습니다.",
+  "mcp.allowDevices": "이 앱이 AI 어시스턴트용으로 선택된 기기를 제어하도록 허용합니다. 기본적으로 예산이나 영수증은 읽을 수 없습니다.",
   "mcp.allowDevicesWithBudget": "이 기기 제어 앱에서 예산과 영수증도 허용합니다. 위험: 은행 이체나 영수증의 텍스트로 인해 어시스턴트가 집안 기기를 조작할 수 있습니다.",
   "mcp.authMethod": "토큰 엔드포인트 인증 방식",
   "mcp.clientId": "클라이언트 ID",
