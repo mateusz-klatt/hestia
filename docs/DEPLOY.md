@@ -163,7 +163,9 @@ The same managers get three more notices, also without names, sent and retried l
 
 A phone's credential ends 180 days after pairing (or 90 days after its last use, whichever comes first). `credential_ending` warns of that
 21 days before and again 3 days before, in every mode: the phone must be unpaired in the app and paired again. Pairing
-again without unpairing only rotates the credential, which keeps the date. Both warnings use the same text, which asks for that
+again without unpairing only rotates the credential. From contract 0.129.0 that starts the 180 days anew, unless the
+person signed in before a budget owner revoked one of their phones. With an older app it keeps the 180-day limit and
+moves only the 90 days of inactivity, up to that limit. Both warnings use the same text, which asks for that
 at once and names no period. The warning goes to the phones of the member
 whose phone it is. If none of them gets alerts, it goes to the alarm managers, without a name. If the phone is silent
 and managers were not reached by `auto_stale`, it goes straight to the managers (falling back to the member if no

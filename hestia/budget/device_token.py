@@ -1036,6 +1036,10 @@ class DeviceTokenStore:
         barred_previous = barred or (
             previous.owner != owner
             and self._signed_in_before_revoke(session, previous.owner, actor, session_expires_at)
+        ) or (
+            # A phone cut down to presence can have moved to its member's own ledger, away from the revoke (#721).
+            presence_only(previous)
+            and self._signed_in_before_revoke(session, None, actor, session_expires_at)
         )
         previous.actor = actor
         previous.device_name = name
@@ -1045,7 +1049,8 @@ class DeviceTokenStore:
         update_issued_permissions(
             session, previous, issued, by_phone=not (ended_retry is not None and presence_opt_in),
         )
-        renew_hard_ttl = extend_hard_ttl and not barred_previous
+        # A retry of a lost answer (``ended_retry``) proves an ended token, not a live one, so it moves no limit (#736).
+        renew_hard_ttl = extend_hard_ttl and ended_retry is None and not barred_previous
         if renew_hard_ttl:
             previous.hard_expires_at = moment + HARD_TTL
         previous.expires_at = min(moment + SLIDE_TTL, previous.hard_expires_at)
@@ -1164,7 +1169,7 @@ class DeviceTokenStore:
             created_at=moment, expires_at=moment + SLIDE_TTL, hard_expires_at=moment + HARD_TTL,
             sliding_written_at=moment, last_used_at=None, revoked_at=None,
         ))
-        if budget_owner is not None:
+        if budget_owner is not None and not presence_only(row):
             write_device_audit(session, owner, row.id, NEW_DEVICE_LOGIN, moment, actor=actor, device_name=name)
         return row
 
@@ -1398,13 +1403,15 @@ class DeviceTokenStore:
 
     @staticmethod
     def _signed_in_before_revoke(session, owner, actor, session_expires_at) -> bool:
-        """Whether the owner revoked one of the actor's devices on this ledger after this sign-in.
+        """Whether the owner revoked one of the actor's devices on this ledger after this sign-in. With ``owner``
+        ``None``, whether any owner did, on any ledger.
 
         The sign-in time follows from the expiry, as every session lives :data:`auth.SESSION_TTL`. That
         covers any session the phone may hold, and a session without a known expiry counts as older.
         """
         revoked = session.scalar(select(func.max(DeviceToken.owner_revoked_at)).where(
-            DeviceToken.owner == owner, func.coalesce(DeviceToken.actor, DeviceToken.owner) == actor,
+            func.coalesce(DeviceToken.actor, DeviceToken.owner) == actor,
+            *(() if owner is None else (DeviceToken.owner == owner,)),
         ))
         if revoked is None:
             return False

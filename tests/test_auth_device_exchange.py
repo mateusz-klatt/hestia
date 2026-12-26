@@ -1009,6 +1009,26 @@ class DeviceExchangeWebTests(unittest.IsolatedAsyncioTestCase):
             rebound_row = session.get(db.BudgetReceiptDeviceToken, rotated_barred["token_id"])
             self.assertEqual(rebound_row.hard_expires_at, capped_hard)
             self.assertIsNone(rebound_row.owner_revoked_at)
+        # A second rotation sees only the member's own ledger, but the same sign-in still moves no limit (#736).
+        rotated_again = store.exchange(
+            "member", "Phone 3", rotated_barred["token"], generation=0, jti="j3",
+            session_expires_at=pre_revoke_exp, **flags,
+        )
+        self.assertEqual(rotated_again["token_id"], kept_phone["token_id"])
+        with self.sessions() as session:
+            self.assertEqual(
+                session.get(db.BudgetReceiptDeviceToken, rotated_again["token_id"]).hard_expires_at, capped_hard,
+            )
+        # A sign-in from after the revoke starts the limit anew.
+        rotated_later = store.exchange(
+            "member", "Phone 3", rotated_again["token"], generation=0, jti="j4",
+            session_expires_at=pre_revoke_exp + 1, **flags,
+        )
+        with self.sessions() as session:
+            self.assertEqual(
+                session.get(db.BudgetReceiptDeviceToken, rotated_later["token_id"]).hard_expires_at,
+                1_700_000_000.0 + device_token.HARD_TTL,
+            )
         # Re-granting second_owner budget still bars the pre-revoke session from minting a fresh budget device on second_owner.
         with self.sessions.begin() as session:
             session.add(db.PermissionGrant(username="member", permission_id="budget.view", target_owner="second_owner"))

@@ -585,6 +585,8 @@ class PhoneRenewalRetryTests(unittest.IsolatedAsyncioTestCase):
 
 class PhoneHardLimitRenewalTests(unittest.IsolatedAsyncioTestCase):
     headers = test_alarm_api.AlarmApiTests.headers
+    end = PhoneRenewalTests.end
+    presence_only = PhoneRenewalTests.presence_only
     asyncSetUp = PhoneRenewalTests.asyncSetUp
     change = PhoneRenewalTests.change
     counted = PhoneRenewalTests.counted
@@ -655,6 +657,36 @@ class PhoneHardLimitRenewalTests(unittest.IsolatedAsyncioTestCase):
         with self.sessions() as session:
             meta = json.loads(session.get(db.AppMeta, credential_warnings._KEY).value)
             self.assertEqual(meta[rotated["token_id"]]["told"], [])
+
+    async def test_a_retried_renewal_keeps_the_hard_limit_of_its_successor(self):
+        phone = await self.paired()
+        self.end(phone)
+        lost = await self.paired(phone["token"], version=self.RENEW_LIMIT)
+        hard = web._now() + 10 * 86400
+        self.change(lost, expires_at=hard, hard_expires_at=hard)
+        retried = await self.paired(phone["token"], version=self.RENEW_LIMIT)
+        self.assertEqual(retried["token_id"], lost["token_id"])
+        # The retry proves the ended token only (#736).
+        self.assertEqual(self._row(retried).hard_expires_at, hard)
+        rotated = await self.paired(retried["token"], version=self.RENEW_LIMIT)
+        self.assertEqual(rotated["token_id"], lost["token_id"])
+        self.assertAlmostEqual(self._row(rotated).hard_expires_at, web._now() + device_token.HARD_TTL, delta=2.0)
+
+    async def test_an_owners_phone_that_only_reports_presence_is_no_new_budget_device(self):
+        phone = await self.paired()
+        self.presence_only(phone)
+        self.end(phone)
+
+        def alerts():
+            with self.sessions() as session:
+                return session.query(db.BudgetAnalyticsAudit).filter_by(action=device_token.NEW_DEVICE_LOGIN).count()
+
+        before = alerts()
+        resolved = ("admin", "admin", frozenset())
+        with mock.patch.object(device_token, "_resolve_exchange_target", return_value=resolved):
+            renewed = await self.paired(phone["token"])
+        self.assertEqual(renewed["issued_permissions"], [PRESENCE])
+        self.assertEqual(alerts(), before)
 
     async def test_live_rotation_under_older_contract_keeps_old_hard_limit(self):
         phone = await self.paired()
