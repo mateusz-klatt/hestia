@@ -68,27 +68,51 @@ const alert = () => host.querySelector('[role="alert"]')?.textContent;
 
 describe("MoneyFlowView", () => {
   it("names every line of a person's money in and out", async () => {
-    await show(reader(ok(flow({ holders: [{ holder: { kind: "person", name: "Anna Example" }, totals: [total({
-      money_in: "5150", money_out: "1890", unexplained: "-30", lines: [
-        line({ direction: "in", kind: "income", name: "Salary", amount: "5000" }),
-        line({ direction: "in", kind: "refund", name: "Food", display_name: "Groceries", amount: "50" }),
-        line({ direction: "in", kind: "unclassified", amount: "40" }),
-        line({ direction: "in", kind: "own_transfer", account_id: "savings", account_kind: "savings", amount: "60" }),
-        line({ kind: "own_transfer", account_id: "savings", account_kind: "savings", amount: "1000" }),
-        line({ kind: "own_transfer", account_kind: "credit_card", amount: "500" }),
-        line({ kind: "own_transfer", account_kind: "current", amount: "100" }),
-        line({ kind: "own_transfer", account_kind: "savings", amount: "90" }),
-        line({ kind: "own_transfer", amount: "85" }),
-        line({ kind: "set_aside", amount: "80" }),
-        line({ name: "Loan", amount: "70" }),
-        line({ amount: "50" }),
-      ],
-    })] }] }))));
+    const partnerAccount = {
+      ...account, account_id: "partner-current", kind: "current" as const, product: "Synthetic Current",
+      masked_suffix: "0003", holder: { kind: "person" as const, name: "Jan Example" },
+    };
+    const jointAccount = {
+      ...account, account_id: "joint-current", kind: "current" as const, product: "Synthetic Current",
+      masked_suffix: "0004", holder: { kind: "joint" as const, name: null },
+    };
+    const ownSavings = {
+      ...account, account_id: "own-savings", product: "Own Savings", masked_suffix: "0005",
+      holder: { kind: "person" as const, name: "Anna Example" },
+    };
+    await show(reader(ok(flow({
+      accounts: [account, partnerAccount, jointAccount, ownSavings],
+      holders: [{ holder: { kind: "person", name: "Anna Example" }, totals: [total({
+        money_in: "5150", money_out: "2190", unexplained: "-30", lines: [
+          line({ direction: "in", kind: "income", name: "Salary", amount: "5000" }),
+          line({ direction: "in", kind: "refund", name: "Food", display_name: "Groceries", amount: "50" }),
+          line({ direction: "in", kind: "unclassified", amount: "40" }),
+          line({ direction: "in", kind: "own_transfer", account_id: "savings", account_kind: "savings", amount: "60" }),
+          line({ kind: "own_transfer", account_id: "own-savings", account_kind: "savings", amount: "1000" }),
+          line({ kind: "own_transfer", account_kind: "credit_card", amount: "500" }),
+          line({ kind: "own_transfer", account_id: "partner-current", account_kind: "current", amount: "200" }),
+          line({ kind: "own_transfer", account_id: "joint-current", account_kind: "current", amount: "100" }),
+          line({ kind: "own_transfer", account_kind: "current", amount: "95" }),
+          line({ kind: "own_transfer", account_kind: "savings", amount: "90" }),
+          line({ kind: "own_transfer", amount: "85" }),
+          line({ kind: "set_aside", amount: "80" }),
+          line({ name: "Loan", amount: "70" }),
+          line({ amount: "50" }),
+        ],
+      })] }],
+    }))));
     expect(rows("Anna Example (PLN)")).toEqual([
       ["Money in", "5,150.00 PLN"], ["Salary", "5,000.00 PLN"], ["Refund: Groceries", "50.00 PLN"], ["To classify", "40.00 PLN"],
       ["From: Example Bank Synthetic Savings ••0002", "60.00 PLN"],
-      ["Money out", "1,890.00 PLN"], ["To: Example Bank Synthetic Savings ••0002", "1,000.00 PLN"], ["To: Credit card", "500.00 PLN"],
-      ["To: another own account", "100.00 PLN"], ["To: Savings", "90.00 PLN"], ["To: another own account", "85.00 PLN"], ["Left out of the budget", "80.00 PLN"],
+      ["Money out", "2,190.00 PLN"],
+      ["To: Example Bank Own Savings ••0005", "1,000.00 PLN"],
+      ["To: Credit card", "500.00 PLN"],
+      ["To: Example Bank Synthetic Current ••0003 (Jan Example)", "200.00 PLN"],
+      ["To: Example Bank Synthetic Current ••0004 (Joint)", "100.00 PLN"],
+      ["To: another current account", "95.00 PLN"],
+      ["To: Savings", "90.00 PLN"],
+      ["To: another own account", "85.00 PLN"],
+      ["Left out of the budget", "80.00 PLN"],
       ["Loan", "70.00 PLN"], ["Uncategorised", "50.00 PLN"],
       ["Not explained by the payments", "−30.00 PLN"],
     ]);
@@ -122,7 +146,11 @@ describe("MoneyFlowView", () => {
     ]);
     expect(rows("Only savings (PLN)")).toEqual(inYear);
     const notes = (label: string) => [...host.querySelectorAll(`article[aria-label="${label}"] p`)].map((note) => note.textContent);
-    const ofYear = ["Change from Jan 1 to Nov 21", "Incomplete: payments since then can be missing."];
+    const ofYear = [
+      "Change from Jan 1 to Nov 21",
+      "Incomplete: payments since then can be missing.",
+      "On card debt, + means more debt.",
+    ];
     expect(notes("Anna Example (PLN)")).toEqual(["Change from Nov 1 to Nov 21", ...ofYear]);
     expect(notes("Only savings (PLN)")).toEqual(ofYear);
   });
@@ -133,6 +161,7 @@ describe("MoneyFlowView", () => {
       { holder: null, totals: [total({ lines: [], month: january, year: january })] },
     ] }))));
     expect(rows("Not set (PLN)")).toEqual([["Current accounts", "+12.00 PLN"]]);
+    expect(host.textContent).not.toContain("On card debt, + means more debt.");
   });
 
   it("shows each account from its opening to its closing balance, and whether that adds up", async () => {

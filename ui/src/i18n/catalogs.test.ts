@@ -43,8 +43,6 @@ const englishFallbackKeys: ReadonlySet<string> = new Set([
   "budget.money.leftWithoutLater",
   "budget.money.leftNote",
   "budget.money.whose",
-  "budget.money.joint",
-  "budget.money.holderUnset",
   "budget.money.holderOther",
   "budget.money.holderName",
   "budget.money.holderSave",

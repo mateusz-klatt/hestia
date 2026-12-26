@@ -8,6 +8,8 @@ import type { AnalyticsMoneyFlow, AnalyticsMoneyFlowAccount, AnalyticsMoneyFlowC
   AnalyticsMoneyFlowTotal } from "./model";
 import { holderName } from "./money";
 
+type Holder = AnalyticsMoneyFlowAccount["holder"];
+
 type Shown = { state: "loading" | "error" } | { state: "ready"; data: AnalyticsMoneyFlow };
 
 export interface MoneyFlowViewProps {
@@ -67,13 +69,13 @@ function Holders({ data, locale }: { data: AnalyticsMoneyFlow; locale: string })
       || [total.month, total.year].some((change) => changeRows(change).some(([, amount]) => !isZero(amount))))
     .sort((a, b) => compareCurrencies(a.currency, b.currency))
     // A person can have the same name as the joint accounts.
-    .map((total) => ({ key: JSON.stringify([holder, total.currency]), name: holderName(holder), total })));
+    .map((total) => ({ key: JSON.stringify([holder, total.currency]), holder, name: holderName(holder), total })));
   return (
     <>
       {cards.length === 0 ? <p className="budget-muted">{t("budget.flow.empty")}</p> : (
         <div className="budget-totals">
-          {cards.map(({ key, name, total }) => (
-            <HolderCard key={key} name={name} total={total} data={data} locale={locale} />
+          {cards.map(({ key, holder, name, total }) => (
+            <HolderCard key={key} holder={holder} name={name} total={total} data={data} locale={locale} />
           ))}
         </div>
       )}
@@ -88,19 +90,23 @@ function hasFlow(total: AnalyticsMoneyFlowTotal): boolean {
   return total.lines.length > 0 || !isZero(total.unexplained);
 }
 
-function HolderCard({ name, total, data, locale }: {
-  name: string; total: AnalyticsMoneyFlowTotal; data: AnalyticsMoneyFlow; locale: string;
+function HolderCard({ holder, name, total, data, locale }: {
+  holder: Holder; name: string; total: AnalyticsMoneyFlowTotal; data: AnalyticsMoneyFlow; locale: string;
 }) {
   const title = `${name} (${total.currency})`;
   // In January, the month and the year start on the same day.
   const changes = total.month.since === total.year.since ? [total.month] : [total.month, total.year];
+  const hasCardDebt = changes.some((change) => change.card_debt !== null);
   return (
     <article className="budget-total budget-money-total" aria-label={title}>
       <h4>{title}</h4>
-      {hasFlow(total) ? <InAndOut flow={total} currency={total.currency} accounts={data.accounts} locale={locale} /> : null}
+      {hasFlow(total)
+        ? <InAndOut flow={total} currency={total.currency} accounts={data.accounts} holder={holder} locale={locale} />
+        : null}
       {changes.map((change) => (
         <Change key={change.since} change={change} until={data.cutoff} currency={total.currency} locale={locale} />
       ))}
+      {hasCardDebt ? <p className="budget-muted">{t("budget.flow.cardDebtNote")}</p> : null}
     </article>
   );
 }
@@ -137,9 +143,9 @@ function Change({ change, until, currency, locale }: {
 }
 
 /** Money in and out with its lines, and what the payments don't explain. */
-function InAndOut({ flow, currency, accounts, locale }: {
+function InAndOut({ flow, currency, accounts, holder, locale }: {
   flow: Pick<AnalyticsMoneyFlowTotal, "lines" | "money_in" | "money_out"> & { unexplained: string | null };
-  currency: string; accounts: AnalyticsMoneyFlow["accounts"]; locale: string;
+  currency: string; accounts: AnalyticsMoneyFlow["accounts"]; holder: Holder; locale: string;
 }) {
   const money = (amount: string) => formatAmount(amount, currency, locale);
   const sides = [
@@ -153,7 +159,7 @@ function InAndOut({ flow, currency, accounts, locale }: {
           <dt><strong>{label}</strong></dt><dd><strong>{money(sum)}</strong></dd>
           {flow.lines.filter((line) => line.direction === direction).map((line, index) => (
             <div key={index} className="budget-flow-line">
-              <dt><LineName line={line} currency={currency} accounts={accounts} /></dt><dd>{money(line.amount)}</dd>
+              <dt><LineName line={line} currency={currency} accounts={accounts} holder={holder} /></dt><dd>{money(line.amount)}</dd>
             </div>
           ))}
         </dl>
@@ -166,10 +172,11 @@ function InAndOut({ flow, currency, accounts, locale }: {
 }
 
 /** The name of a line. For a transfer it leads to the card of the other account, for example to a credit card's purchases. */
-function LineName({ line, currency, accounts }: {
+function LineName({ line, currency, accounts, holder }: {
   line: AnalyticsMoneyFlowLine; currency: string; accounts: AnalyticsMoneyFlow["accounts"];
+  holder: Holder;
 }) {
-  const name = lineName(line, accounts);
+  const name = lineName(line, accounts, holder);
   const other = shownAccounts(accounts).find((item) => item.account.account_id === line.account_id && item.currency === currency);
   if (other === undefined) return name;
   return (
@@ -231,7 +238,7 @@ function AccountCard({ account, currency, accounts, locale }: {
       </div>
       {account.holder === null ? null : <p className="budget-muted">{holderName(account.holder)}</p>}
       {balance(t("budget.flow.opening"), account.opening)}
-      <InAndOut flow={account} currency={currency} accounts={accounts} locale={locale} />
+      <InAndOut flow={account} currency={currency} accounts={accounts} holder={account.holder} locale={locale} />
       {balance(t("budget.flow.closing"), account.closing)}
       {account.check === "differs" ? <p className="budget-muted">{t("budget.flow.differsNote")}</p> : null}
       {account.known_from === null ? null : (
@@ -250,21 +257,41 @@ function accountName(account: AnalyticsMoneyFlowAccount): string {
     .filter((part) => part !== null).join(" ");
 }
 
-function lineName(line: AnalyticsMoneyFlowLine, accounts: AnalyticsMoneyFlow["accounts"]): string {
+function lineName(
+  line: AnalyticsMoneyFlowLine,
+  accounts: AnalyticsMoneyFlow["accounts"],
+  holder: Holder,
+): string {
   const category = line.display_name ?? line.name ?? t("budget.monthBudget.uncategorised");
   switch (line.kind) {
     case "refund": return t("budget.flow.refund", { category });
     case "own_transfer":
-      return t(line.direction === "in" ? "budget.flow.from" : "budget.flow.to", { account: otherAccount(line, accounts) });
+      return t(line.direction === "in" ? "budget.flow.from" : "budget.flow.to", {
+        account: otherAccount(line, accounts, holder),
+      });
     case "set_aside": return t("budget.flow.setAside");
     case "unclassified": return t("budget.overview.unclassified");
     default: return category;
   }
 }
 
-function otherAccount(line: AnalyticsMoneyFlowLine, accounts: AnalyticsMoneyFlow["accounts"]): string {
+function sameHolder(a: Holder, b: Holder): boolean {
+  return a?.kind === b?.kind && (a?.name ?? null) === (b?.name ?? null);
+}
+
+function otherAccount(
+  line: AnalyticsMoneyFlowLine,
+  accounts: AnalyticsMoneyFlow["accounts"],
+  holder: Holder,
+): string {
   const account = accounts.find((item) => item.account_id === line.account_id);
-  if (account !== undefined) return accountName(account);
+  if (account !== undefined) {
+    const name = accountName(account);
+    return account.holder !== null && !sameHolder(account.holder, holder)
+      ? `${name} (${holderName(account.holder)})`
+      : name;
+  }
+  if (line.account_kind === "current") return t("budget.flow.anotherCurrentAccount");
   if (line.account_kind === "savings") return t("budget.main.kinds.savings");
   return t(line.account_kind === "credit_card" ? "budget.main.kinds.credit_card" : "budget.flow.anotherAccount");
 }
