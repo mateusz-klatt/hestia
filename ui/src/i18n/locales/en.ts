@@ -82,7 +82,7 @@ const en = {
   "mcp.admin": "AI connectors",
   "mcp.allowReceipts": "Allow this app to add receipts as drafts",
   "mcp.allowAutomations": "Allow this app to change home automations",
-  "mcp.allowDevices": "Allow this app to control the devices chosen for AI assistants. It then can’t read the budget or receipts.",
+  "mcp.allowDevices": "Allow this app to control the devices chosen for AI assistants. By default, it can’t read the budget or receipts.",
   "mcp.allowDevicesWithBudget": "Also allow budget and receipts on this device-control app. Risk: text in a bank transfer or receipt can make the assistant act on the home.",
   "mcp.authMethod": "Token endpoint authentication",
   "mcp.clientId": "Client ID",

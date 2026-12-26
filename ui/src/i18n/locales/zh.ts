@@ -80,7 +80,7 @@ const messages: Partial<Messages> = {
   "mcp.admin": "AI 连接器",
   "mcp.allowReceipts": "允许此应用以草稿形式添加小票",
   "mcp.allowAutomations": "允许此应用更改家中的自动化",
-  "mcp.allowDevices": "允许此应用控制为 AI 助手选择的设备。这样它就无法读取预算或收据。",
+  "mcp.allowDevices": "允许此应用控制为 AI 助手选择的设备。默认情况下，它无法读取预算或收据。",
   "mcp.allowDevicesWithBudget": "同时允许此设备控制应用访问预算和收据。风险：银行转账或收据中的文字可能让助手对家中设备采取行动。",
   "mcp.authMethod": "令牌端点身份验证",
   "mcp.clientId": "客户端 ID",

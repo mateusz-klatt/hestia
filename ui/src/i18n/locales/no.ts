@@ -80,7 +80,7 @@ const messages: Partial<Messages> = {
   "mcp.admin": "KI-koblinger",
   "mcp.allowReceipts": "La denne appen legge til kvitteringer som utkast",
   "mcp.allowAutomations": "La denne appen endre automatiseringene i hjemmet",
-  "mcp.allowDevices": "La denne appen styre enhetene som er valgt for KI-assistenter. Da kan den ikke lese budsjettet eller kvitteringene.",
+  "mcp.allowDevices": "La denne appen styre enhetene som er valgt for KI-assistenter. Som standard kan den ikke lese budsjettet eller kvitteringene.",
   "mcp.allowDevicesWithBudget": "Tillat også budsjett og kvitteringer i denne enhetsstyringsappen. Risiko: tekst i en bankoverføring eller kvittering kan få assistenten til å handle i hjemmet.",
   "mcp.authMethod": "Autentisering ved endepunktet for tokener",
   "mcp.clientId": "Klient-ID",

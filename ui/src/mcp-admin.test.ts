@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpClient, McpGrant } from "./api/mcp";
 import { t } from "./i18n";
@@ -134,6 +135,9 @@ describe("MCP administration", () => {
     expect(combined.closest("label")?.hidden).toBe(true);
     expect(combined.checked).toBe(false);
     expect(receipts.disabled).toBe(false);
+    const css = readFileSync("src/style.css", "utf8");
+    expect(css).toContain(".mcp-fields label:not([hidden]) {");
+    expect(css).not.toMatch(/\.mcp-fields label\s*\{/);
   });
 
   it.each([

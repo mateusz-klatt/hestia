@@ -80,7 +80,7 @@ const messages: Partial<Messages> = {
   "mcp.admin": "Connecteurs IA",
   "mcp.allowReceipts": "Autoriser cette application à ajouter des tickets comme brouillons",
   "mcp.allowAutomations": "Autoriser cette application à modifier les automatisations de la maison",
-  "mcp.allowDevices": "Autoriser cette application à commander les appareils choisis pour les assistants IA. Elle ne peut alors pas lire le budget ni les tickets.",
+  "mcp.allowDevices": "Autoriser cette application à commander les appareils choisis pour les assistants IA. Par défaut, elle ne peut pas lire le budget ni les tickets.",
   "mcp.allowDevicesWithBudget": "Autoriser aussi le budget et les reçus dans cette application de contrôle des appareils. Risque : le texte d’un virement ou d’un reçu peut amener l’assistant à agir sur le domicile.",
   "mcp.authMethod": "Authentification au point de terminaison des jetons",
   "mcp.clientId": "Identifiant client",
