@@ -356,6 +356,7 @@ class ChoiceTests(StoredCase):
         self.assertEqual(self.counts_towards(), ("2026-11", {
             "period": "2026-11", "automatic": "2027-01", "choices": ["2026-11", "2026-12", "2027-01", "2027-02"]}))
         self.assertFalse(self.choose("2026-11")["changed"])
+        self.rule(category=self.salary, kind="income", value="synthetic")
         self.assertTrue(self.choose("2026-11", mode="auto", category_id=None, kind="auto")["changed"])
 
     def test_a_payment_that_changed_counts_towards_the_month_of_its_date(self):
@@ -398,10 +399,29 @@ class ChoiceTests(StoredCase):
 
     def test_other_entries_do_not_count_towards_a_month(self):
         other = self.store.create_category("owner", "Synthetic gifts")["id"]
+        bonus = self.store.create_category("owner", "Synthetic bonus")["id"]
         self.receive("2026-12-02", category_id=other)
         self.receive("2026-12-03", kind="refund")
         for reference in ("2026-12-02", "2026-12-03"):
             self.assertEqual(self.counts_towards(reference), (None, None))
+            with self.assertRaises(AnalyticsError) as refused:
+                self.choose("2026-12", reference=reference)
+            self.assertEqual((refused.exception.code, refused.exception.status),
+                             ("budget_analytics_invalid_request", 400))
+
+        # Switching an income with a stored month to another configured income category without budget_period keeps it;
+        # reclassifying out of income without budget_period clears the stored month instead of failing (#647).
+        config = {"owner": {"income_category_ids": [self.salary, bonus], "income_window_start_day": 26}}
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: json.dumps(config)}):
+            self.assertEqual(self.choose("2027-01")["budget_period"], "2027-01")
+            kept = self.choose(..., category_id=bonus)
+            self.assertEqual((kept["category_id"], kept["budget_period"]), (bonus, "2027-01"))
+            cleared = self.choose(..., category_id=other)
+            self.assertEqual((cleared["category_id"], cleared["budget_period"]), (other, None))
+            self.assertEqual(self.choose("2027-01", category_id=self.salary, kind="income")["budget_period"], "2027-01")
+            refunded = self.choose(..., kind="refund")
+            self.assertEqual((refunded["kind"], refunded["budget_period"]), ("refund", None))
+
         with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: ""}):
             self.assertEqual(self.counts_towards(), (None, None))
 
@@ -411,6 +431,14 @@ class StoreTests(AnalyticsCase):
 
     def setUp(self):
         super().setUp()
+        with self.sessions.begin() as session:
+            session.add(db.BudgetCategory(
+                id="synthetic", owner="owner", name="Synthetic", name_key="synthetic",
+                archived=False, version=1, created_at=self.now, updated_at=self.now))
+            session.add(db.BudgetRule(
+                id="rule-income", owner="owner", field="description", operator="contains", value="shop",
+                category_id="synthetic", kind="income", priority=100, enabled=True, version=1,
+                created_at=self.now, updated_at=self.now))
         config = json.dumps({"owner": {"income_category_ids": ["synthetic"], "income_window_start_day": 26}})
         patcher = mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: config})
         patcher.start()
@@ -452,6 +480,69 @@ class StoreTests(AnalyticsCase):
         for version, period in enumerate(("2026-11", "2026-12", "2027-01")):
             self.assertEqual(self.annotation(account="b", reference="credit", mode="auto", expected_version=version,
                                              budget_period=period)["budget_period"], period)
+
+    def test_non_income_credits_and_accepted_transfers_refuse_explicit_months(self):
+        other = self.store.create_category("owner", "Synthetic gifts")["id"]
+        # Manual non-income kinds or categories are refused when budget_period is supplied.
+        for changes in (
+            {"mode": "manual", "category_id": None, "kind": "auto"},
+            {"mode": "manual", "category_id": None, "kind": "income"},
+            {"mode": "manual", "category_id": other, "kind": "income"},
+            {"mode": "manual", "category_id": "synthetic", "kind": "refund"},
+            {"mode": "manual", "category_id": "synthetic", "kind": "excluded"},
+        ):
+            with self.subTest(changes=changes), self.assertRaises(AnalyticsError):
+                self.annotation(account="b", reference="credit", budget_period="2026-12", **changes)
+
+        # Auto mode without an income rule (or with a refund rule) is refused; missing rule key file still matches text rules.
+        self.rule_key_file.unlink()
+        self.assertEqual(
+            self.annotation(account="b", reference="credit", mode="auto", budget_period="2026-12")["budget_period"],
+            "2026-12",
+        )
+        with self.sessions.begin() as session:
+            session.get(db.BudgetRule, "rule-income").kind = "refund"
+        with self.assertRaises(AnalyticsError):
+            self.annotation(account="b", reference="credit", mode="auto", expected_version=1, budget_period="2026-12")
+        self.assertIsNone(self.annotation(account="b", reference="credit", mode="auto", expected_version=1)["budget_period"])
+        with self.sessions.begin() as session:
+            session.get(db.BudgetRule, "rule-income").enabled = False
+        with self.assertRaises(AnalyticsError):
+            self.annotation(account="b", reference="credit", mode="auto", expected_version=2, budget_period="2026-12")
+        with self.sessions.begin() as session:
+            rule = session.get(db.BudgetRule, "rule-income")
+            rule.enabled, rule.kind = True, "income"
+
+        # Active accepted transfer overrides the credit leg to transfer; boundary, stale, or older rule_version keeps income.
+        decision = self.decide()
+        with self.assertRaises(AnalyticsError):
+            self.annotation(account="b", reference="credit", mode="auto", expected_version=2, budget_period="2026-12")
+        with self.sessions.begin() as session:
+            session.get(db.BudgetAccount, self.accounts["a"]).enabled = False
+        self.assertEqual(
+            self.annotation(account="b", reference="credit", mode="auto", expected_version=2,
+                            budget_period="2026-12")["budget_period"],
+            "2026-12",
+        )
+        with self.sessions.begin() as session:
+            session.get(db.BudgetAccount, self.accounts["a"]).enabled = True
+        self.assertIsNone(self.annotation(account="b", reference="credit", mode="auto", expected_version=3)["budget_period"])
+
+        with self.sessions.begin() as session:
+            session.get(db.BudgetTransferDecision, decision["id"]).rule_version = 2
+        self.assertEqual(
+            self.annotation(account="b", reference="credit", mode="auto", expected_version=4,
+                            budget_period="2026-12")["budget_period"],
+            "2026-12",
+        )
+        with self.sessions.begin() as session:
+            session.get(db.BudgetTransferDecision, decision["id"]).rule_version = 1
+        self.change_transaction("a", "debit", amount="101")
+        self.assertEqual(
+            self.annotation(account="b", reference="credit", mode="auto", expected_version=5,
+                            budget_period="2027-01")["budget_period"],
+            "2027-01",
+        )
 
 
 class APITests(unittest.IsolatedAsyncioTestCase):
