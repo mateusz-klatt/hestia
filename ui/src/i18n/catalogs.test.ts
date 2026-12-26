@@ -9,46 +9,8 @@ const catalogs = import.meta.glob<Record<string, string>>("./locales/*.ts", {
   import: "default",
 });
 const sourceKeys = Object.keys(en).sort();
-// The forecast link and the account balances ship with English and Polish copy. Other locales use t()'s English fallback
-// until their translations are available.
-const englishFallbackKeys: ReadonlySet<string> = new Set([
-  "budget.forecast.linkSchedule",
-  "budget.forecast.chooseSchedule",
-  "budget.forecast.chooseReference",
-  "budget.forecast.noLinkableSchedules",
-  "budget.forecast.scheduleLinked",
-  "budget.forecast.coveredBySchedule",
-  "budget.money.title",
-  "budget.money.periodNote",
-  "budget.money.loading",
-  "budget.money.error",
-  "budget.money.account",
-  "budget.money.available",
-  "budget.money.cameIn",
-  "budget.money.updated",
-  "budget.money.current",
-  "budget.money.cards",
-  "budget.money.savings",
-  "budget.money.other",
-  "budget.money.cardDebt",
-  "budget.money.held",
-  "budget.money.owed",
-  "budget.money.unavailable",
-  "budget.money.stale",
-  "budget.money.partial",
-  "budget.money.countsFor",
-  "budget.money.leftNow",
-  "budget.money.leftUnknown",
-  "budget.money.forLater",
-  "budget.money.leftWithoutLater",
-  "budget.money.leftNote",
-  "budget.money.whose",
-  "budget.money.holderOther",
-  "budget.money.holderName",
-  "budget.money.holderSave",
-  "budget.money.byHolder",
-  "budget.money.note",
-]);
+// All forecast-link and account-balance keys are now translated across all 45 locales.
+const englishFallbackKeys: ReadonlySet<string> = new Set();
 const pluralBases = [...new Set(sourceKeys.flatMap((key) => {
   const match = /^(.*)\.(zero|one|two|few|many)$/.exec(key);
   // A standalone label such as rooms.other is not a plural family.
@@ -183,6 +145,7 @@ const identicalStrings: Partial<Record<MessageKey, IdenticalString>> = {
   "budget.export.colType": { value: "Type", locales: ["da", "fr", "nl", "no"] },
   "budget.rules.kind": { value: "Type", locales: ["da", "fr", "nl", "no"] },
   "budget.rules.name": { value: "Name", locales: ["de"] },
+  "budget.money.holderName": { value: "Name", locales: ["de"] },
   "budget.main.transactions": { value: "Transactions", locales: ["fr"] },
   "budget.transactions.title": { value: "Transactions", locales: ["fr"] },
   "budget.transactions.date": { value: "Date", locales: ["fr"] },
@@ -207,7 +170,9 @@ const identicalStrings: Partial<Record<MessageKey, IdenticalString>> = {
   "budget.limits.edit": { value: "Edit", locales: ["id", "ms"] },
   "budget.mortgages.edit": { value: "Edit", locales: ["id", "ms"] },
   "budget.main.account": { value: "Account", locales: ["fil"] },
+  "budget.money.account": { value: "Account", locales: ["fil"] },
   "budget.main.kinds.savings": { value: "Savings", locales: ["fil"] },
+  "budget.money.savings": { value: "Savings", locales: ["fil"] },
   "budget.main.kinds.credit_card": { value: "Credit card", locales: ["fil"] },
   "budget.overview.account": { value: "Account", locales: ["fil"] },
   "budget.transfers.account": { value: "Account", locales: ["fil"] },
