@@ -386,3 +386,31 @@ class AlarmPushApiTests(unittest.IsolatedAsyncioTestCase):
                                               headers=headers)
             self.assertEqual(response.status, 403)
         self.assertEqual(self._active(), [])
+
+        # Once the delegated budget grant is removed, rotating under 0.133.0 re-binds the presence-only slot to member
+        # so alarm push registration and removal succeed for that self-bound device.
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter_by(username="member", target_owner="manager").delete()
+        member_session = auth.make_session("member", now=web._now(), secret=SECRET,
+                                           generation=0, purpose=auth.SESSION_PURPOSE_NATIVE)
+        rotate_resp = await self.client.post(
+            device_token.EXCHANGE_PATH,
+            json={"device_name": "Synthetic phone", "prior_token": delegated["token"], "presence_opt_in": True},
+            headers={
+                "X-Hestia-Contract-Version": api_contract.PRESENCE_ONLY_EXCHANGE_VERSION_LABEL,
+                "Authorization": "Bearer " + member_session,
+            },
+        )
+        self.assertEqual(rotate_resp.status, 200, await rotate_resp.text())
+        rebound = await rotate_resp.json()
+        self.assertEqual((rebound["token_id"], rebound["owner"], rebound["issued_permissions"]),
+                         (delegated["token_id"], "member", [alarm.PERMISSION_REPORT]))
+        rebound_headers = {**VERSION, "Authorization": "Bearer " + rebound["token"]}
+        own_install = {"device_install_id": rebound["token_id"]}
+        accepted = await self.client.post(PATH, json=REGISTRATION | own_install, headers=rebound_headers)
+        self.assertEqual(accepted.status, 200, await accepted.text())
+        [push_row] = self._active()
+        self.assertEqual((push_row.username, push_row.device_install_id), ("member", rebound["token_id"]))
+        removed = await self.client.delete(PATH, json=own_install, headers=rebound_headers)
+        self.assertEqual(removed.status, 200, await removed.text())
+        self.assertEqual(self._active(), [])

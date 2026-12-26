@@ -885,8 +885,27 @@ class DeviceExchangeWebTests(unittest.IsolatedAsyncioTestCase):
             store.exchange("member", "Phone", upgraded["token"], generation=0, jti="j1", **flags)
         self.assertEqual((cross_ledger.exception.status, cross_ledger.exception.code), (409, "device_token_prior_invalid"))
 
-        # 2. Lost renewal answer retried right after losing delegated budget grants rotates the unused successor in place,
-        #    and an owner-revoked kept-presence token rotated after losing budget grants respects owner_revoked_at.
+        # 2. Live rotation or lost-renewal retry after losing delegated budget grants re-binds the slot to actor
+        #    (self-bound presence-only, isolated from the former budget owner), and an owner-revoked kept-presence
+        #    token rotated after losing budget grants preserves owner_revoked_at via a revoked tombstone row.
+        live_delegated = store.exchange("member", "Phone Live", generation=0, jti="j_live", **flags)
+        self.assertEqual(live_delegated["owner"], "second_owner")
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter_by(username="member", target_owner="second_owner").delete()
+        live_rebound = store.exchange(
+            "member", "Phone Live", live_delegated["token"], generation=0, jti="j_live", **flags,
+        )
+        self.assertEqual(
+            (live_rebound["token_id"], live_rebound["owner"], live_rebound["issued_permissions"]),
+            (live_delegated["token_id"], "member", [alarm.PERMISSION_REPORT]),
+        )
+        self.assertEqual(live_rebound["owner_key"], device_token.owner_key(self.secret, "member"))
+        with self.sessions.begin() as session:
+            device_token.revoke_owner_tokens(session, "second_owner", moment=1_700_000_000.0)
+        self.assertEqual(store.identify(live_rebound["token"], slide=False)["status"], "ok")
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="member", permission_id="budget.view", target_owner="second_owner"))
+
         delegated_phone = store.exchange("member", "Phone 2", generation=0, jti="j2", **flags)
         with self.sessions.begin() as session:
             session.get(db.BudgetReceiptDeviceToken, delegated_phone["token_id"]).expires_at = 1_699_999_999.0
@@ -894,9 +913,10 @@ class DeviceExchangeWebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(lost_successor["owner"], "second_owner")
         with self.sessions.begin() as session:
             session.query(db.PermissionGrant).filter_by(username="member", target_owner="second_owner").delete()
-        # Below 0.133.0, without budget grants the retry cannot run; at 0.133.0 it rotates lost_successor to presence-only.
+        # Below 0.133.0, without budget grants the retry cannot run; at 0.133.0 it rotates lost_successor to self-bound presence-only.
         retried_after_drop = store.exchange("member", "Phone 2", delegated_phone["token"], generation=0, jti="j2", **flags)
         self.assertEqual(retried_after_drop["token_id"], lost_successor["token_id"])
+        self.assertEqual(retried_after_drop["owner"], "member")
         self.assertEqual(retried_after_drop["issued_permissions"], [alarm.PERMISSION_REPORT])
         # A corrupted renewed_to_id pointing to another owner's successor while member HAS a budget target is ignored.
         owner_phone = store.exchange("member", "Phone 2b", generation=0, jti="j2b", **flags)
@@ -909,7 +929,8 @@ class DeviceExchangeWebTests(unittest.IsolatedAsyncioTestCase):
         not_reused = store.exchange("member", "Phone 2b", owner_phone["token"], generation=0, jti="j2b", **flags)
         self.assertNotEqual(not_reused["token_id"], retried_after_drop["token_id"])
 
-        # Owner-revoked kept-presence device rotated with pre-revoke session after losing budget grants does not extend hard TTL.
+        # Owner-revoked kept-presence device rotated with pre-revoke session after losing budget grants does not extend hard TTL,
+        # re-binds to actor, and leaves a revoked tombstone preserving owner_revoked_at for second_owner.
         with self.sessions.begin() as session:
             session.query(db.PermissionGrant).filter_by(username="member", target_owner="owner").delete()
             session.add(db.PermissionGrant(username="member", permission_id="budget.view", target_owner="second_owner"))
@@ -928,10 +949,18 @@ class DeviceExchangeWebTests(unittest.IsolatedAsyncioTestCase):
             "member", "Phone 3", kept_phone["token"], generation=0, jti="j3",
             session_expires_at=pre_revoke_exp, **flags,
         )
+        self.assertEqual((rotated_barred["token_id"], rotated_barred["owner"]), (kept_phone["token_id"], "member"))
+        self.assertEqual(store.identify(kept_phone["token"], slide=False)["status"], "revoked")
         with self.sessions() as session:
-            self.assertEqual(
-                session.get(db.BudgetReceiptDeviceToken, rotated_barred["token_id"]).hard_expires_at, capped_hard,
-            )
+            rebound_row = session.get(db.BudgetReceiptDeviceToken, rotated_barred["token_id"])
+            self.assertEqual(rebound_row.hard_expires_at, capped_hard)
+            self.assertIsNone(rebound_row.owner_revoked_at)
+        # Re-granting second_owner budget still bars the pre-revoke session from minting a fresh budget device on second_owner.
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="member", permission_id="budget.view", target_owner="second_owner"))
+        with self.assertRaises(device_token.DeviceTokenError) as still_barred:
+            store.exchange("member", "Phone 4", generation=0, jti="j3", session_expires_at=pre_revoke_exp, **flags)
+        self.assertEqual((still_barred.exception.status, still_barred.exception.code), (401, "native_session_required"))
 
 
 if __name__ == "__main__":
