@@ -348,9 +348,23 @@ describe("budget api", () => {
       .toEqual({ ok: true, data: { ok: true, settlement } });
     const { url, init } = sent(fetchMock);
     expect(url.pathname).toMatch(/\/api\/budget\/analytics\/month-settled$/);
+    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBeNull();
     expect(init).toMatchObject({ method: "POST", body: '{"period":"2026-10","currency":"PLN","amount":"-350"}' });
     await budgetApi.settleMonth({ period: "2026-10", currency: "PLN", amount: null });
+    expect(new Headers(sent(fetchMock, 1).init.headers).get("X-Hestia-Contract-Version")).toBeNull();
     expect(sent(fetchMock, 1).init.body).toBe('{"period":"2026-10","currency":"PLN","amount":null}');
+
+    await budgetApi.settleMonth({ period: "2026-10", currency: "PLN", amount: "-350", expected_settled: null });
+    expect(new Headers(sent(fetchMock, 2).init.headers).get("X-Hestia-Contract-Version")).toBe("0.135.0");
+    expect(JSON.parse(sent(fetchMock, 2).init.body as string)).toEqual({
+      period: "2026-10", currency: "PLN", amount: "-350", expected_settled: null,
+    });
+    const mark = { on: "2026-11-03", amount: "-350" };
+    await budgetApi.settleMonth({ period: "2026-10", currency: "PLN", amount: null, expected_settled: mark });
+    expect(new Headers(sent(fetchMock, 3).init.headers).get("X-Hestia-Contract-Version")).toBe("0.135.0");
+    expect(JSON.parse(sent(fetchMock, 3).init.body as string)).toEqual({
+      period: "2026-10", currency: "PLN", amount: null, expected_settled: mark,
+    });
   });
 
   it("retries monthly budget reads from 0.116.0 down to 0.80.0 on older servers", async () => {
@@ -518,6 +532,19 @@ describe("budget api", () => {
       expect(await annotated()).toBe(edit);
       expect(await annotated("2026-12")).toBe("0.116.0");
       expect(await annotated(null)).toBe("0.116.0");
+
+      const settledVersion = async (expectedSettled?: { on: string; amount: string } | null) => {
+        await scoped.settleMonth({
+          period: "2026-10",
+          currency: "PLN",
+          amount: "-350",
+          ...(expectedSettled === undefined ? {} : { expected_settled: expectedSettled }),
+        });
+        return versions.get("budget/analytics/month-settled");
+      };
+      expect(await settledVersion()).toBe(edit);
+      expect(await settledVersion(null)).toBe("0.135.0");
+      expect(await settledVersion({ on: "2026-11-03", amount: "-350" })).toBe("0.135.0");
     }
   });
 

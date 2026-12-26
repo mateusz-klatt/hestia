@@ -1815,7 +1815,9 @@ describe("MonthBudgetView", () => {
       expect(host.querySelector(".budget-chip")?.textContent).not.toBe("Read only");
 
       await click(textButton("Mark as settled"));
-      expect(api.settleMonth).toHaveBeenCalledWith({ period: "2026-10", currency: "PLN", amount: "-350" });
+      expect(api.settleMonth).toHaveBeenCalledWith({
+        period: "2026-10", currency: "PLN", amount: "-350", expected_settled: null,
+      });
       expect(textButton("Mark as settled").disabled).toBe(true);
       await act(async () => { answer.resolve(saved); await Promise.resolve(); });
       await settle();
@@ -1831,7 +1833,9 @@ describe("MonthBudgetView", () => {
       api.settleMonth.mockResolvedValueOnce(saved);
       api.monthlyBudgetCharts.mockResolvedValueOnce(october());
       await click(textButton("Undo"));
-      expect(api.settleMonth).toHaveBeenLastCalledWith({ period: "2026-10", currency: "PLN", amount: null });
+      expect(api.settleMonth).toHaveBeenLastCalledWith({
+        period: "2026-10", currency: "PLN", amount: null, expected_settled: mark,
+      });
       expect(result()).toContain("Suggestion: move 350.00 PLN from savings.");
     });
 
@@ -1848,6 +1852,34 @@ describe("MonthBudgetView", () => {
 
       await click(labelledButton("Previous month"));
       expect(host.querySelector('[role="alert"]')?.textContent).not.toBe("The result has changed. This is the new amount.");
+    });
+
+    it("reloads and reports an external change when another tab changed the settled mark", async () => {
+      const api = fakeApi();
+      api.monthlyBudgetCharts
+        .mockResolvedValueOnce(october())
+        .mockResolvedValueOnce(october({ move: null, settled: mark }))
+        .mockResolvedValueOnce(october());
+      api.settleMonth
+        .mockResolvedValueOnce(fail(409, ANALYTICS_ERROR.conflict))
+        .mockResolvedValueOnce(fail(409, ANALYTICS_ERROR.conflict));
+      await show(api);
+
+      await click(textButton("Mark as settled"));
+      expect(api.settleMonth).toHaveBeenNthCalledWith(1, {
+        period: "2026-10", currency: "PLN", amount: "-350", expected_settled: null,
+      });
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe(en["budget.main.conflict"]);
+      expect(result()).toContain("Settled on Nov 22.");
+      expect(textButton("Undo").disabled).toBe(false);
+
+      await click(textButton("Undo"));
+      expect(api.settleMonth).toHaveBeenNthCalledWith(2, {
+        period: "2026-10", currency: "PLN", amount: null, expected_settled: mark,
+      });
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe(en["budget.main.conflict"]);
+      expect(result()).toContain("Suggestion: move 350.00 PLN from savings.");
+      expect(textButton("Mark as settled").disabled).toBe(false);
     });
 
     it("keeps the screen when the change couldn't be saved", async () => {
@@ -1933,7 +1965,9 @@ describe("MonthBudgetView", () => {
       });
       await settle();
       await click(textButton("Mark as settled"));
-      expect(api.settleMonth).toHaveBeenCalledWith({ period: "2026-10", currency: "EUR", amount: "-350" });
+      expect(api.settleMonth).toHaveBeenCalledWith({
+        period: "2026-10", currency: "EUR", amount: "-350", expected_settled: null,
+      });
     });
 
     it("leaves the budget when saving shows that access is gone", async () => {
