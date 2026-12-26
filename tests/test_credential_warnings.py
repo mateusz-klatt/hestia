@@ -738,8 +738,14 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent, [("mgr-1", push_providers.AUTO_STALE)])
         with self.sessions() as session:
             saved_progress = session.get(db.AppMeta, alarm._PROGRESS_KEYS[alarm.PUSH_AUTO_STALE]).value
-        # Even before manager2 receives auto_stale, manager1 has already been reached so the warning is suppressed.
+        # Even before manager2 receives auto_stale, manager1 has already been reached so the warning is suppressed,
+        # including when auto_stale is re-queued with a suffix ("stale-partial.1") sharing the same notice base.
         self.assertEqual(self.engine.credential_warnings(), [])
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=alarm._STALE_NOTED_KEY, value=json.dumps([{"member": "stale-partial.1"}, None])))
+        self.assertEqual(self.engine.credential_warnings(), [])
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=alarm._STALE_NOTED_KEY, value=json.dumps([{"member": "stale-partial"}, None])))
         # An unrelated progress notice or empty reached list still leaves force_managers True.
         with self.sessions.begin() as session:
             session.merge(db.AppMeta(
