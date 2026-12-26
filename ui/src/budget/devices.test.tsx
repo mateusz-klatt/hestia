@@ -245,9 +245,13 @@ describe("receipt devices", () => {
   it("drops the devices of one account when another one's list can't be read", async () => {
     await render(api([device]));
     const other = api();
-    other.receiptDevices.mockImplementation(() => fail(503, "budget_unavailable"));
+    let answer: (result: BudgetResult<ReceiptDevice[]>) => void = () => undefined;
+    other.receiptDevices.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
     await render(other);
-    expect(host.textContent).not.toContain("Vesta");
+    const shown = () => ["Vesta", "No devices yet."].filter((text) => host.textContent.includes(text));
+    expect(shown()).toEqual([]);
+    await act(async () => { answer({ ok: false, status: 503, error: "budget_unavailable" }); await Promise.resolve(); });
+    expect(shown()).toEqual([]);
   });
 
   it("keeps the device on a failed revoke and reports loss of access to the budget", async () => {

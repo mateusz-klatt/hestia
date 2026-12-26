@@ -136,7 +136,9 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
 
   useEffect(() => () => {
     actionGeneration.current += 1;
-    setDevices([]);  // Another account's API must not inherit this one's list.
+    // Another account's API must not inherit this one's list.
+    setDevices([]);
+    setListState("reading");
   }, [api]);
 
   useEffect(() => {
