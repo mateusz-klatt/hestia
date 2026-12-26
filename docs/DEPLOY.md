@@ -177,7 +177,8 @@ anew. Each is sent once per stage for a credential, and retried like the other n
 since paired a phone of the same name and the old one has not reported since. The alarm screen shows the earlier end
 date for each phone, and from contract 0.128.0 members with `alarm.view` or `presence.report` can read their own phones.
 An app that knows contract 0.115.0 can pair again by itself after that date (#606), as long as the member is signed in
-on the phone and may use a budget. A sign-in lasts 30 days; after that, the app asks for a new one first. The phone then
+on the phone and may use a budget. A sign-in lasts 30 days; after that,
+or if a budget owner has revoked one of their phones since they signed in, they sign in again first. The phone then
 counts for the alarm again, unless it had been taken out of it or its credential was revoked. If the answer of the
 server got lost, an app that knows contract 0.126.0 can ask again by itself. With an older one, the member turns the
 reporting on again in the app (#643).
