@@ -12,7 +12,7 @@ from alembic.runtime.migration import MigrationContext
 
 from hestia import alarm, db
 from tests.migration_head import HEAD
-from tests.test_alarm import _Registry
+from tests.test_alarm import _Registry, stopped_afterwards
 
 _TOKEN = (
     "INSERT INTO budget_receipt_device_tokens (id, owner, actor, device_name, token_hmac, issued_permissions, "
@@ -120,8 +120,10 @@ class OneReportingPhone0052MigrationTests(unittest.TestCase):
         self.assertEqual((members["lodger"], members["owner"], household), ("unknown", "unknown", "unknown"))
         # Long after the carried report has gone stale, the owner's phone still reports a return home.
         later = self.now + 2 * alarm.DEFAULT_SILENT_DEVICE_S
-        engine_at_later = alarm.AlarmEngine(sessions=sessions, clock=lambda: later, audit=lambda *a, **k: None,
-                                            registry=_Registry({}), zone=ZoneInfo("UTC"))
+        engine_at_later = stopped_afterwards(self, alarm.AlarmEngine(
+            sessions=sessions, clock=lambda: later, audit=lambda *a, **k: None,
+            registry=_Registry({}), zone=ZoneInfo("UTC"),
+        ))
         for device_id, username, state in (("o-silent", "owner", "home"), ("s-newer", "spouse", "away"),
                                            ("g-phone", "guest", "away"), ("l-silent", "lodger", "away")):
             engine_at_later.report_presence(device_id, username, state)
