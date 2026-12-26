@@ -2,6 +2,7 @@
 Synthetic data only."""
 from __future__ import annotations
 
+import json
 import unittest
 from unittest import mock
 
@@ -972,15 +973,49 @@ class NoticeTests(unittest.TestCase):
         self.engine.unenroll("spouse-phone")
         self.engine.set_mode("armed", "owner")
         self.assertEqual(self._pending(), [MISSING])
+        # Rollback compatibility: _MISSING_ARMED_NOTICE_KEY stays a bare notice ID matching the pending notice.
+        pending_id = self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING)
+        with self.sessions() as session:
+            self.assertEqual(session.get(db.AppMeta, alarm._MISSING_ARMED_NOTICE_KEY).value, pending_id)
+            self.assertEqual(
+                json.loads(session.get(db.AppMeta, alarm._MISSING_ARMED_MEMBERS_KEY).value),
+                [pending_id, ["lodger"]],
+            )
         # Once lodger recovers in Auto leaving only spouse missing, rearming drops the Auto-only notice.
         self.engine.set_mode("auto", "owner")
         self._count("lodger", "home")
         with self.sessions() as session:
             self.assertIsNone(session.get(db.AppMeta, alarm._MISSING_ARMED_NOTICE_KEY))
+            self.assertIsNone(session.get(db.AppMeta, alarm._MISSING_ARMED_MEMBERS_KEY))
         self.engine.set_mode("armed", "owner")
         self.assertEqual(self._pending(), [])
 
-        # Delivering a manual-arm missing notice also removes the stored armed-member marker.
+        # Upgrade compatibility: a bare hex notice ID written by v2.4.2 (without _MISSING_ARMED_MEMBERS_KEY),
+        # including hex or all-digit IDs and stale leftover rows, never breaks evaluations and migrates cleanly.
+        self._both_home()
+        self._count("lodger", "home")
+        self.notifier.offline = True
+        self.engine.withdraw_presence("lodger-phone", "lodger")
+        self.engine.set_mode("armed", "owner")
+        legacy_id = "deadbeef01234567"
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=alarm._NOTICE_KEYS[alarm.PUSH_MEMBER_MISSING], value=legacy_id))
+            session.merge(db.AppMeta(key=alarm._MISSING_ARMED_NOTICE_KEY, value=legacy_id))
+            session.merge(db.AppMeta(key=alarm._UNCOUNTED_KEY, value=json.dumps({"lodger": legacy_id})))
+            session.delete(session.get(db.AppMeta, alarm._MISSING_ARMED_MEMBERS_KEY))
+        self.engine.set_mode("auto", "owner")
+        self.engine.unenroll("spouse-phone")
+        self.engine.set_mode("armed", "owner")
+        self.assertEqual(self._pending(), [MISSING])
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=alarm._MISSING_ARMED_NOTICE_KEY, value="1234567890"))
+            session.delete(session.get(db.AppMeta, alarm._MISSING_ARMED_MEMBERS_KEY))
+        self._count("lodger", "home")
+        self.assertEqual(self._pending(), [])
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AppMeta, alarm._MISSING_ARMED_NOTICE_KEY))
+
+        # Delivering a manual-arm missing notice also removes both stored markers.
         self._both_home()
         self._count("lodger", "home")
         self.notifier.offline = False
@@ -989,6 +1024,7 @@ class NoticeTests(unittest.TestCase):
         self._assert_sent(MISSING)
         with self.sessions() as session:
             self.assertIsNone(session.get(db.AppMeta, alarm._MISSING_ARMED_NOTICE_KEY))
+            self.assertIsNone(session.get(db.AppMeta, alarm._MISSING_ARMED_MEMBERS_KEY))
 
 
 class NoticeApiTests(unittest.IsolatedAsyncioTestCase):

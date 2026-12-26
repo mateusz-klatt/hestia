@@ -115,6 +115,7 @@ _AUTO_WAS_ARMED_KEY = "alarm_auto_was_armed"
 MEMBER_MISSING_DELAY_S = 900.0
 _MISSING_DELAY_KEY = "alarm_member_missing_delay"
 _MISSING_ARMED_NOTICE_KEY = "alarm_member_missing_armed_notice"
+_MISSING_ARMED_MEMBERS_KEY = "alarm_member_missing_armed_members"
 _STALE_REACHED_KEY = "alarm_auto_stale_reached"
 _ARMED_AT_KEY = "alarm_armed_at"
 _ARMING_ORDER_KEY = "alarm_arming_order"
@@ -1311,10 +1312,18 @@ class AlarmEngine:
                         continue
                 new.append(username)
         unsent = session.get(AppMeta, _NOTICE_KEYS[PUSH_MEMBER_MISSING])
-        armed_row = session.get(AppMeta, _MISSING_ARMED_NOTICE_KEY)
-        armed_before = [] if armed_row is None else json.loads(armed_row.value)
-        armed_missing = set(armed_before) | armed_delayed
         current_unsent = None if unsent is None else unsent.value
+        armed_notice_row = session.get(AppMeta, _MISSING_ARMED_NOTICE_KEY)
+        armed_notice_before = None if armed_notice_row is None else armed_notice_row.value
+        armed_members_row = session.get(AppMeta, _MISSING_ARMED_MEMBERS_KEY)
+        armed_members_before = None if armed_members_row is None else json.loads(armed_members_row.value)
+        if armed_members_before is not None and armed_members_before[0] == current_unsent:
+            prior_armed = set(armed_members_before[1])
+        elif current_unsent is not None and armed_notice_before == current_unsent:
+            prior_armed = {name for name, notice in noted.items() if notice == current_unsent}
+        else:
+            prior_armed = set()
+        armed_missing = prior_armed | armed_delayed
         if not auto and not armed_delayed:
             noted.update(dict.fromkeys(new, ""))
         elif blocked is not None:
@@ -1340,11 +1349,18 @@ class AlarmEngine:
             name for name in armed_missing
             if current_unsent is not None and noted.get(name) == current_unsent
         )
-        if armed_after != armed_before:
-            if armed_after:
-                session.merge(AppMeta(key=_MISSING_ARMED_NOTICE_KEY, value=json.dumps(armed_after)))
+        armed_notice_after = current_unsent if armed_after else None
+        if armed_notice_after != armed_notice_before:
+            if armed_notice_after is not None:
+                session.merge(AppMeta(key=_MISSING_ARMED_NOTICE_KEY, value=armed_notice_after))
             else:
-                session.delete(armed_row)
+                session.delete(armed_notice_row)
+        armed_members_after = [current_unsent, armed_after] if armed_after else None
+        if armed_members_after != armed_members_before:
+            if armed_members_after is not None:
+                session.merge(AppMeta(key=_MISSING_ARMED_MEMBERS_KEY, value=json.dumps(armed_members_after)))
+            else:
+                session.delete(armed_members_row)
         if delayed != delayed_before:
             if delayed:
                 session.merge(AppMeta(key=_MISSING_DELAY_KEY, value=json.dumps(delayed)))
@@ -1419,7 +1435,9 @@ class AlarmEngine:
                 delete(AppMeta).where(AppMeta.key == _NOTICE_KEYS[target], AppMeta.value == notice)
             ).rowcount
             if target == PUSH_MEMBER_MISSING and deleted:
-                session.execute(delete(AppMeta).where(AppMeta.key == _MISSING_ARMED_NOTICE_KEY))
+                session.execute(
+                    delete(AppMeta).where(AppMeta.key.in_((_MISSING_ARMED_NOTICE_KEY, _MISSING_ARMED_MEMBERS_KEY)))
+                )
             if target == PUSH_AUTO_STALE and reached and deleted:
                 noted_row = session.get(AppMeta, _STALE_NOTED_KEY)
                 live = set(json.loads(noted_row.value)[0].values()) if noted_row is not None else set()
