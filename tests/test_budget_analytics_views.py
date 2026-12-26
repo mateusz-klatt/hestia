@@ -498,6 +498,7 @@ class ClassificationTests(ProjectionCase):
         self.annotation(reference="manual", kind="excluded")
 
         for limit, expected_calls in ((3, 3), (1, 5)):
+            views.clear_projection_cache()
             with (self.subTest(limit=limit), self.store._read("owner") as session,
                   mock.patch.object(views, "_RULE_MATCH_MEMO_ENTRIES", limit),
                   mock.patch.object(views.core, "match_rule", wraps=views.core.match_rule) as matcher):
