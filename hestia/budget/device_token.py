@@ -995,24 +995,50 @@ class DeviceTokenStore:
         if (gains_budget and budget >= MAX_ACTIVE_TOKENS) or (gains_presence and presence >= MAX_ACTIVE_TOKENS):
             raise DeviceTokenError(409, "device_token_limit_reached")
 
-    def _rotate_existing_token(self, session, previous, *, owner, actor, name, digest, issued, moment,
-                               ended_retry, presence_opt_in, extend_hard_ttl, barred, session_expires_at):
+    @staticmethod
+    def _rebind_rotated_owner(session, previous, *, target_owner, actor, digest, moment):
+        old_owner = previous.owner
+        old_hmac = previous.token_hmac
+        old_revoked_at = previous.owner_revoked_at
+        previous.token_hmac = digest
+        if old_owner == target_owner:
+            return
+        previous.owner = target_owner
+        if old_revoked_at is None:
+            return
+        previous.owner_revoked_at = None
+        session.flush()
+        _insert_unique(session, lambda: DeviceToken(
+            id=str(uuid.uuid4()), owner=old_owner, actor=actor, device_name=previous.device_name,
+            token_hmac=old_hmac, issued_permissions="[]",
+            created_at=previous.created_at,
+            expires_at=min(previous.expires_at, previous.hard_expires_at),
+            hard_expires_at=previous.hard_expires_at,
+            sliding_written_at=previous.sliding_written_at,
+            last_used_at=previous.last_used_at,
+            revoked_at=moment, owner_revoked_at=old_revoked_at,
+        ))
+
+    def _rotate_existing_token(self, session, previous, *, owner, target_owner, actor, name, digest, issued,
+                               moment, ended_retry, presence_opt_in, extend_hard_ttl, barred, session_expires_at):
         if ended_retry is None:
             session.execute(
                 update(DeviceToken).where(DeviceToken.renewed_to_id == previous.id).values(renewed_to_id=None)
             )
         elif not presence_opt_in:
             ended_retry.renewed_to_id = None
-        previous.actor = actor
-        previous.device_name = name
-        previous.token_hmac = digest
-        update_issued_permissions(
-            session, previous, issued, by_phone=not (ended_retry is not None and presence_opt_in),
-        )
         old_hard_expires_at = previous.hard_expires_at
         barred_previous = barred or (
             previous.owner != owner
             and self._signed_in_before_revoke(session, previous.owner, actor, session_expires_at)
+        )
+        previous.actor = actor
+        previous.device_name = name
+        self._rebind_rotated_owner(
+            session, previous, target_owner=target_owner, actor=actor, digest=digest, moment=moment,
+        )
+        update_issued_permissions(
+            session, previous, issued, by_phone=not (ended_retry is not None and presence_opt_in),
         )
         renew_hard_ttl = extend_hard_ttl and not barred_previous
         if renew_hard_ttl:
@@ -1020,7 +1046,7 @@ class DeviceTokenStore:
         previous.expires_at = min(moment + SLIDE_TTL, previous.hard_expires_at)
         previous.sliding_written_at = moment
         previous.last_used_at = None
-        if renew_hard_ttl and self._owner_ok(session, previous.owner):
+        if renew_hard_ttl and not presence_only(previous):
             write_device_audit(
                 session, previous.owner, previous.id, DEVICE_RENEW, moment,
                 actor=actor, device_name=name,
@@ -1099,10 +1125,13 @@ class DeviceTokenStore:
             )
             token = DEVICE_TOKEN_PREFIX + base64.urlsafe_b64encode(os.urandom(_TOKEN_BYTES)).rstrip(b"=").decode("ascii")
             digest = _session_mac(self.session_secret, _DEVICE_TOKEN_DOMAIN, token)
+            target_owner = (
+                actor if (presence_without_budget and not (issued & authz.DEVICE_ELIGIBLE_PERMISSIONS)) else owner
+            )
             row = (
                 self._rotate_existing_token(
-                    session, previous, owner=owner, actor=actor, name=name, digest=digest,
-                    issued=issued, moment=moment, ended_retry=ended_retry,
+                    session, previous, owner=owner, target_owner=target_owner, actor=actor, name=name,
+                    digest=digest, issued=issued, moment=moment, ended_retry=ended_retry,
                     presence_opt_in=presence_opt_in, extend_hard_ttl=extend_hard_ttl,
                     barred=barred, session_expires_at=session_expires_at,
                 )
@@ -1348,7 +1377,7 @@ class DeviceTokenStore:
                 if actor_token_id is not None:
                     if moment >= min(row.expires_at, row.hard_expires_at):
                         raise DeviceTokenError(401, "device_token_expired")
-                    if self._owner_ok(session, owner):
+                    if not presence_only(row):
                         write_device_audit(session, owner, token_id, "receipt_device_revoke", moment)
                 kept = actor_token_id is None and self._keeps_presence(session, owner, row, moment)
                 if kept:
