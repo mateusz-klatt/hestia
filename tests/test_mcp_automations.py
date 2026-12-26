@@ -611,16 +611,30 @@ class UpdateTests(_Automations):
         self.rt.registry.set_user(13, dtype="plug")
         await self.allow(13)
         await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "switch", "node": 13, "on": True}]}, "actions[0]")
+        self.rt.state.plug_v[13] = 230.0  # voltage alone does not make an unheard plug switchable
+        await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "switch", "node": 13, "on": True}]}, "actions[0]")
+        del self.rt.state.plug_v[13]
         self.rt.state.plug_w[13] = 0.0
         await self.saved(EVENING, {"actions": [{"op": "switch", "node": 13, "on": False}]})
+        self.rt.registry.set_multi_channel(13, True)  # multi_channel preempts meter liveness
+        await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "switch", "node": 13, "on": True}]}, "actions[0]")
+        self.rt.registry.set_multi_channel(13, False)
         del self.rt.state.plug_w[13]
-        self.rt.state.plug_kwh[13] = 1.5
-        await self.saved(EVENING, {"actions": [{"op": "switch", "node": 13, "on": True}]})
-        del self.rt.state.plug_kwh[13]
-        self.rt.registry.set_user(13, dtype="light")
+        for energy in (0.0, 1.5):
+            self.rt.state.plug_kwh[13] = energy
+            await self.saved(EVENING, {"actions": [{"op": "switch", "node": 13, "on": True}]})
+        self.rt.registry.set_user(13, dtype="light")  # non-plug meter fields never confer liveness
         await self.allow(13)
+        await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "switch", "node": 13, "on": False}]}, "actions[0]")
+        del self.rt.state.plug_kwh[13]
         self.rt.state.switches[13] = False
         await self.saved(EVENING, {"actions": [{"op": "switch", "node": 13, "on": True}]})
+        # Unheard blind refuses level/lights; blind with channels refuses cover.
+        await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "level", "node": 11, "value": 50}]}, "actions[0]")
+        await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "lights", "channels": [[11, 50]]}]}, "actions[0]")
+        self.rt.registry.set_multi_channel(11, True)
+        await self.refused("invalid_arguments", EVENING, {"actions": [COVER]}, "actions[0]")
+        self.rt.registry.set_multi_channel(11, False)
         self.put(id="synthetic-whole", enabled=False, trigger=SWITCH, actions=[{"op": "switch", "node": 20, "on": False}])
         self.assertEqual((await self.saved("synthetic-whole", {"enabled": True}))["changed"], ["enabled"])
         # A condition whose device is gone may stay; an action whose device is gone can only be switched off.

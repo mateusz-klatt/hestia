@@ -66,7 +66,7 @@ def _device_ops(node, entry, args, channels) -> list:
         return [{"op": "switch", "node": node, "on": value}]
     if channel is not None:
         raise _Refused("invalid_arguments", "channel")
-    if state == "level" and kind == "blind":
+    if state == "level" and kind == "blind" and not channels:
         return [{"op": "cover", "node": node, "value": value}]
     if state == "level" and kind == "light" and entry["level"] is not None and not channels:
         return [{"op": "level", "node": node, "value": value}]

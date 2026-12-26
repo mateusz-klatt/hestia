@@ -128,6 +128,8 @@ class OperationTests(unittest.TestCase):
                 return refused.code
 
         self.assertEqual(op("blind", None), [{"op": "cover", "node": 1, "value": 40}])
+        self.assertEqual(op("blind", None, {1, 2}), "not_supported")
+        self.assertEqual(op("blind", 50, {1, 2}), "not_supported")
         self.assertEqual(op("light", 3), [{"op": "level", "node": 1, "value": 40}])
         self.assertEqual(op("light", 3, {1, 2}), "not_supported")
         self.assertEqual([op(kind, None) for kind in ("light", "plug", "thermostat")], ["not_supported"] * 3)
