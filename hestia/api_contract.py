@@ -386,7 +386,12 @@ PRESENCE_ONLY_EXCHANGE_VERSION = tuple(int(part) for part in PRESENCE_ONLY_EXCHA
 #          refused for members and earlier contract versions. No migration.
 MCP_COMBINED_CLIENT_VERSION_LABEL = "0.134.0"
 MCP_COMBINED_CLIENT_VERSION = tuple(int(part) for part in MCP_COMBINED_CLIENT_VERSION_LABEL.split("."))
-CONTRACT_VERSION = MCP_COMBINED_CLIENT_VERSION_LABEL
+# 0.135.0: optional ``expected_settled`` on POST /api/budget/analytics/month-settled (#639): optimistic concurrency
+#          check on the settled mark the person saw (null means none). Returns 409 budget_analytics_conflict if the
+#          stored mark differs. Negotiated via X-Hestia-Contract-Version. No migration.
+MONTH_SETTLED_EXPECTED_VERSION_LABEL = "0.135.0"
+MONTH_SETTLED_EXPECTED_VERSION = tuple(int(part) for part in MONTH_SETTLED_EXPECTED_VERSION_LABEL.split("."))
+CONTRACT_VERSION = MONTH_SETTLED_EXPECTED_VERSION_LABEL
 _AUTOMATION_VERSION_DESC = (
     "An opaque digest of the rule, for expected_version. Omitted before "
     f"{AUTOMATION_VERSION_VERSION_LABEL} in X-Hestia-Contract-Version.")
@@ -3644,6 +3649,13 @@ class BudgetAnalyticsMortgagePaymentSetRequest(BaseModel):
     expected_version: Annotated[int, Field(ge=0)]
 
 
+class BudgetAnalyticsMonthSettledExpected(BaseModel):
+    """The month_result.settled mark as the caller saw it."""
+    model_config = _STRICT
+    on: Annotated[str, Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")]
+    amount: Annotated[str, Field(min_length=1, max_length=192)]
+
+
 class BudgetAnalyticsMonthSettledRequest(BaseModel):
     """Mark an ended month as settled with savings, or take the mark back. Hestia moves no money."""
     model_config = _STRICT
@@ -3652,6 +3664,11 @@ class BudgetAnalyticsMonthSettledRequest(BaseModel):
     amount: Annotated[Annotated[str, Field(min_length=1, max_length=192)] | None, Field(
         description="month_result.amount as the person saw it. If it has changed since, the answer is 409 "
                     "budget_analytics_conflict and nothing is saved. Null takes the mark back.")]
+    expected_settled: Annotated[BudgetAnalyticsMonthSettledExpected | None, Field(
+        default=None, json_schema_extra=_OMIT,
+        description=f"From {MONTH_SETTLED_EXPECTED_VERSION_LABEL}: the month_result.settled mark as the person saw it "
+                    "(null means no mark). If the stored mark differs, the answer is 409 budget_analytics_conflict "
+                    "and nothing is saved. Omitted skips this check. Needs X-Hestia-Contract-Version.")] = None
 
 
 class BudgetAnalyticsMortgageSchedule(BaseModel):
@@ -8620,6 +8637,8 @@ def _analytics_paths():
             "responses": _analytics_responses(model)}}
     paths[prefix + "annotation"]["post"]["parameters"][0]["description"] += (
         f" budget_period, the month that an income counts towards, requires {INCOME_MONTH_VERSION_LABEL}.")
+    paths[prefix + "month-settled"]["post"]["parameters"][0]["description"] += (
+        f" expected_settled, the settled mark that the person saw, requires {MONTH_SETTLED_EXPECTED_VERSION_LABEL}.")
     paths[prefix + "mortgage-save"]["post"]["parameters"] = [{
         **mortgage_contract_version,
         "description": mortgage_contract_version["description"] + _ANALYTICS_EDIT_VERSION_NOTE,

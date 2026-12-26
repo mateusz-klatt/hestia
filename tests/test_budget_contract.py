@@ -712,11 +712,14 @@ class BudgetOpenApiTests(unittest.TestCase):
             "SavingsUnknown": {"outgoing", "incoming"},
             "MonthSettlement": {"period", "currency", "settled", "changed"},
             "MonthSettledResult": {"ok", "settlement"},
-            "MonthSettledRequest": {"period", "currency", "amount"},
+            "MonthSettledExpected": {"on", "amount"},
         }.items():
             with self.subTest(month_result=name):
                 schema = schemas["BudgetAnalytics" + name]
                 self.assertEqual((set(schema["properties"]), set(schema["required"])), (keys, keys))
+        settled_request = schemas["BudgetAnalyticsMonthSettledRequest"]
+        self.assertEqual(set(settled_request["properties"]), {"period", "currency", "amount", "expected_settled"})
+        self.assertEqual(set(settled_request["required"]), {"period", "currency", "amount"})
         # The month that an income counts towards (#562).
         for name, keys in {
             "IncomeSuggestion": {"account_id", "entry_reference", "fingerprint", "annotation", "category_id", "amount",
@@ -872,7 +875,7 @@ class BudgetOpenApiTests(unittest.TestCase):
                               "BudgetAnalyticsRuleBatchSaveRequest", "BudgetAnalyticsTransferDecisionRequest",
                               "BudgetAnalyticsLegRequest", "BudgetAnalyticsSpendingLimitSaveRequest",
                               "BudgetAnalyticsMortgageSaveRequest", "BudgetAnalyticsMortgagePaymentSetRequest",
-                              "BudgetAnalyticsMonthSettledRequest",
+                              "BudgetAnalyticsMonthSettledRequest", "BudgetAnalyticsMonthSettledExpected",
                               "BudgetAnalyticsInboxKeyRequest", "BudgetAnalyticsInboxMarkRequest",
                               "BudgetAnalyticsTransactionsByKeysRequest",
                               "BudgetAnalyticsQuarantineBatchRequest",

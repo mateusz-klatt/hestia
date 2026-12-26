@@ -111,8 +111,8 @@ _MORTGAGE_AUTO_PAID_VERSION = (0, 88, 0)
 _EXPECTED_RENT_PASS_THROUGH_VERSION = (0, 89, 0)
 _NEGOTIATED_OPS = frozenset({
     "inbox", "inbox-mark", "transactions", _TRANSACTIONS_BY_KEYS_OP, "annotation", "mortgages",
-    _MORTGAGE_CANDIDATES_OP, "mortgage-save", "forecast", "recurring", "quarantine", _UNCATEGORISED_OP,
-    _MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP, _MONEY_OP, *_QUARANTINE_WRITES,
+    _MORTGAGE_CANDIDATES_OP, "mortgage-save", "month-settled", "forecast", "recurring", "quarantine",
+    _UNCATEGORISED_OP, _MONTHLY_BUDGET_OP, _MONTHLY_BUDGET_CHARTS_OP, _MONEY_OP, *_QUARANTINE_WRITES,
 })
 _CURRENT_VERSION = tuple(int(part) for part in api_contract.CONTRACT_VERSION.split("."))
 
@@ -484,7 +484,8 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                 # parent_id stays, and null detaches. An omitted mortgage match_references keeps the links.
                 values = ({"entries": body["entries"]} if operation == "translation-import"
                           else parsed.model_dump(
-                              exclude_unset=operation in ("annotation", "category-update", "mortgage-save")))
+                              exclude_unset=operation in ("annotation", "category-update", "mortgage-save",
+                                                          "month-settled")))
                 if operation == "inbox-mark":
                     values["include_appointments"] = version >= _APPOINTMENTS_INBOX_VERSION
                 elif operation == _TRANSACTIONS_BY_KEYS_OP and version >= _LINK_INDICATORS_VERSION:
@@ -495,6 +496,9 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                     raise AnalyticsError()
                 elif (operation == "annotation" and "budget_period" in values
                       and version < api_contract.INCOME_MONTH_VERSION):
+                    raise AnalyticsError()
+                elif (operation == "month-settled" and "expected_settled" in values
+                      and version < api_contract.MONTH_SETTLED_EXPECTED_VERSION):
                     raise AnalyticsError()
                 owner = api._principal(request, auth_enabled)
                 secret = api._secret(session_secret)
