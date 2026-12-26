@@ -321,6 +321,55 @@ class PeriodAndRuleTests(unittest.TestCase):
         with self.assertRaises(AnalyticsError):
             match_rule(compiled, body, texts)
 
+    def test_indexed_contains_rules_keep_order_across_prefixes_fields_and_malformed_rules(self):
+        base = {"enabled": True, "kind": "expense", "field": "description", "operator": "contains"}
+        # Superstring rule has higher priority than its shorter prefix/substring rule.
+        longer = base | {"id": "r1", "value": "shopping"}
+        shorter = base | {"id": "r2", "value": "shop"}
+        duplicate_shorter = base | {"id": "r3", "value": "shop"}
+        branch_a = base | {"id": "r4", "value": "alpha-1"}
+        branch_b = base | {"id": "r5", "value": "alpha-2"}
+        single_char = base | {"id": "r6", "value": "!"}
+        compiled, safe = compile_rules([longer, shorter, duplicate_shorter, branch_a, branch_b, single_char])
+        self.assertTrue(safe)
+        for text, expected in (
+            ("Went shopping downtown", longer),
+            ("Local shop corner", shorter),
+            ("Order alpha-2 settled", branch_b),
+            ("Alert ! notice", single_char),
+            ("Unmatched grocery", None),
+        ):
+            body = payload(remittance_information=[text])
+            self.assertIs(match_rule(compiled, body, match_texts(body))[0], expected)
+
+        # Cross-field ordering: an earlier match on one field stops a later match on another field,
+        # even when the other field opened at an earlier non-matching position.
+        desc_miss = base | {"id": "f0", "field": "description", "value": "absent-prefix"}
+        cp_early = base | {"id": "f1", "field": "counterparty_name", "value": "early-merchant"}
+        desc_late = base | {"id": "f2", "field": "description", "value": "late-note"}
+        mcc_after = base | {"id": "f3", "field": "mcc", "value": "5411"}
+        cross_compiled, cross_safe = compile_rules([desc_miss, cp_early, desc_late, mcc_after])
+        self.assertTrue(cross_safe)
+        cross_body = payload(remittance_information=["Purchase late-note"])
+        cross_texts = match_texts(cross_body, {"creditor_name": "Early-Merchant Ltd", "mcc": "5411"})
+        self.assertIs(match_rule(cross_compiled, cross_body, cross_texts)[0], cp_early)
+
+        # Empty contains needle alongside later needles still matches at its own position.
+        empty_rule = base | {"id": "e0", "value": ""}
+        empty_compiled, empty_safe = compile_rules([desc_miss, empty_rule, desc_late])
+        self.assertTrue(empty_safe)
+        self.assertIs(match_rule(empty_compiled, cross_body, cross_texts)[0], empty_rule)
+
+        # Malformed rule stops later contains/equals hits unless an earlier contains rule matched.
+        invalid = base | {"id": "bad", "operator": "regex", "value": "shop"}
+        guarded, guarded_safe = compile_rules([longer, invalid, shorter])
+        self.assertFalse(guarded_safe)
+        shopping_body = payload(remittance_information=["Went shopping"])
+        self.assertIs(match_rule(guarded, shopping_body, match_texts(shopping_body))[0], longer)
+        shop_only_body = payload(remittance_information=["Local shop"])
+        with self.assertRaises(AnalyticsError):
+            match_rule(guarded, shop_only_body, match_texts(shop_only_body))
+
     def test_bank_card_repayment_detection_and_scope_guards(self):
         positives = (
             ("standard", payload(remittance_information=["Spłata karty kredytowej"]), None),

@@ -632,15 +632,64 @@ def compile_rules(rules):
     return {direction: _index_exact(candidates) for direction, candidates in compiled.items()}, safe
 
 
+def _trie_tail(ch, sub):
+    prefix = [ch]
+    while len(sub) == 1:
+        nxt, sub = next(iter(sub.items()))
+        prefix.append(nxt)
+    escaped = "".join(re.escape(c) for c in prefix)
+    if sub:
+        return escaped + _trie_pattern(sub), False
+    return escaped, len(prefix) == 1
+
+
+def _trie_pattern(node):
+    parts, chars = [], []
+    for ch, sub in node.items():
+        piece, single = _trie_tail(ch, sub)
+        if single:
+            chars.append(piece)
+        else:
+            parts.append(piece)
+    if len(chars) == 1:
+        parts.append(chars[0])
+    elif chars:
+        parts.append("[" + "".join(chars) + "]")
+    return parts[0] if len(parts) == 1 else "(?:" + "|".join(parts) + ")"
+
+
+def _contains_guard(needles):
+    minimal = []
+    for needle in sorted(dict.fromkeys(needles), key=len):
+        if not any(short in needle for short in minimal):
+            minimal.append(needle)
+    if minimal == [""]:
+        return re.compile("")
+    root = {}
+    for needle in minimal:
+        node = root
+        for ch in needle:
+            node = node.setdefault(ch, {})
+    return re.compile(_trie_pattern(root))
+
+
 def _index_exact(candidates):
-    exact, ordered = {}, []
-    for position, candidate in enumerate(candidates):
-        field, operator, needle, _, _ = candidate
+    exact, by_field = {}, {}
+    first_invalid = len(candidates)
+    for position, (field, operator, needle, _, _) in enumerate(candidates):
         if operator == "equals" or (operator == "account" and needle is not None):
             exact.setdefault(field, {}).setdefault(needle, position)
+        elif operator == "contains":
+            by_field.setdefault(field, {}).setdefault(needle, position)
         else:
-            ordered.append((position, candidate))
-    return candidates, exact, ordered
+            first_invalid = position
+            break
+    contains = tuple(
+        (field, items[0][0], _contains_guard([needle for _, needle in items]), items)
+        for field, seen in by_field.items()
+        for items in (tuple((pos, needle) for needle, pos in seen.items()),)
+    )
+    return candidates, exact, contains, first_invalid
 
 
 def _first_exact(exact, texts, stop):
@@ -656,20 +705,25 @@ def _first_exact(exact, texts, stop):
     return stop
 
 
+def _first_contains(contains, texts, stop):
+    for field, first_pos, guard, items in contains:
+        text = texts[field]
+        if first_pos < stop and guard.search(text) is not None:
+            stop = next(
+                (position for position, needle in items if position < stop and needle in text),
+                stop,
+            )
+    return stop
+
+
 def _match_pass(compiled, texts):
-    candidates, exact, ordered = compiled
-    match = _first_exact(exact, texts, len(candidates))
-    # Contains and malformed matchers still run in order before the first exact hit.
-    for position, (field, operator, needle, rule, effective_kind) in ordered:
-        if position >= match:
-            break
-        if operator != "contains":
-            raise AnalyticsError()
-        if needle in texts[field]:
-            return rule, effective_kind
-    if match < len(candidates):
-        _, _, _, rule, effective_kind = candidates[match]
-        return rule, effective_kind
+    candidates, exact, contains, first_invalid = compiled
+    match = _first_exact(exact, texts, first_invalid)
+    match = _first_contains(contains, texts, match)
+    if match < first_invalid:
+        return candidates[match][3:]
+    if first_invalid < len(candidates):
+        raise AnalyticsError()
     return None, None
 
 
