@@ -357,23 +357,45 @@ function ownDeviceRow(device: AlarmOwnPresenceDevice): HTMLLIElement {
   return row;
 }
 
+/** What an answer lets the person see: nothing, their own phones, or everybody's. */
+const DEVICE_ACCESS = { none: 0, own: 1, all: 2 } as const;
+type DeviceAccess = keyof typeof DEVICE_ACCESS;
+
+/** Asks for the phones. `null` is no answer, which says nothing about the rights. */
+async function askDevices(
+  fetchDevices: NonNullable<AlarmApi["fetchDevices"]>,
+): Promise<{ page: AlarmDevicesResponse | null; access: DeviceAccess | null }> {
+  try {
+    const page = await fetchDevices();
+    return { page, access: page === null ? null : "own_only" in page ? "own" : "all" };
+  } catch {
+    return { page: null, access: "none" };
+  }
+}
+
 /**
- * Which answer counts if requests overlap: the newest one. An answer that takes rights away counts at once, unless a
- * newer one has come, and then only a request sent after it can show more again.
+ * Which answer counts if requests overlap. Never one that is older than the last that counted. Less access counts at
+ * once. More access counts only from a request sent after it went down. Anything else has to be the newest request.
  */
-class AnswerOrder {
+class DeviceAnswers {
   private asked = 0;
   private answered = 0;
-  private narrowedAt = 0;
+  private access: number = DEVICE_ACCESS.all;
+  private loweredAt = 0;
 
   next(): number {
     return ++this.asked;
   }
 
-  accept(request: number, narrows: boolean): boolean {
-    if (narrows ? request < this.answered : request !== this.asked || request <= this.narrowedAt) return false;
+  accept(request: number, answer: DeviceAccess | null): boolean {
+    if (request < this.answered) return false;
+    const access = answer === null ? this.access : DEVICE_ACCESS[answer];
+    const lower = access < this.access;
+    if (!lower && request !== this.asked) return false;
+    if (access > this.access && request <= this.loweredAt) return false;
+    if (lower) this.loweredAt = this.asked;
     this.answered = request;
-    if (narrows) this.narrowedAt = this.asked;
+    this.access = access;
     return true;
   }
 }
@@ -397,13 +419,12 @@ export function mountOwnAlarmDevices(
   section.append(title, list, empty, status, reload);
   panel.replaceChildren(section);
   panel.hidden = false;
-  const order = new AnswerOrder();
+  const answers = new DeviceAnswers();
 
   async function refresh(): Promise<void> {
-    const request = order.next();
-    let refused = false;
-    const page = await fetchDevices().catch(() => { refused = true; return null; });
-    if (!order.accept(request, refused)) return;
+    const request = answers.next();
+    const { page, access } = await askDevices(fetchDevices);
+    if (!answers.accept(request, access)) return;
     // Show only what the last answer allows: after a refusal or a failure the right may be gone.
     const phones = page !== null && "own_only" in page ? page.devices : null;
     list.replaceChildren(...(phones ?? []).map(ownDeviceRow));
@@ -605,7 +626,7 @@ export function mountAlarm(
   devicesRefresh.addEventListener("click", () => { void refreshDevices(); });
   devicesSection.append(devicesTitle, devicesList, devicesEmpty, devicesStatus, removalStatus, devicesRefresh);
   devicesSection.hidden = true;
-  const devicesOrder = new AnswerOrder();
+  const deviceAnswers = new DeviceAnswers();
   let devicesPaintKey: string | null = null;
   let shownDevices: AlarmPresenceDevice[] = [];
   let removing = false;
@@ -1268,12 +1289,10 @@ export function mountAlarm(
 
   async function refreshDevices(): Promise<void> {
     if (stopped || devicesApi === null) return;
-    const request = devicesOrder.next();
-    let refused = false;
+    const request = deviceAnswers.next();
     // Losing device management must not hide the rest of the alarm panel.
-    const page = await devicesApi.fetch().catch((): null => { refused = true; return null; });
-    const ownOnly = page !== null && "own_only" in page;
-    if (isStopped() || !devicesOrder.accept(request, ownOnly || refused)) return;
+    const { page, access } = await askDevices(devicesApi.fetch);
+    if (isStopped() || !deviceAnswers.accept(request, access)) return;
     devicesSection.hidden = false;
     if (page === null) {
       // The rights may have changed meanwhile, so nothing stays that no answer has confirmed.

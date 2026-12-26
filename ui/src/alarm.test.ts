@@ -1080,6 +1080,64 @@ describe("mountAlarm", () => {
     expect(names()).toEqual(["Guest Phone"]);
   });
 
+  it("shows what the rights allow for every order of two overlapping answers", async () => {
+    const own: AlarmOwnDevicesPage = { own_only: true, devices: [
+      { device_name: "Own", counted: true, credential_ends_at: 1_815_552_000, credential_ending: false },
+    ] };
+    const all: AlarmDevicesPage = { silent_device_threshold_s: 604800, devices: [{
+      device_id: "test-phone", username: "test-guest", device_name: "All", platform: null,
+      state: "home", last_seen_at: 1_800_000_000, enrolled_at: 1_790_000_000, silent: false,
+    }] };
+    const answers = { all, own, refused: "refused", failed: null } as const;
+    type Answer = keyof typeof answers;
+    const kinds = Object.keys(answers) as Answer[];
+    const rank = { all: 2, own: 1, refused: 0 };
+    const shows = (answer: Answer): string => answer === "all" ? "All" : answer === "own" ? "Own" : "error";
+    for (const first of kinds) for (const second of kinds) for (const secondComesFirst of [false, true]) {
+      const els = harness();
+      const waiting: ((answer: Answer) => void)[] = [];
+      const fetchDevices = vi.fn<NonNullable<AlarmApi["fetchDevices"]>>()
+        .mockResolvedValueOnce(all)
+        .mockImplementation(() => new Promise((resolve, reject) => {
+          waiting.push((answer) => {
+            const value = answers[answer];
+            if (value === "refused") reject(new AlarmAccessError(403));
+            else resolve(value);
+          });
+        }));
+      mounted(els, api({ fetchDevices, unenrollDevice: () => Promise.resolve(null) }));
+      await flush();
+      const shown = (): string => els.panel.querySelector(".alarm-devices .status.err") !== null
+        ? "error" : els.panel.querySelector(".alarm-device-name")?.textContent ?? "";
+      const reload = els.panel.querySelector<HTMLButtonElement>(".alarm-devices > button");
+      reload?.click();
+      reload?.click();
+      const order = `${first}, ${second}${secondComesFirst ? " (first)" : ""}`;
+      if (secondComesFirst) {
+        waiting[1]?.(second);
+        await flush();
+        expect(shown(), order).toBe(shows(second));
+        waiting[0]?.(first);
+        await flush();
+        expect(shown(), order).toBe(shows(second));   // older than what counted
+      } else {
+        waiting[0]?.(first);
+        await flush();
+        const lowered = first === "own" || first === "refused";
+        expect(shown(), order).toBe(lowered ? shows(first) : "All");
+        waiting[1]?.(second);
+        await flush();
+        const raises = lowered && second !== "failed" && rank[second] > rank[first];
+        expect(shown(), order).toBe(raises ? shows(first) : shows(second));
+      }
+      // A request sent now always counts.
+      reload?.click();
+      waiting[2]?.("all");
+      await flush();
+      expect(shown(), order).toBe("All");
+    }
+  });
+
   it("ignores a refusal that comes after a newer answer", async () => {
     const { panel } = harness();
     const refusal = deferred<null>();
