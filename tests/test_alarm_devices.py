@@ -944,6 +944,40 @@ class DeviceApiTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(alarm, "manager_permitted", side_effect=authz.PolicyPhaseUnsupported("unsupported")):
             self.assertEqual((await self._list("admin", own_hdr)).status, 503)
 
+    async def test_superseded_silent_enrollment_is_not_marked_credential_ending(self):
+        own_hdr = {"X-Hestia-Contract-Version": api_contract.ALARM_OWN_DEVICES_VERSION_LABEL}
+        self._hdt1()
+        with self.sessions.begin() as session:
+            session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
+            session.add(db.BudgetHouseholdMember(member_username="operator", owner="admin", grant_id="4" * 64))
+            session.add(db.PermissionGrant(username="operator", permission_id="budget.view", target_owner="admin"))
+            session.add(db.PermissionGrant(username="operator", permission_id=alarm.PERMISSION_VIEW))
+        moment = [web._now()]
+        op_store = device_token.DeviceTokenStore(
+            self.sessions, clock=lambda: moment[0], session_secret=test_alarm_api.SECRET,
+        )
+        older = op_store.exchange("operator", "Member Phone", generation=0, delegated=True, presence_opt_in=True)
+        soon = moment[0] + 5 * DAY
+        with self.sessions.begin() as session:
+            tok = session.get(db.BudgetReceiptDeviceToken, older["token_id"])
+            tok.expires_at = soon
+            tok.hard_expires_at = soon + 100 * DAY
+        moment[0] += 10
+        newer = op_store.exchange("operator", "Member Phone", generation=0, delegated=True, presence_opt_in=True)
+        self.assertNotEqual(older["token_id"], newer["token_id"])
+
+        own_page = api_contract.AlarmOwnDevicesPage.model_validate(await (await self._list("operator", own_hdr)).json())
+        self.assertEqual([row.credential_ending for row in own_page.devices], [False, False])
+        mgr_page = api_contract.AlarmDevicesPage.model_validate(await (await self._list("admin", own_hdr)).json())
+        by_id = {row.device_id: row.credential_ending for row in mgr_page.devices}
+        self.assertEqual((by_id[older["token_id"]], by_id[newer["token_id"]]), (False, False))
+
+        # If the older phone still reports after the newer pairing, both are real phones and the older one warns.
+        with self.sessions.begin() as session:
+            session.get(db.AlarmPresence, older["token_id"]).reported_at = moment[0] + 1
+        own_after = api_contract.AlarmOwnDevicesPage.model_validate(await (await self._list("operator", own_hdr)).json())
+        self.assertCountEqual([row.credential_ending for row in own_after.devices], [True, False])
+
 
 if __name__ == "__main__":
     unittest.main()

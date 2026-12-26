@@ -946,6 +946,34 @@ class NoticeTests(unittest.TestCase):
             self.assertIsNone(session.get(db.AlarmPresence, "spouse-phone"))
             self.assertIsNotNone(session.get(db.BudgetReceiptDeviceToken, "spouse-phone").revoked_at)
 
+    def test_ordinary_unsent_missing_notice_does_not_survive_arming_by_hand(self):
+        store_sql.add_user("lodger", "h", "operator", path=self.path)
+        self._both_home()
+        self._count("lodger", "home")
+        self.notifier.offline = True
+        self.engine.unenroll("spouse-phone")
+        self.assertEqual(self._pending(), [MISSING])
+        self.engine.withdraw_presence("lodger-phone", "lodger")
+        self.engine.set_mode("armed", "owner")
+        self.assertEqual(self._pending(), [MISSING])
+        # Once the delayed member is counted again while manually armed, the ordinary Auto notice is gone.
+        self._count("lodger", "home")
+        self.assertEqual(self._pending(), [])
+
+        # Returning from manual armed to Auto and queueing a newer Auto notice clears the armed-notice marker.
+        self._both_home()
+        self._count("lodger", "home")
+        self.notifier.offline = True
+        self.engine.withdraw_presence("lodger-phone", "lodger")
+        self.engine.set_mode("armed", "owner")
+        self.assertEqual(self._pending(), [MISSING])
+        self.engine.set_mode("auto", "owner")
+        self.engine.unenroll("spouse-phone")
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AppMeta, alarm._MISSING_ARMED_NOTICE_KEY))
+        self.engine.set_mode("armed", "owner")
+        self.assertEqual(self._pending(), [])
+
 
 class NoticeApiTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = test_alarm_api.AlarmApiTests.asyncSetUp

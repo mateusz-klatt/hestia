@@ -27,15 +27,23 @@ def _stored(session) -> dict:
     return {} if value is None else json.loads(value)
 
 
-def _replaced(row, token, others) -> bool:
-    """Whether a newer credential serves the same phone: the same member and name, and the old one is quiet since.
-    Two phones can share a name, but then both report."""
-    return any(
-        other_row.username == row.username and other.device_name == token.device_name
-        and other.created_at > token.created_at
-        and (row.reported_at is None or row.reported_at < other.created_at)
-        for other_row, other in others
-    )
+_replaced = alarm.credential_replaced
+
+
+def _stale_reached_phones(session, username: str) -> set[str]:
+    """Manager phones already reached by a dropped ``auto_stale`` notice for ``username``'s current silence."""
+    raw = session.scalar(select(AppMeta.value).where(AppMeta.key == alarm._STALE_NOTED_KEY))
+    if raw is None:
+        return set()
+    told, dropped = json.loads(raw)
+    notice = told.get(username)
+    if not notice or notice != dropped:
+        return set()
+    progress_raw = session.scalar(select(AppMeta.value).where(AppMeta.key == alarm._PROGRESS_KEYS[alarm.PUSH_AUTO_STALE]))
+    if progress_raw is None:
+        return set()
+    progress_notice, _since, reached = json.loads(progress_raw)
+    return set(reached) if alarm.notice_base(progress_notice) == alarm.notice_base(notice) else set()
 
 
 def _managers_told_silent(session, username: str) -> bool:
@@ -70,6 +78,8 @@ class CredentialWarning:
     force_managers: bool = False  # silent phone whose silence was never told to managers (#555)
     member_unreached: bool = False  # final stage unreached on the member's phones for a day (#555)
     managers_told: bool = False  # managers already got this stage, so only the member is retried (#555)
+    managers_started: bool = False  # manager delivery began while silent and has not finished yet (#736)
+    allowed_reached: frozenset[str] = frozenset()  # own phone keys eligible for cross-recipient dedup (#736)
 
     def _progress_field(self) -> str:
         return "managers_progress" if self.to_managers else "progress"
@@ -103,19 +113,39 @@ class CredentialWarning:
                 entry[told_field] = [*existing, self.days]
             if progress_field == "progress":
                 entry["progress"] = None
+                entry.pop("reached", None)
             else:
                 entry.pop(progress_field, None)
 
         self._update(mark)
 
     def notice_progress(self, _target: str) -> "tuple[str, float, list[str]] | None":
+        base = alarm.notice_base(self.notice)
         with self.engine._factory()() as session:
-            progress = _stored(session).get(self.device_id, _NOTHING_TOLD).get(self._progress_field())
-        return None if progress is None else tuple(progress)
+            entry = _stored(session).get(self.device_id, _NOTHING_TOLD)
+            progress = entry.get(self._progress_field())
+            extra = _stale_reached_phones(session, self.username) if self.to_managers else set()
+        shared = entry.get("reached")
+        if shared is not None and shared[0] == base:
+            phones = set(shared[1])
+            extra = extra | (phones if self.to_managers else phones & self.allowed_reached)
+        if progress is not None and alarm.notice_base(progress[0]) == base:
+            return progress[0], progress[1], sorted(set(progress[2]) | extra)
+        return (f"{base}.shared", 0.0, sorted(extra)) if extra else None
 
     def store_notice_progress(self, _target: str, notice: str, since: float, reached) -> None:
         progress_field = self._progress_field()
-        self._update(lambda entry: entry.update({progress_field: [notice, since, sorted(reached)]}))
+        base = alarm.notice_base(notice)
+        phones = sorted(reached)
+
+        def store(entry):
+            entry[progress_field] = [notice, since, phones]
+            if phones:
+                prior = entry.get("reached")
+                earlier = set(prior[1]) if prior is not None and prior[0] == base else set()
+                entry["reached"] = [base, sorted(set(phones) | earlier)]
+
+        self._update(store)
 
     def _update(self, change) -> None:
         """Change this device's entry, and forget the devices that are no longer enrolled."""
@@ -155,6 +185,8 @@ def due(engine: alarm.AlarmEngine) -> list[CredentialWarning]:
                         entry["progress"] = None
                     if not _progress_due(device_id, entry.get("managers_progress"), due_stages):
                         entry.pop("managers_progress", None)
+                    if not _progress_due(device_id, entry.get("reached"), due_stages):
+                        entry.pop("reached", None)
             kept = {device_id: entry for device_id, entry in stored.items() if device_id in enrolled}
             session.merge(AppMeta(key=_KEY, value=json.dumps(kept)))
     return warnings
@@ -187,6 +219,7 @@ def _due(
             or active_managers_told != raw_managers_told
             or not _progress_due(row.device_id, entry["progress"], due_stages)
             or not _progress_due(row.device_id, entry.get("managers_progress"), due_stages)
+            or not _progress_due(row.device_id, entry.get("reached"), due_stages)
         ):
             pruned[row.device_id] = (active_told, active_managers_told, due_stages)
         days = next((days for days in alarm.CREDENTIAL_WARNING_DAYS if left <= days * 86400), None)
@@ -202,16 +235,26 @@ def _due(
             ))
             continue
         progress = entry["progress"]
+        base = f"{row.device_id}:{days}"
+        member_progress = progress is not None and alarm.notice_base(progress[0]) == base
+        managers_progress = entry.get("managers_progress")
+        managers_started = (
+            not managers_told
+            and not (member_progress and bool(progress[2]))
+            and managers_progress is not None
+            and bool(managers_progress[2])
+            and alarm.notice_base(managers_progress[0]) == base
+        )
         member_unreached = (
             days == last_stage
             and not managers_told
-            and progress is not None
+            and member_progress
             and not progress[2]
-            and alarm.notice_base(progress[0]) == f"{row.device_id}:{days}"
             and now - progress[1] >= _MEMBER_UNREACHED_S
         )
         warnings.append(CredentialWarning(
             engine, row.device_id, row.username, days,
             member_unreached=member_unreached, managers_told=managers_told,
+            managers_started=managers_started,
         ))
     return warnings, pruned

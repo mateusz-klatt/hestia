@@ -159,8 +159,8 @@ The same managers get three more notices, also without names, sent and retried l
   is `presence_stale_s` old. It is sent while nobody counted is known to be home, also when the last phone that reported
   goes quiet at home and Auto mode had not armed the alarm: nobody can tell then whether the home is empty. So it can
   also reach a person who is at home with a phone that is off. One for each silence, until that phone reports again;
-  phones that go quiet one after the other are told one by one. It is not sent while `auto_blocked` has already told of the same unarmed home. The alarm stays idle,
-  so arm it by hand if nobody is home.
+  phones that go quiet one after the other are told one by one. It is not sent while `auto_blocked` has already told
+  of the same unarmed home. The alarm stays idle, so arm it by hand if nobody is home.
 
 A phone's credential ends 180 days after pairing (or 90 days after its last use, whichever comes first). `credential_ending` warns of that
 21 days before and again 3 days before, in every mode. The person signs in again in the app, then unpairs the phone

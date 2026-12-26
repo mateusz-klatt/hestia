@@ -657,7 +657,7 @@ class PushAlarmNotifier:
         # Keep nothing of a phone that is gone, or that needs no warning any more.
         kept = {
             *alarm._NOTICE_KEYS,
-            *(warning.device_id for warning in warnings),
+            *(warning.device_id for warning in warnings if not warning.force_managers),
             *(f"{warning.device_id}.managers" for warning in warnings),
         }
         self._notice_tries = {key: state for key, state in self._notice_tries.items() if key in kept}
@@ -680,14 +680,20 @@ class PushAlarmNotifier:
                 manager_warning.notice, key=f"{warning.device_id}.managers",
             )
             return
-        has_own = bool(await self._run(_destinations, tuple(providers), *own))
-        if has_own:
-            member_warning = replace(warning, to_managers=False)
+        own_destinations = await self._run(_destinations, tuple(providers), *own)
+        if own_destinations:
+            own_keys = frozenset(_phone_key(destination) for destination in own_destinations)
+            member_warning = replace(warning, to_managers=False, allowed_reached=own_keys)
             delivered = await self._try_notice(
                 member_warning, push_providers.CREDENTIAL_ENDING, providers,
                 member_warning.notice, key=warning.device_id, recipients=own,
             )
-            if not delivered and warning.member_unreached and has_managers:
+            if (
+                not delivered
+                and not self._notice_tries[warning.device_id].reached
+                and (warning.member_unreached or warning.managers_started)
+                and has_managers
+            ):
                 manager_warning = replace(warning, to_managers=True)
                 await self._try_notice(
                     manager_warning, push_providers.MEMBER_CREDENTIAL_ENDING, providers,

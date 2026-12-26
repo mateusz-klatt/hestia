@@ -900,7 +900,20 @@ def credential_ends_at(token) -> float:
     return min(token.expires_at, token.hard_expires_at)
 
 
-def device_payload(row: AlarmPresence, token, platform: "str | None", now: float, silent_s: int) -> dict:
+def credential_replaced(row: AlarmPresence, token, others) -> bool:
+    """Whether a newer credential serves the same phone: the same member and name, and the old one is quiet since.
+    Two phones can share a name, but then both report."""
+    return any(
+        other_row.username == row.username and other.device_name == token.device_name
+        and other.created_at > token.created_at
+        and (row.reported_at is None or row.reported_at < other.created_at)
+        for other_row, other in others
+    )
+
+
+def device_payload(
+    row: AlarmPresence, token, platform: "str | None", now: float, silent_s: int, *, replaced: bool = False,
+) -> dict:
     ends_at = credential_ends_at(token)
     return {
         "device_id": row.device_id,
@@ -912,7 +925,7 @@ def device_payload(row: AlarmPresence, token, platform: "str | None", now: float
         "enrolled_at": token.created_at,
         "silent": device_inactive(row, token, now, silent_s),
         "credential_ends_at": ends_at,
-        "credential_ending": ends_at - now <= max(CREDENTIAL_WARNING_DAYS) * 86400,
+        "credential_ending": not replaced and ends_at - now <= max(CREDENTIAL_WARNING_DAYS) * 86400,
     }
 
 
@@ -1307,7 +1320,8 @@ class AlarmEngine:
             noted.update(dict.fromkeys(new, blocked))
         elif new and tell:
             # It also tells of those whose notice is still unsent.
-            waiting = [] if unsent is None else [name for name, notice in noted.items() if notice == unsent.value]
+            keep_waiting = unsent is not None and (auto or unsent.value == armed_notice)
+            waiting = [name for name, notice in noted.items() if notice == unsent.value] if keep_waiting else []
             notice = self._queue_notice(session, PUSH_MEMBER_MISSING)
             noted.update(dict.fromkeys([*new, *waiting], notice))
             if armed_delayed:
@@ -1321,7 +1335,8 @@ class AlarmEngine:
         )
         if unsent is not None and not keep_unsent:
             session.delete(unsent)
-        if not armed_notice_set and armed_notice_row is not None and not keep_unsent:
+        keep_armed = keep_unsent and unsent.value == armed_notice
+        if not armed_notice_set and armed_notice_row is not None and not keep_armed:
             session.delete(armed_notice_row)
         if delayed != delayed_before:
             if delayed:
@@ -1451,6 +1466,8 @@ class AlarmEngine:
 
     def list_devices(self) -> dict:
         """Read enrollments, including silent devices, from one snapshot."""
+        from .budget.device_token import _issued_mask
+
         now = self._clock()
         with self._factory().begin() as session:
             session.execute(text("BEGIN"))
@@ -1464,12 +1481,20 @@ class AlarmEngine:
                 .limit(1)
                 .scalar_subquery()
             )
+            rows = list(session.execute(
+                _presence_enrollments(phase).add_columns(platform)
+                .order_by(AlarmPresence.username, AlarmPresence.device_id)
+            ))
+            reporting = [
+                (row, token) for row, token, _platform_name in rows
+                if device_token_live(token, now) and PERMISSION_REPORT in _issued_mask(token)
+            ]
             devices = [
-                device_payload(row, token, platform_name, now, silent_s)
-                for row, token, platform_name in session.execute(
-                    _presence_enrollments(phase).add_columns(platform)
-                    .order_by(AlarmPresence.username, AlarmPresence.device_id)
+                device_payload(
+                    row, token, platform_name, now, silent_s,
+                    replaced=credential_replaced(row, token, reporting),
                 )
+                for row, token, platform_name in rows
             ]
         return {"devices": devices, "silent_device_threshold_s": silent_s}
 
@@ -1482,21 +1507,26 @@ class AlarmEngine:
             session.execute(text("BEGIN"))
             silent_s = session.scalar(select(AlarmSettings.silent_device_threshold_s)) or DEFAULT_SILENT_DEVICE_S
             phase = authz.require_supported_policy_phase(session)
-            devices = []
-            for row, token in session.execute(
+            rows = list(session.execute(
                 _presence_enrollments(phase).where(AlarmPresence.username == username)
                 .order_by(AlarmPresence.device_id)
-            ):
+            ))
+            reporting = [
+                (row, token) for row, token in rows
+                if device_token_live(token, now) and PERMISSION_REPORT in _issued_mask(token)
+            ]
+            devices = []
+            for row, token in rows:
                 ends_at = credential_ends_at(token)
+                live = device_token_live(token, now) and PERMISSION_REPORT in _issued_mask(token)
                 devices.append({
                     "device_name": token.device_name,
-                    "counted": (
-                        device_token_live(token, now)
-                        and PERMISSION_REPORT in _issued_mask(token)
-                        and not device_inactive(row, token, now, silent_s)
-                    ),
+                    "counted": live and not device_inactive(row, token, now, silent_s),
                     "credential_ends_at": ends_at,
-                    "credential_ending": ends_at - now <= max(CREDENTIAL_WARNING_DAYS) * 86400,
+                    "credential_ending": (
+                        not credential_replaced(row, token, reporting)
+                        and ends_at - now <= max(CREDENTIAL_WARNING_DAYS) * 86400
+                    ),
                 })
         return {"own_only": True, "devices": devices}
 
