@@ -1033,12 +1033,51 @@ describe("mountAlarm", () => {
       expect([rows(), panel.querySelector(".alarm-devices .status.err") !== null]).toEqual([0, true]);
       if (page === roster) expect(document.activeElement).toBe(reload);
       expect(panel.querySelector<HTMLElement>(".alarm-devices")?.hidden).toBe(false);
-      // The newer request was still allowed, so its answer counts.
+      // That request was sent before the refusal, so it shows nothing. A new one does.
       hung.resolve(page);
+      await flush();
+      expect(rows()).toBe(0);
+      fetchDevices.mockResolvedValueOnce(page);
+      reload?.click();
       await flush();
       expect(rows()).toBe(1);
       panel.remove();
     }
+  });
+
+  it("takes other members' phones away at once if an answer has only the own ones", async () => {
+    const roster: AlarmDevicesPage = { silent_device_threshold_s: 604800, devices: [{
+      device_id: "test-phone", username: "test-guest", device_name: "Guest Phone", platform: null,
+      state: "home", last_seen_at: 1_800_000_000, enrolled_at: 1_790_000_000, silent: false,
+    }] };
+    const own: AlarmOwnDevicesPage = { own_only: true, devices: [
+      { device_name: "Phone A", counted: true, credential_ends_at: 1_815_552_000, credential_ending: false },
+    ] };
+    const els = harness();
+    const narrowed = deferred<AlarmOwnDevicesPage>();
+    const hung = deferred<AlarmDevicesPage>();
+    const fetchDevices = vi.fn<NonNullable<AlarmApi["fetchDevices"]>>()
+      .mockResolvedValueOnce(roster).mockReturnValueOnce(narrowed.promise).mockReturnValueOnce(hung.promise);
+    mounted(els, api({ fetchDevices, unenrollDevice: () => Promise.resolve(null) }));
+    await flush();
+    const names = () => [...els.panel.querySelectorAll(".alarm-device-name")].map((name) => name.textContent);
+    const reload = els.panel.querySelector<HTMLButtonElement>(".alarm-devices > button");
+    expect(names()).toEqual(["Guest Phone"]);
+    reload?.click();
+    reload?.click();
+    els.panel.querySelector<HTMLButtonElement>(".alarm-device-remove")?.focus();
+    narrowed.resolve(own);
+    await flush();
+    expect(names()).toEqual(["Phone A"]);
+    expect(els.panel.querySelector(".alarm-device-remove")).toBeNull();
+    expect(document.activeElement).toBe(reload);
+    hung.resolve(roster);   // sent before the rights went
+    await flush();
+    expect(names()).toEqual(["Phone A"]);
+    fetchDevices.mockResolvedValueOnce(roster);
+    reload?.click();
+    await flush();
+    expect(names()).toEqual(["Guest Phone"]);
   });
 
   it("ignores a refusal that comes after a newer answer", async () => {

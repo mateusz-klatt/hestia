@@ -357,18 +357,23 @@ function ownDeviceRow(device: AlarmOwnPresenceDevice): HTMLLIElement {
   return row;
 }
 
-/** Which answer counts if requests overlap: the newest one, but a refusal at once unless a newer answer has come. */
+/**
+ * Which answer counts if requests overlap: the newest one. An answer that takes rights away counts at once, unless a
+ * newer one has come, and then only a request sent after it can show more again.
+ */
 class AnswerOrder {
   private asked = 0;
   private answered = 0;
+  private narrowedAt = 0;
 
   next(): number {
     return ++this.asked;
   }
 
-  accept(request: number, refused: boolean): boolean {
-    if (refused ? request < this.answered : request !== this.asked) return false;
+  accept(request: number, narrows: boolean): boolean {
+    if (narrows ? request < this.answered : request !== this.asked || request <= this.narrowedAt) return false;
     this.answered = request;
+    if (narrows) this.narrowedAt = this.asked;
     return true;
   }
 }
@@ -1241,8 +1246,8 @@ export function mountAlarm(
   function paintOwnDevices(devices: AlarmOwnPresenceDevice[]): void {
     const key = JSON.stringify({ own_only: true, devices });
     if (key === devicesPaintKey) return;
+    clearDevices();
     devicesPaintKey = key;
-    shownDevices = [];
     devicesList.replaceChildren(...devices.map(ownDeviceRow));
     devicesEmpty.hidden = devices.length !== 0;
   }
@@ -1267,7 +1272,8 @@ export function mountAlarm(
     let refused = false;
     // Losing device management must not hide the rest of the alarm panel.
     const page = await devicesApi.fetch().catch((): null => { refused = true; return null; });
-    if (isStopped() || !devicesOrder.accept(request, refused)) return;
+    const ownOnly = page !== null && "own_only" in page;
+    if (isStopped() || !devicesOrder.accept(request, ownOnly || refused)) return;
     devicesSection.hidden = false;
     if (page === null) {
       // The rights may have changed meanwhile, so nothing stays that no answer has confirmed.
