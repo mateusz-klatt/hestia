@@ -483,12 +483,12 @@ def _merge(known, rule, patch) -> "tuple[Rule, list]":
     return merged, changed
 
 
-def _authorize(access, permission) -> None:
+def _authorize(access, permission, scope) -> None:
     """The live checks, in one snapshot: the token, its grant, the client and the user, then the permission."""
     from . import mcp_tools
 
     with store_sql.authorization_snapshot() as session:
-        credential = mcp_tools._credential(access)
+        credential = mcp_tools._credential(access, scope=scope)
         ingress_credential.verify_ingress_credential(session, credential)
         if permission not in mcp_tools.permissions_in(session, access.username) & credential.mcp_ceiling:
             raise BudgetAccessDenied(403)
@@ -533,7 +533,7 @@ def _reader(payload):
             arguments = mcp_tools.arguments(tool, args)
             if arguments is None:
                 raise _Refused("invalid_arguments")
-            await asyncio.to_thread(_authorize, access, tool.permission)
+            await asyncio.to_thread(_authorize, access, tool.permission, tool.scope)
             return mcp_tools.success_result(payload(rt, *(value for _name, value in arguments)))
 
         return await _answer(access, tool, work)
@@ -636,7 +636,7 @@ async def _save(access, args, rt, attempt) -> dict:
 
     async def guard():
         nonlocal changed, merged, rule
-        await asyncio.to_thread(_authorize, access, CONFIGURE)
+        await asyncio.to_thread(_authorize, access, CONFIGURE, mcp_oauth.SCOPE_AUTOMATIONS_WRITE)
         rule = _find(store.rules, args["id"])
         attempt.target = rule.id[:_AUDIT_TARGET_MAX]
         if version(rule) != args["expected_version"]:

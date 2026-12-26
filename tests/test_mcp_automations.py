@@ -392,6 +392,19 @@ class PermissionTests(_Automations):
         self.assert_error(await self.while_it_waits(lambda: self.rt.engine.delete_rule(EVENING)), "not_found")
         self.assertNotIn(EVENING, self.rules)
 
+    async def test_losing_write_scope_while_keeping_read_refuses_update(self):
+        before = self.live()
+        body, grant_id = self.tokens(self.client_id, self.secret, user="admin", scope=SCOPES)
+        token = body["access_token"]
+
+        def drop_write_scope():
+            with self.sessions.begin() as session:
+                session.get(db.McpOAuthGrant, grant_id).scopes = READ
+
+        self.assert_error(await self.while_it_waits(drop_write_scope, token), "unauthorized")
+        self.assertEqual(self.live(), before)
+        self.assertFalse((await self.call("automations_list", token=token))["isError"])
+
     async def test_it_needs_sqlite_accounts_and_an_engine(self):
         access = mcp_oauth.authenticate_access(self.access_token)
 

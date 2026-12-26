@@ -157,7 +157,7 @@ def _controller(target_of):
             _require_current_accounts()
             if rt.audit_engine is None:
                 raise _Refused("unavailable")
-            await asyncio.to_thread(_authorize, access, tool.permission)
+            await asyncio.to_thread(_authorize, access, tool.permission, tool.scope)
             target = target_of(wanted)
             _ops(rt, target, wanted)
             objection = await proxy._alarm_objection(rt, target)
