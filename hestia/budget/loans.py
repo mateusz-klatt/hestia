@@ -174,8 +174,11 @@ def evaluate_loans(
             else model
             for model in schedules
         ]
+        has_open_accounts = bool(account_timestamps)
         reminders = evaluate_mortgage_reminders(
-            owner, evaluation_date, models, ledger_as_of=ledger_as_of,
+            owner, evaluation_date, models,
+            ledger_as_of=ledger_as_of,
+            has_open_accounts=has_open_accounts,
         )
         forecast_view = forecast_mod.evaluate_forecast(
             owner=owner,
@@ -191,6 +194,7 @@ def evaluate_loans(
             include_schedule_links=False,
             include_late_paid_links=True,
             reference_secret=reference_secret,
+            closed_ledger_as_of=None if has_open_accounts else ledger_as_of,
         )
         linked_insurance_by_schedule, matched_installments_by_schedule, unlinked = _match_and_partition_series(
             owner=owner,

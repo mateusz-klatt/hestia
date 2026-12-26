@@ -2009,3 +2009,45 @@ class CategoryBaselineTests(unittest.TestCase):
         with patch.object(forecast, "MAX_FORECAST_ITEMS", 1), self.assertRaisesRegex(
                 forecast.ForecastLimitError, "^Forecast limit exceeded$"):
             _forecast(schedules=[_schedule("loan")], baselines=[_baseline(monthly_amounts=("10", "10", "10"))], months=1)
+
+    def test_closed_only_accounts_report_last_read_day_without_stale_warning(self):
+        closed_read = _forecast(
+            evaluation_date="2026-11-22", months=1, account_timestamps={}, closed_ledger_as_of="2026-01-10",
+        )
+        self.assertEqual(
+            (closed_read["ledger_as_of"], closed_read["freshness_stale"], closed_read["stale_account_ids"]),
+            ("2026-01-10", False, []),
+        )
+
+        never_read = _forecast(
+            evaluation_date="2026-11-22", months=1, account_timestamps={}, closed_ledger_as_of=None,
+        )
+        self.assertEqual((never_read["ledger_as_of"], never_read["freshness_stale"]), (None, True))
+
+        stale_open = _forecast(
+            evaluation_date="2026-11-22", months=1,
+            account_timestamps={"source": (_stamp("2026-11-01"), None)},
+            closed_ledger_as_of="2026-11-21",
+        )
+        self.assertEqual(
+            (stale_open["ledger_as_of"], stale_open["freshness_stale"], stale_open["stale_account_ids"]),
+            ("2026-11-01", True, ["source"]),
+        )
+
+        unread_open = _forecast(
+            evaluation_date="2026-11-22", months=1,
+            account_timestamps={"source": (None, None)},
+            closed_ledger_as_of="2026-11-21",
+        )
+        self.assertEqual(
+            (unread_open["ledger_as_of"], unread_open["freshness_stale"], unread_open["stale_account_ids"]),
+            (None, True, ["source"]),
+        )
+
+        for invalid in (123, "bad", "2026-11-23"):
+            with self.subTest(closed_ledger_as_of=invalid), self.assertRaisesRegex(
+                    forecast.ForecastDataError, "^Invalid forecast data$"):
+                _forecast(
+                    evaluation_date="2026-11-22", months=1,
+                    account_timestamps={}, closed_ledger_as_of=invalid,
+                )

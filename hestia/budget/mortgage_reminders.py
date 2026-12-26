@@ -186,16 +186,19 @@ def _status(days_until_due, remind_days_before):
     return "upcoming", False
 
 
-def _scope(owner, today, ledger_as_of, stale_after_days, max_schedules):
+def _scope(owner, today, ledger_as_of, has_open_accounts, stale_after_days, max_schedules):
     owner = _text(owner)
     today_date = _parse_date(today)
     ledger_date = None if ledger_as_of is None else _parse_date(ledger_as_of)
     if ledger_date is not None and ledger_date > today_date:
         raise MortgageInputError()
-    if (type(stale_after_days) is not int or not 0 <= stale_after_days <= 365
+    if (type(has_open_accounts) is not bool
+            or type(stale_after_days) is not int or not 0 <= stale_after_days <= 365
             or type(max_schedules) is not int or max_schedules < 0):
         raise MortgageInputError()
-    freshness_stale = ledger_date is None or (today_date - ledger_date).days > stale_after_days
+    freshness_stale = ledger_date is None or (
+        has_open_accounts and (today_date - ledger_date).days > stale_after_days
+    )
     return owner, today_date, freshness_stale
 
 
@@ -227,6 +230,7 @@ def _validate_schedule(owner, item, seen):
 
 def evaluate_mortgage_reminders(owner: str, today: str, schedules: Iterable[MortgageSchedule], *,
                                 ledger_as_of: str | None = None,
+                                has_open_accounts: bool = True,
                                 stale_after_days: int = DEFAULT_STALE_AFTER_DAYS,
                                 max_schedules: int = MAX_SCHEDULES) -> tuple[MortgageReminder, ...]:
     """Return deterministically ordered private mortgage reminders for ``today`` (YYYY-MM-DD).
@@ -240,7 +244,9 @@ def evaluate_mortgage_reminders(owner: str, today: str, schedules: Iterable[Mort
     outside the schedule window are safely ignored. Only owner-private notification
     destinations are accepted; shared calendars are rejected even when disabled.
     """
-    owner, today_date, freshness_stale = _scope(owner, today, ledger_as_of, stale_after_days, max_schedules)
+    owner, today_date, freshness_stale = _scope(
+        owner, today, ledger_as_of, has_open_accounts, stale_after_days, max_schedules,
+    )
     if not isinstance(schedules, Iterable) or isinstance(schedules, (str, bytes, Mapping)):
         raise MortgageInputError()
     seen, results = set(), []

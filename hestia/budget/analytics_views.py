@@ -1688,10 +1688,10 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     "limits": filtered, "statuses": statuses}
 
     @staticmethod
-    def _ledger_as_of(session, owner, evaluation_date):
+    def _ledger_as_of(session, owner, evaluation_date, *, closed=False):
         selected = select(db.BudgetAccount.id).join(db.BudgetConnection).where(
             db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner, db.BudgetAccount.enabled,
-            db.BudgetAccount.closed.is_(False))
+            db.BudgetAccount.closed.is_(closed))
         component_ts = session.scalar(select(func.max(db.BudgetComponent.last_success)).where(
             db.BudgetComponent.account_id.in_(selected), db.BudgetComponent.operation == "transactions"))
         tx_ts = session.scalar(select(func.max(db.BudgetTransaction.observed_at)).where(
@@ -1701,6 +1701,16 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             return None
         observed = datetime.fromtimestamp(max(stamps), timezone.utc).date().isoformat()
         return min(observed, evaluation_date)
+
+    @classmethod
+    def _ledger_freshness(cls, session, owner, evaluation_date):
+        has_open = session.scalar(
+            select(db.BudgetAccount.id).join(db.BudgetConnection).where(
+                db.BudgetAccount.owner == owner, db.BudgetConnection.owner == owner,
+                db.BudgetAccount.enabled, db.BudgetAccount.closed.is_(False),
+            ).limit(1)
+        ) is not None
+        return cls._ledger_as_of(session, owner, evaluation_date, closed=not has_open), has_open
 
     def _mortgage_reminders_in_session(self, session, owner, evaluation_date, *, use_cache=True):
         from .mortgage_reminders import MortgageLimitError, evaluate_mortgage_reminders
@@ -1715,11 +1725,12 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             .order_by(db.BudgetMortgagePayment.schedule_id, db.BudgetMortgagePayment.month)):
             payments_by_schedule[payment.schedule_id].append(payment.month)
         schedules = [self._mortgage_schedule_dict(row, payments_by_schedule[row.id], key_context) for row in rows]
-        ledger_as_of = self._ledger_as_of(session, owner, evaluation_date)
+        ledger_as_of, has_open_accounts = self._ledger_freshness(session, owner, evaluation_date)
         models = _mortgage_models(owner, schedules)
         try:
             reminders = evaluate_mortgage_reminders(owner, evaluation_date, models,
-                                                    ledger_as_of=ledger_as_of)
+                                                    ledger_as_of=ledger_as_of,
+                                                    has_open_accounts=has_open_accounts)
             auto_paid = {}
             if key_context is not None and any(model.enabled and model.match_references for model in models):
                 snapshot = self._projection(session, owner) if use_cache else self._account_projection(session, owner)
@@ -1738,7 +1749,8 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 models = [replace(model, auto_paid_months=auto_paid[model.schedule_id])
                           if model.schedule_id in auto_paid else model for model in models]
                 reminders = evaluate_mortgage_reminders(owner, evaluation_date, models,
-                                                        ledger_as_of=ledger_as_of)
+                                                        ledger_as_of=ledger_as_of,
+                                                        has_open_accounts=has_open_accounts)
         except MortgageLimitError:
             raise AnalyticsError(_LIMIT_ERROR, 413) from None
         except (MortgageInputError, forecast_mod.ForecastDataError):
@@ -1818,6 +1830,9 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 schedules = self._forecast_schedules(session, owner, key_context)
                 schedules_version = _schedules_version(owner, schedules)
                 account_timestamps = self._forecast_account_timestamps(session, owner)
+                closed_ledger_as_of = (
+                    None if account_timestamps else self._ledger_as_of(session, owner, evaluation_date, closed=True)
+                )
                 schedule_models = _mortgage_models(owner, schedules)
                 hints = _forecast_recurring(snapshot)
                 closed_accounts = self._closed_accounts(session, owner)
@@ -1836,6 +1851,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 include_schedule_links=include_schedule_links,
                 include_late_paid_links=include_late_paid_links,
                 reference_secret=None if key_context is None else key_context[0],
+                closed_ledger_as_of=closed_ledger_as_of,
             )
             if not include_match_references:
                 for match in result["deduplications"]:
@@ -1858,11 +1874,11 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         try:
             with _read_lock, self._read(owner) as session:
                 evaluation_date = datetime.fromtimestamp(self._now(), timezone.utc).date().isoformat()
-                ledger_as_of = self._ledger_as_of(session, owner, evaluation_date)
                 snapshot = _merchant_snapshot(session, owner, self._projection(session, owner))
                 schedules = self._forecast_schedules(session, owner, key_context)
                 schedules_version = _schedules_version(owner, schedules)
                 account_timestamps = self._forecast_account_timestamps(session, owner)
+                ledger_as_of = self._ledger_as_of(session, owner, evaluation_date, closed=not account_timestamps)
                 schedule_models = _mortgage_models(owner, schedules)
                 hints = _forecast_recurring(snapshot)
             return loans_mod.evaluate_loans(
