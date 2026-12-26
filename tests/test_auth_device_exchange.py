@@ -952,22 +952,35 @@ class DeviceExchangeWebTests(unittest.IsolatedAsyncioTestCase):
             session.get(db.BudgetReceiptDeviceToken, fresh_ended["token_id"]).expires_at = 1_699_999_999.0
         rebound_unused = store.exchange("member", "Phone 2c", fresh_ended["token"], generation=0, jti="j2c", **flags)
         # A non-presence-only token owned by actor or a token owned by another user is never reused across ledgers.
+        # Clear presence on the expired predecessor (matching a real completed renewal) so _classify_prior_exchange
+        # enters _unused_renewal_successor for both negative subcases instead of returning early.
         with self.sessions.begin() as session:
             session.add(db.PermissionGrant(username="member", permission_id="budget.view", target_owner="owner"))
         owner_phone = store.exchange("member", "Phone 2b", generation=0, jti="j2b", **flags)
         with self.sessions.begin() as session:
             ended_owner_phone = session.get(db.BudgetReceiptDeviceToken, owner_phone["token_id"])
             ended_owner_phone.expires_at = 1_699_999_999.0
+            ended_owner_phone.issued_permissions = '["budget.view"]'
             ended_owner_phone.renewed_to_id = rebound_unused["token_id"]
             rebound_row = session.get(db.BudgetReceiptDeviceToken, rebound_unused["token_id"])
             rebound_row.issued_permissions = '["alarm.presence.report", "budget.view"]'
-        not_reused_budget = store.exchange("member", "Phone 2b", owner_phone["token"], generation=0, jti="j2b", **flags)
+        with mock.patch.object(
+            device_token, "_unused_renewal_successor", wraps=device_token._unused_renewal_successor,
+        ) as spy_successor:
+            not_reused_budget = store.exchange("member", "Phone 2b", owner_phone["token"], generation=0, jti="j2b", **flags)
+        spy_successor.assert_called_once()
         self.assertNotEqual(not_reused_budget["token_id"], rebound_unused["token_id"])
         with self.sessions.begin() as session:
+            ended_owner_phone = session.get(db.BudgetReceiptDeviceToken, owner_phone["token_id"])
+            ended_owner_phone.renewed_to_id = rebound_unused["token_id"]
             rebound_row = session.get(db.BudgetReceiptDeviceToken, rebound_unused["token_id"])
             rebound_row.issued_permissions = '["alarm.presence.report"]'
             rebound_row.owner = "second_owner"
-        not_reused = store.exchange("member", "Phone 2b", owner_phone["token"], generation=0, jti="j2b", **flags)
+        with mock.patch.object(
+            device_token, "_unused_renewal_successor", wraps=device_token._unused_renewal_successor,
+        ) as spy_successor:
+            not_reused = store.exchange("member", "Phone 2b", owner_phone["token"], generation=0, jti="j2b", **flags)
+        spy_successor.assert_called_once()
         self.assertNotEqual(not_reused["token_id"], rebound_unused["token_id"])
 
         # Owner-revoked kept-presence device rotated with pre-revoke session after losing budget grants does not extend hard TTL,
