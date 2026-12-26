@@ -140,6 +140,34 @@ class MemberMissingDelayTests(unittest.TestCase):
         self.engine.set_mode("armed", "owner")
         self.assertIsNone(self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING))
 
+    def test_withdrawing_one_of_two_phones_starts_no_delay(self):
+        self._count("spouse", "home", device_id="spouse-phone-2")
+        self.engine.withdraw_presence("spouse-phone", "spouse")
+        self.assertEqual(self._delayed(), {})
+        self.assertIsNone(self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING))
+
+    def test_manual_arm_delayed_notice_survives_restart_and_clears_when_counted_or_left_out(self):
+        self.engine.withdraw_presence("spouse-phone", "spouse")
+        self.engine.set_mode("armed", "owner")
+        notice = self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING)
+        self.assertIsNotNone(notice)
+        self.engine = self._engine()
+        self.engine.recover()
+        self.assertEqual(self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING), notice)
+        self._count("spouse", "home")
+        self.assertIsNone(self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING))
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AppMeta, alarm._MISSING_ARMED_NOTICE_KEY))
+        # Repeat, clearing by leaving the member out while manually armed.
+        self.engine.set_mode("auto", "owner")
+        self.engine.withdraw_presence("spouse-phone", "spouse")
+        self.engine.set_mode("armed", "owner")
+        self.assertIsNotNone(self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING))
+        self.engine.leave_member_out("spouse", True, "owner")
+        self.assertIsNone(self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING))
+        with self.sessions() as session:
+            self.assertIsNone(session.get(db.AppMeta, alarm._MISSING_ARMED_NOTICE_KEY))
+
 
 if __name__ == "__main__":
     unittest.main()

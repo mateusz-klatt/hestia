@@ -710,6 +710,115 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self._stored(), {SECOND: {"told": [21, 3], "progress": None}})
 
 
+    def _add_second_manager(self):
+        with self.sessions.begin() as session:
+            session.add(db.User(username="manager2", password_hash="synthetic", role="admin"))
+            session.flush()
+            session.add_all(
+                db.PermissionGrant(username="manager2", permission_id=name)
+                for name in (alarm.PERMISSION_VIEW, alarm.PERMISSION_REPORT, "system.manage_users")
+            )
+
+    async def test_auto_stale_partial_delivery_to_two_managers_suppresses_force_managers(self):
+        self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
+        self._add_second_manager()
+        self._pair()
+        self._register("member", "first")
+        self._register("manager", "mgr-1", THIRD)
+        self._register("manager2", "mgr-2", FOURTH)
+        self.replies["mgr-2"] = 403
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=alarm._NOTICE_KEYS[alarm.PUSH_AUTO_STALE], value="stale-partial"))
+            session.merge(db.AppMeta(key=alarm._STALE_NOTED_KEY, value=json.dumps([{"member": "stale-partial"}, None])))
+        self.clock.value = self.start + LIFE - 20 * DAY
+        delivered = await self.notifier._try_notice(
+            self.engine, push_providers.AUTO_STALE, self.notifier.providers, "stale-partial",
+        )
+        self.assertFalse(delivered)
+        self.assertEqual(self.sent, [("mgr-1", push_providers.AUTO_STALE)])
+        with self.sessions() as session:
+            saved_progress = session.get(db.AppMeta, alarm._PROGRESS_KEYS[alarm.PUSH_AUTO_STALE]).value
+        # Even before manager2 receives auto_stale, manager1 has already been reached so the warning is suppressed,
+        # including when auto_stale is re-queued with a suffix ("stale-partial.1") sharing the same notice base.
+        self.assertEqual(self.engine.credential_warnings(), [])
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=alarm._STALE_NOTED_KEY, value=json.dumps([{"member": "stale-partial.1"}, None])))
+        self.assertEqual(self.engine.credential_warnings(), [])
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=alarm._STALE_NOTED_KEY, value=json.dumps([{"member": "stale-partial"}, None])))
+        # An unrelated progress notice or empty reached list still leaves force_managers True.
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(
+                key=alarm._PROGRESS_KEYS[alarm.PUSH_AUTO_STALE], value=json.dumps(["other", self.clock(), ["x"]]),
+            ))
+        self.assertTrue(self.engine.credential_warnings()[0].force_managers)
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(
+                key=alarm._PROGRESS_KEYS[alarm.PUSH_AUTO_STALE], value=json.dumps(["stale-partial", self.clock(), []]),
+            ))
+        self.assertTrue(self.engine.credential_warnings()[0].force_managers)
+        # Restore real progress, recover manager2, and confirm only manager2 receives the retry.
+        with self.sessions.begin() as session:
+            session.merge(db.AppMeta(key=alarm._PROGRESS_KEYS[alarm.PUSH_AUTO_STALE], value=saved_progress))
+        self.sent.clear()
+        self.replies["mgr-2"] = 200
+        self.clock.advance(60)
+        delivered = await self.notifier._try_notice(
+            self.engine, push_providers.AUTO_STALE, self.notifier.providers, "stale-partial",
+        )
+        self.assertTrue(delivered)
+        self.assertEqual(self.sent, [("mgr-2", push_providers.AUTO_STALE)])
+        with self.sessions() as session:
+            self.assertEqual(json.loads(session.get(db.AppMeta, alarm._STALE_REACHED_KEY).value), ["stale-partial"])
+
+    async def test_two_distinct_managers_force_managers_partial_retry_across_restart(self):
+        self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
+        self._add_second_manager()
+        self._pair()
+        self._register("member", "first")
+        self._register("manager", "mgr-1", THIRD)
+        self._register("manager2", "mgr-2", FOURTH)
+        self.replies["mgr-2"] = 403
+        await self._left(20 * DAY, report=False)
+        self.assertEqual(self.sent, [("mgr-1", MANAGERS)])
+        self.sent.clear()
+        self._restart()
+        self.replies["mgr-2"] = 200
+        self.clock.advance(60)
+        await self._pass()
+        self.assertEqual(self.sent, [("mgr-2", MANAGERS)])
+        self.assertEqual(self._stored()[PHONE]["managers_told"], [21])
+
+    async def test_stage3_two_phones_partial_reach_does_not_escalate_to_managers(self):
+        self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
+        self._pair()
+        self._register("member", "first", PHONE)
+        self._register("member", "second", SECOND)
+        self._register("manager", "mgr-1", THIRD)
+        self.replies["second"] = 403
+        await self._left(3 * DAY)
+        await self._left(3 * DAY - 25 * 3600)
+        self.assertEqual(self.sent, [("first", OWN)])
+        self.assertEqual(self._stored()[PHONE].get("managers_told"), None)
+
+    async def test_unreached_final_stage_restart_mid_countdown_keeps_24h_timer(self):
+        self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
+        self._pair()
+        self._register("member", "first")
+        self._register("manager", "mgr-1", THIRD)
+        self.replies["first"] = 403
+        await self._left(3 * DAY)
+        self.clock.advance(12 * 3600)
+        self._restart()
+        await self._pass()
+        self.assertEqual(self.sent, [])
+        await self._left(3 * DAY - 23 * 3600)
+        self.assertEqual(self.sent, [])
+        await self._left(3 * DAY - 25 * 3600)
+        self.assertEqual(self.sent, [("mgr-1", MANAGERS)])
+        self.assertEqual(self._stored()[PHONE]["managers_told"], [3])
+
+
 class CredentialApiTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = test_alarm_api.AlarmApiTests.asyncSetUp
     headers = test_alarm_api.AlarmApiTests.headers
