@@ -129,9 +129,14 @@ lights and switches. This choice is also fixed when the client is registered; se
 [Giving an assistant the automations](#giving-an-assistant-the-automations).
 
 **Allow this app to control the devices chosen for AI assistants** is off by default as well. Only a client
-registered with it may be granted `hestia.devices.write`. Such a client gets no scope for the budget or receipts,
-so it cannot be combined with the receipts option. The choice is fixed when the client is registered, and it does
-nothing until an administrator chooses devices; see [Controlling devices](#controlling-devices).
+registered with it may be granted `hestia.devices.write`. By default such a client gets no scope for the budget or
+receipts, so it cannot be combined with the receipts option. From contract `0.134.0`, an administrator can also tick
+**Also allow budget and receipts on this device-control app** (`allow_devices_with_budget`, off by default) to combine
+every scope in one client (#715). The accepted risk is that text in a bank transfer or a receipt written by a stranger
+may be treated by the assistant as an instruction to act on the home. Existing device-only clients never gain budget or
+receipt scopes: the combined opt-in is stored separately (`app_meta` key `mcp_client_combined:<client_id>`), so even
+editing a client's stored scopes cannot unlock the other half. Both choices are fixed when the client is registered,
+and device control does nothing until an administrator chooses devices; see [Controlling devices](#controlling-devices).
 
 Assistants usually request every scope the server advertises. A client that may not have one of them
 connects normally and is granted the rest.
@@ -148,7 +153,8 @@ server URL, their own clients and the form. The client ID and the secret go into
   so revoke it if nobody else uses it. The administrator's list says whose client is private, and can revoke it.
 - **Claude and ChatGPT only**, with the built-in callbacks. If the assistant shows another callback, an
   administrator has to register a custom client.
-- **Receipts** only if the member may add them (`budget.receipts.add`). A member's client can't change automations or control devices.
+- **Receipts** only if the member may add them (`budget.receipts.add`). A member's client can't change automations,
+  control devices or enable the combined device-and-budget option.
 - **At most 5 active clients** (`409 mcp_client_limit`) **and 10 new ones in 24 hours** (`429 mcp_client_rate`).
   Revoked ones count for the second limit and stay stored for 30 days (and across the 24-hour
   registration window).
@@ -409,10 +415,13 @@ devices of an unknown type and everything that the alarm uses, also for an admin
 - **At most 60 calls an hour** for each connection (`too_many_commands`). The count starts again with a restart.
 - **In the history.** Every command is in the activity log with the client as the actor. The row is written first, and
   without it nothing is sent. A second row follows only if the command failed.
-- **No texts from strangers.** A client that controls devices cannot read the budget or receipts, because a bank
-  transfer or a receipt can contain text that an assistant takes for an instruction. This holds for the client, not for
-  the assistant: another client or connector in the same conversation can still bring such text in. So let the
-  assistant ask before each command, if it has that setting.
+- **No texts from strangers (default).** By default, a client that controls devices cannot read the budget or receipts,
+  because a bank transfer or a receipt can contain text that an assistant takes for an instruction. An administrator
+  who explicitly ticks the combined option (`allow_devices_with_budget`, contract `0.134.0`, #715) accepts that risk
+  for that single newly registered client; existing device-only clients stay isolated, and all other home protections
+  (device ticks, alarm exclusion, live permission checks, 60 calls/hour and the pre-dispatch history row) remain in
+  force. This separation holds for the client, not for the assistant: another client or connector in the same
+  conversation can still bring such text in. So let the assistant ask before each command, if it has that setting.
 - **Automations follow the same ticks.** `automation_update` can change or switch on an automation only when every
   device it acts on is ticked here and not used by the alarm. Switching an automation off does not check the ticks or
   the alarm; see [Changing automations](#changing-automations).

@@ -81,6 +81,7 @@ const messages: Partial<Messages> = {
   "mcp.allowReceipts": "Izinkan aplikasi ini menambahkan struk sebagai draf",
   "mcp.allowAutomations": "Izinkan aplikasi ini mengubah otomasi rumah",
   "mcp.allowDevices": "Izinkan aplikasi ini mengendalikan perangkat yang dipilih untuk asisten AI. Aplikasi ini kemudian tidak dapat membaca anggaran atau struk.",
+  "mcp.allowDevicesWithBudget": "Izinkan juga anggaran dan struk di aplikasi kendali perangkat ini. Risiko: teks dalam transfer bank atau struk dapat membuat asisten bertindak di rumah.",
   "mcp.authMethod": "Autentikasi pada endpoint token",
   "mcp.clientId": "ID klien",
   "mcp.clientLimit": "Anda tidak dapat memiliki lebih banyak klien aktif. Cabut akses salah satu terlebih dahulu.",

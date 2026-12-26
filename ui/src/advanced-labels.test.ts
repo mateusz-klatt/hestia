@@ -190,7 +190,7 @@ describe("the account and connector panels", () => {
 
   it("name every control of the AI connector form", () => {
     mountMcpPanel(root, { admin: true });
-    expect(root.querySelectorAll("form input, form select")).toHaveLength(7);
+    expect(root.querySelectorAll("form input, form select")).toHaveLength(8);
     expect(unnamedControls(root)).toEqual([]);
   });
 });

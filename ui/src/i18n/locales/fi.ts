@@ -81,6 +81,7 @@ const messages: Partial<Messages> = {
   "mcp.allowReceipts": "Salli tämän sovelluksen lisätä kuitteja luonnoksina",
   "mcp.allowAutomations": "Salli tämän sovelluksen muuttaa kodin automaatioita",
   "mcp.allowDevices": "Salli tämän sovelluksen ohjata tekoälyavustajille valittuja laitteita. Se ei silloin voi lukea budjettia eikä kuitteja.",
+  "mcp.allowDevicesWithBudget": "Salli tälle laiteohjaussovellukselle myös budjetti ja kuitit. Riski: pankkisiirron tai kuitin teksti voi saada avustajan toimimaan kodissa.",
   "mcp.authMethod": "Tunnistautuminen tunnistepäätepisteessä",
   "mcp.clientId": "Asiakastunnus",
   "mcp.clientLimit": "Sinulla ei voi olla enempää aktiivisia asiakkaita. Peru ensin yhden käyttöoikeus.",

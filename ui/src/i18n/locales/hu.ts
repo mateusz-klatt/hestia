@@ -81,6 +81,7 @@ const messages: Partial<Messages> = {
   "mcp.allowReceipts": "Az alkalmazás hozzáadhat nyugtákat piszkozatként",
   "mcp.allowAutomations": "Az alkalmazás módosíthatja az otthoni automatizálásokat",
   "mcp.allowDevices": "Az alkalmazás vezérelheti az MI-asszisztenseknek kiválasztott eszközöket. Ekkor nem olvashatja a költségvetést és a nyugtákat.",
+  "mcp.allowDevicesWithBudget": "Engedélyezze a költségvetést és a nyugtákat is ebben az eszközvezérlő alkalmazásban. Kockázat: egy banki átutalás vagy nyugta szövege arra késztetheti az asszisztenst, hogy műveletet hajtson végre az otthonban.",
   "mcp.authMethod": "Hitelesítés a tokenvégponton",
   "mcp.clientId": "Kliensazonosító",
   "mcp.clientLimit": "Nem lehet több aktív kliensed. Előbb vond vissza az egyik hozzáférését.",

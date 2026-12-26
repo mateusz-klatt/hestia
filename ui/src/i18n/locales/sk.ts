@@ -81,6 +81,7 @@ const messages: Partial<Messages> = {
   "mcp.allowReceipts": "Povoliť tejto aplikácii pridávať účtenky ako koncepty",
   "mcp.allowAutomations": "Povoliť tejto aplikácii meniť domáce automatizácie",
   "mcp.allowDevices": "Povoliť tejto aplikácii ovládať zariadenia vybrané pre asistentov AI. Potom nemôže čítať rozpočet ani bločky.",
+  "mcp.allowDevicesWithBudget": "Povoliť v tejto aplikácii na ovládanie zariadení aj rozpočet a účtenky. Riziko: text v bankovom prevode alebo na účtenke môže prinútiť asistenta konať v domácnosti.",
   "mcp.authMethod": "Overovanie na koncovom bode pre tokeny",
   "mcp.clientId": "ID klienta",
   "mcp.clientLimit": "Viac aktívnych klientov mať nemôžete. Najprv niektorému odoberte prístup.",

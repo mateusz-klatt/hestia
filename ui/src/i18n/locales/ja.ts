@@ -81,6 +81,7 @@ const messages: Partial<Messages> = {
   "mcp.allowReceipts": "このアプリにレシートを下書きとして追加することを許可する",
   "mcp.allowAutomations": "このアプリに家の自動化を変更することを許可する",
   "mcp.allowDevices": "このアプリに AI アシスタント用に選ばれたデバイスの制御を許可する。その場合、予算とレシートは読み取れません。",
+  "mcp.allowDevicesWithBudget": "このデバイス制御アプリでも予算とレシートを許可する。リスク：銀行振込やレシート内の文章によって、アシスタントが家を操作してしまうおそれがあります。",
   "mcp.authMethod": "トークンエンドポイントの認証方法",
   "mcp.clientId": "クライアント ID",
   "mcp.clientLimit": "有効なクライアントはこれ以上追加できません。先にどれかを解除してください。",

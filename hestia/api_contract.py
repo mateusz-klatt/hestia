@@ -381,7 +381,12 @@ ASSISTANT_MULTI_CHANNEL_VERSION = tuple(int(part) for part in ASSISTANT_MULTI_CH
 #          X-Hestia-Contract-Version. GET /api/auth/features adds device_token_presence_only. No migration.
 PRESENCE_ONLY_EXCHANGE_VERSION_LABEL = "0.133.0"
 PRESENCE_ONLY_EXCHANGE_VERSION = tuple(int(part) for part in PRESENCE_ONLY_EXCHANGE_VERSION_LABEL.split("."))
-CONTRACT_VERSION = PRESENCE_ONLY_EXCHANGE_VERSION_LABEL
+# 0.134.0: optional ``allow_devices_with_budget`` on POST /api/mcp-oauth/clients (#715): explicit administrator
+#          opt-in allowing ``allow_devices`` together with budget and receipt scopes. Requires ``allow_devices``;
+#          refused for members and earlier contract versions. No migration.
+MCP_COMBINED_CLIENT_VERSION_LABEL = "0.134.0"
+MCP_COMBINED_CLIENT_VERSION = tuple(int(part) for part in MCP_COMBINED_CLIENT_VERSION_LABEL.split("."))
+CONTRACT_VERSION = MCP_COMBINED_CLIENT_VERSION_LABEL
 _AUTOMATION_VERSION_DESC = (
     "An opaque digest of the rule, for expected_version. Omitted before "
     f"{AUTOMATION_VERSION_VERSION_LABEL} in X-Hestia-Contract-Version.")
@@ -419,13 +424,14 @@ _MONTH_RESULT_NOTE = (
     "summary.remaining.")
 _MCP_AUTOMATIONS_NOTE = f" Likewise for allow_automations: {MCP_AUTOMATIONS_VERSION_LABEL} or later."
 _MCP_DEVICES_NOTE = f" Likewise for allow_devices: {ASSISTANT_DEVICES_VERSION_LABEL} or later."
+_MCP_COMBINED_NOTE = f" Likewise for allow_devices_with_budget: {MCP_COMBINED_CLIENT_VERSION_LABEL} or later."
 _INCOME_MONTH_NOTE = (
     f" From {INCOME_MONTH_VERSION_LABEL}, X-Hestia-Contract-Version adds income_suggestions: payments that may belong "
     "to the month next to the one they count towards. Hestia never moves them by itself.")
 _MCP_MEMBERS_NOTE = f" From {MCP_MEMBERS_VERSION_LABEL} also with mcp.connect, then only for the caller's own clients."
 _MCP_MEMBER_CHOICE_NOTE = (
-    " Such a client has the preset claude or chatgpt, no redirect_uris, no allow_automations and no allow_devices, and allow_receipts "
-    "needs budget.receipts.add.")
+    " Such a client has the preset claude or chatgpt, no redirect_uris, no allow_automations, no allow_devices and no "
+    "allow_devices_with_budget, and allow_receipts needs budget.receipts.add.")
 _MCP_OWNER_NOTE = f" {MCP_MEMBERS_VERSION_LABEL} or later adds owner to a client."
 _MCP_OWNER_ONLY_NOTE = (
     f" From {MCP_MEMBERS_VERSION_LABEL} a client with an owner answers 403 mcp_client_owner_only to anyone else, "
@@ -1627,6 +1633,12 @@ class McpClientCreateRequest(BaseModel):
         description=f"From {ASSISTANT_DEVICES_VERSION_LABEL}: whether the client may be granted hestia.devices.write. "
                     "Such a client gets no scope for the budget or receipts, so allow_receipts with it is refused. "
                     "Needs X-Hestia-Contract-Version. Omitted means no.")] = None
+    allow_devices_with_budget: Annotated[bool, Field(
+        default=None, json_schema_extra=_OMIT,
+        description=f"From {MCP_COMBINED_CLIENT_VERSION_LABEL}: explicit administrator opt-in allowing a client with "
+                    "allow_devices to also receive budget and receipt scopes (and allow_receipts when set). "
+                    "Refused without allow_devices and for members. Needs X-Hestia-Contract-Version. "
+                    "Omitted means no.")] = None
 
 
 class McpClient(BaseModel):
@@ -7604,7 +7616,8 @@ def _mcp_paths(err):
                 clients + _MCP_MEMBER_CHOICE_NOTE + " The secret is returned once.",
                 "McpClientCreated", err, request="McpClientCreateRequest", parameters=_mcp_version_header(
                     f"Required for allow_receipts: {MCP_RECEIPTS_VERSION_LABEL} or later. Otherwise that field is "
-                    "refused with 400." + _MCP_AUTOMATIONS_NOTE + _MCP_DEVICES_NOTE + _MCP_OWNER_NOTE),
+                    "refused with 400." + _MCP_AUTOMATIONS_NOTE + _MCP_DEVICES_NOTE + _MCP_COMBINED_NOTE
+                    + _MCP_OWNER_NOTE),
                 extra={"409": {"description": "mcp_client_limit: the member has too many active clients", **err},
                        "429": {"description": "mcp_client_rate: the member registered too many clients in 24 hours",
                                **err}}),

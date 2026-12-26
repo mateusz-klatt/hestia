@@ -2883,7 +2883,7 @@ export interface paths {
         put?: never;
         /**
          * Register a connector client
-         * @description Requires system.manage_users. From 0.117.0 also with mcp.connect, then only for the caller's own clients. Such a client has the preset claude or chatgpt, no redirect_uris, no allow_automations and no allow_devices, and allow_receipts needs budget.receipts.add. The secret is returned once. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
+         * @description Requires system.manage_users. From 0.117.0 also with mcp.connect, then only for the caller's own clients. Such a client has the preset claude or chatgpt, no redirect_uris, no allow_automations, no allow_devices and no allow_devices_with_budget, and allow_receipts needs budget.receipts.add. The secret is returned once. Browser cookie session only; 404 while HESTIA_MCP_ENABLED is off. Available from 0.93.0.
          */
         post: operations["mcpClientCreate"];
         delete?: never;
@@ -11401,6 +11401,11 @@ export interface components {
              * @description From 0.125.0: whether the client may be granted hestia.devices.write. Such a client gets no scope for the budget or receipts, so allow_receipts with it is refused. Needs X-Hestia-Contract-Version. Omitted means no.
              */
             allow_devices?: boolean;
+            /**
+             * Allow Devices With Budget
+             * @description From 0.134.0: explicit administrator opt-in allowing a client with allow_devices to also receive budget and receipt scopes (and allow_receipts when set). Refused without allow_devices and for members. Needs X-Hestia-Contract-Version. Omitted means no.
+             */
+            allow_devices_with_budget?: boolean;
             /**
              * Allow Receipts
              * @description From 0.97.0: whether the client may be granted hestia.receipts.write. Needs X-Hestia-Contract-Version. Omitted means no.
@@ -25428,7 +25433,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Required for allow_receipts: 0.97.0 or later. Otherwise that field is refused with 400. Likewise for allow_automations: 0.112.0 or later. Likewise for allow_devices: 0.125.0 or later. 0.117.0 or later adds owner to a client. */
+                /** @description Required for allow_receipts: 0.97.0 or later. Otherwise that field is refused with 400. Likewise for allow_automations: 0.112.0 or later. Likewise for allow_devices: 0.125.0 or later. Likewise for allow_devices_with_budget: 0.134.0 or later. 0.117.0 or later adds owner to a client. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
