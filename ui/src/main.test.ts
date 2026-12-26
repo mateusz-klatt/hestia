@@ -227,7 +227,7 @@ it.each([
   expect(document.querySelector("#alarm-view .alarm-device-remove")).toBeNull();
   expect(document.querySelector<HTMLElement>("#alarm-home")?.hidden).toBe(panelOnly);
   expect(document.querySelector("#alarm-view .alarm-events") === null).toBe(panelOnly);
-  expect(requested.some((path) => /\/alarm\/(status|events|settings)/.test(path))).toBe(!panelOnly);
+  expect(requested.some((path) => /\/alarm\/(status|events|settings|presence)/.test(path))).toBe(!panelOnly);
 });
 
 it.each([

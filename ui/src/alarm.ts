@@ -362,7 +362,7 @@ export function mountOwnAlarmDevices(
   panel: HTMLElement, fetchDevices: NonNullable<AlarmApi["fetchDevices"]>,
 ): { refresh: () => Promise<void> } {
   const section = el("section", "alarm-devices");
-  const title = el("h3");
+  const title = el("h2");
   title.textContent = t("alarm.devices.title");
   const list = el("ul", "alarm-device-list");
   const empty = el("p", "alarm-devices-empty");
@@ -380,22 +380,14 @@ export function mountOwnAlarmDevices(
 
   async function refresh(): Promise<void> {
     const current = ++generation;
-    let page: AlarmDevicesResponse | null;
-    try {
-      page = await fetchDevices();
-    } catch {
-      // The right to see them is gone.
-      if (current === generation) panel.hidden = true;
-      return;
-    }
+    const page = await fetchDevices().catch(() => null); // refused, or no answer
     if (current !== generation) return;
-    panel.hidden = false;
-    const failed = page === null || !("own_only" in page);
-    status.textContent = failed ? t("alarm.devices.loadError") : "";
-    status.className = failed ? "status err" : "status";
-    if (page === null || !("own_only" in page)) return;
-    list.replaceChildren(...page.devices.map(ownDeviceRow));
-    empty.hidden = page.devices.length !== 0;
+    // Show only what the last answer allows: after a refusal or a failure the right may be gone.
+    const phones = page !== null && "own_only" in page ? page.devices : null;
+    list.replaceChildren(...(phones ?? []).map(ownDeviceRow));
+    empty.hidden = phones?.length !== 0;
+    status.textContent = phones === null ? t("alarm.devices.loadError") : "";
+    status.className = phones === null ? "status err" : "status";
   }
 
   return { refresh };
@@ -1238,6 +1230,15 @@ export function mountAlarm(
     devicesEmpty.hidden = devices.length !== 0;
   }
 
+  function clearDevices(): void {
+    const hadFocus = devicesList.contains(document.activeElement);
+    devicesPaintKey = null;
+    shownDevices = [];
+    devicesList.replaceChildren();
+    devicesEmpty.hidden = true;
+    if (hadFocus) devicesRefresh.focus();
+  }
+
   function setRemoving(active: boolean): void {
     removing = active;
     for (const button of removeButtons()) button.disabled = active;
@@ -1251,12 +1252,17 @@ export function mountAlarm(
       page = await devicesApi.fetch();
     } catch (err) {
       // Losing device management must not hide the rest of the alarm panel.
-      if (err instanceof AlarmAccessError && !isStopped() && gen === devicesGen) devicesSection.hidden = true;
+      if (err instanceof AlarmAccessError && !isStopped() && gen === devicesGen) {
+        devicesSection.hidden = true;
+        clearDevices();
+      }
       return;
     }
     if (isStopped() || gen !== devicesGen) return;
     devicesSection.hidden = false;
     if (page === null) {
+      // The rights may have changed meanwhile, so nothing stays that no answer has confirmed.
+      clearDevices();
       devicesStatus.textContent = t("alarm.devices.loadError");
       devicesStatus.className = "status err";
       return;

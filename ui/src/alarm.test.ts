@@ -17,7 +17,7 @@ import {
 } from "./alarm";
 import { ackAlarmEvent, ackAllAlarmEvents, saveAlarmSettings, setAlarmMode } from "./api/client";
 import type {
-  AlarmDevicesPage, AlarmEventRecord, AlarmEventsPage, AlarmMemberLeaveOutResult, AlarmModeResult, AlarmSettings,
+  AlarmDevicesPage, AlarmOwnDevicesPage, AlarmEventRecord, AlarmEventsPage, AlarmMemberLeaveOutResult, AlarmModeResult, AlarmSettings,
   AlarmSettingsRequest, AlarmStatus, AlarmUncountedMember,
 } from "./api/types";
 import { device } from "./fixtures";
@@ -671,44 +671,55 @@ describe("mountAlarm", () => {
     expect(rows[1]?.querySelector(".alarm-device-remove")).toBeNull();
   });
 
-  it("keeps a member's own phones through a failed refresh, and hides them once the right is gone", async () => {
+  it("shows a member's own phones only while the last answer allows it", async () => {
     const { panel } = harness();
     const phone = { device_name: "Phone A", counted: true, credential_ends_at: 1_815_552_000, credential_ending: false };
+    const allowed = { own_only: true as const, devices: [phone] };
     const fetchDevices = vi.fn<NonNullable<AlarmApi["fetchDevices"]>>()
       .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ own_only: true, devices: [phone] })
+      .mockResolvedValueOnce(allowed)
+      .mockRejectedValueOnce(new AlarmAccessError(403))
       .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ own_only: true, devices: [] })
-      .mockRejectedValueOnce(new AlarmAccessError(403));
+      .mockResolvedValueOnce(allowed)
+      .mockResolvedValueOnce({ own_only: true, devices: [] });
     const own = mountOwnAlarmDevices(panel, fetchDevices);
-    const names = () => [...panel.querySelectorAll(".alarm-device-name")].map((name) => name.textContent);
-    const failed = () => panel.querySelector(".status.err") !== null;
+    const reload = panel.querySelector("button");
+    const shown = () => [
+      [...panel.querySelectorAll(".alarm-device-name")].map((name) => name.textContent),
+      panel.querySelector(".status.err") !== null,
+      panel.querySelector<HTMLElement>(".alarm-devices-empty")?.hidden,
+    ];
     await own.refresh();
-    expect([names(), failed(), panel.hidden]).toEqual([[], true, false]);
-    panel.querySelector("button")?.click();   // one failure at the start hides nothing for good
+    expect(shown()).toEqual([[], true, true]);
+    reload?.focus();
+    reload?.click();   // one failure at the start hides nothing for good
     await flush();
-    expect([names(), failed()]).toEqual([["Phone A"], false]);
+    expect(shown()).toEqual([["Phone A"], false, true]);
+    await own.refresh();   // refused: the phone goes, the message and the focus stay
+    expect(shown()).toEqual([[], true, true]);
+    expect([panel.hidden, document.activeElement]).toEqual([false, reload]);
+    await own.refresh();   // a failure after the refusal doesn't bring it back
+    expect(shown()).toEqual([[], true, true]);
     await own.refresh();
-    expect([names(), failed()]).toEqual([["Phone A"], true]);
+    expect(shown()).toEqual([["Phone A"], false, true]);
     await own.refresh();
-    expect([names(), failed()]).toEqual([[], false]);
-    expect(panel.querySelector<HTMLElement>(".alarm-devices-empty")?.hidden).toBe(false);
-    await own.refresh();
-    expect(panel.hidden).toBe(true);
+    expect(shown()).toEqual([[], false, false]);
   });
 
   it("ignores an older answer that comes after a newer one", async () => {
     const { panel } = harness();
-    const answers: ((page: null) => void)[] = [];
-    const own = mountOwnAlarmDevices(panel, () => new Promise((resolve) => { answers.push(resolve); }));
+    const older = deferred<AlarmOwnDevicesPage | null>();
+    const fetchDevices = vi.fn<NonNullable<AlarmApi["fetchDevices"]>>()
+      .mockReturnValueOnce(older.promise)
+      .mockRejectedValueOnce(new AlarmAccessError(403));
+    const own = mountOwnAlarmDevices(panel, fetchDevices);
     const first = own.refresh();
-    const second = own.refresh();
-    answers[1]?.(null);
-    await second;
-    const shown = panel.innerHTML;
-    answers[0]?.(null);
+    await own.refresh();
+    older.resolve({ own_only: true, devices: [
+      { device_name: "Phone A", counted: true, credential_ends_at: 1_815_552_000, credential_ending: false },
+    ] });
     await first;
-    expect(panel.innerHTML).toBe(shown);
+    expect(panel.querySelector(".alarm-device")).toBeNull();
   });
 
   it("shows presence device details and removes a device only after confirmation", async () => {
@@ -866,9 +877,20 @@ describe("mountAlarm", () => {
     const messages = (): (string | null)[] =>
       [...els.panel.querySelectorAll(".alarm-devices > .status")].map((node) => node.textContent);
     expect(messages()).toEqual(["Couldn’t load presence devices — try again", "✓ Removed Synthetic Tablet"]);
+    // No row stays that no answer has confirmed: this person may have lost the right to manage phones.
+    expect(els.panel.querySelector(".alarm-device")).toBeNull();
+    devices = [phone];
+    refresh?.click();
+    await flush();
     expect(button("test-phone")?.disabled).toBe(false);
-
     expect(button("test-tablet")).toBeNull();
+    button("test-phone")?.focus();
+    fetchDevices.mockResolvedValueOnce(null);
+    refresh?.click();
+    await flush();
+    expect(document.activeElement).toBe(refresh);
+    refresh?.click();
+    await flush();
 
     // Focus moves to Refresh once the focused row is gone.
     button("test-phone")?.focus();
