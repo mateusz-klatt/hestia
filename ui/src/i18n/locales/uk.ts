@@ -607,7 +607,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Не вдалося створити код сполучення.",
   "budget.devices.revokeError": "Не вдалося відкликати доступ пристрою.",
   "budget.devices.ended": "Термін доступу минув",
-  "budget.devices.replacementActive": "Пристрій {device} уже поновив свій доступ. Новіший доступ досі діє; його можна відкликати у списку.",
   "budget.devices.presenceKept": "Пристрій {device} більше не має доступу до бюджету. Він залишається в перевірці присутності для сигналізації; вилучити його звідти може лише той, хто керує сигналізацією.",
 
   "budget.receipts.title": "Чеки та документи",

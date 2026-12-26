@@ -607,7 +607,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Eşleştirme kodu oluşturulamadı.",
   "budget.devices.revokeError": "Cihazın yetkisi kaldırılamadı.",
   "budget.devices.ended": "Erişim sona erdi",
-  "budget.devices.replacementActive": "{device} erişimini zaten yenilemişti. Daha yeni erişim hâlâ etkin; listeden kaldırabilirsiniz.",
   "budget.devices.presenceKept": "{device} cihazının artık bütçeye erişimi yok. Cihaz, alarmın varlık algılamasında kalmaya devam ediyor; onu oradan yalnızca bir alarm yöneticisi kaldırabilir.",
 
   "budget.receipts.title": "Makbuzlar ve belgeler",

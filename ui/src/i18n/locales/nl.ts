@@ -606,7 +606,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "De koppelcode kon niet worden aangemaakt.",
   "budget.devices.revokeError": "De apparaattoegang kon niet worden ingetrokken.",
   "budget.devices.ended": "Toegang is verlopen",
-  "budget.devices.replacementActive": "{device} had de toegang al vernieuwd. De nieuwere toegang is nog actief; u kunt die in de lijst intrekken.",
   "budget.devices.presenceKept": "{device} heeft geen toegang meer tot het budget. Het apparaat blijft in de aanwezigheidsdetectie van het alarm; alleen een beheerder van het alarm kan het daar verwijderen.",
 
   "budget.receipts.title": "Bonnen en documenten",

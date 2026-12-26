@@ -607,7 +607,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Codul de asociere nu a putut fi creat.",
   "budget.devices.revokeError": "Accesul dispozitivului nu a putut fi revocat.",
   "budget.devices.ended": "Accesul a expirat",
-  "budget.devices.replacementActive": "{device} își reînnoise deja accesul. Accesul mai nou este încă activ; îl puteți revoca din listă.",
   "budget.devices.presenceKept": "{device} nu mai are acces la buget. Rămâne în detectarea prezenței pentru alarmă; numai un administrator al alarmei îl poate elimina de acolo.",
 
   "budget.receipts.title": "Bonuri fiscale și documente",

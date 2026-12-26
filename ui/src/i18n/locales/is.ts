@@ -607,7 +607,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Ekki tókst að búa til pörunarkóðann.",
   "budget.devices.revokeError": "Ekki tókst að afturkalla aðgang tækisins.",
   "budget.devices.ended": "Aðgangur er útrunninn",
-  "budget.devices.replacementActive": "{device} hafði þegar endurnýjað aðganginn. Nýrri aðgangurinn er enn virkur; þú getur afturkallað hann á listanum.",
   "budget.devices.presenceKept": "{device} hefur ekki lengur aðgang að fjárhagsáætluninni. Tækið er áfram í viðverugreiningu viðvörunarkerfisins; aðeins stjórnandi þess getur fjarlægt það þaðan.",
 
   "budget.receipts.title": "Kvittanir og skjöl",

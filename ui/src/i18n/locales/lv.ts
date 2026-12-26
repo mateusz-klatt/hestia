@@ -607,7 +607,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Neizdevās izveidot pārošanas kodu.",
   "budget.devices.revokeError": "Neizdevās atsaukt ierīces piekļuvi.",
   "budget.devices.ended": "Piekļuve ir beigusies",
-  "budget.devices.replacementActive": "{device} jau bija atjaunojis piekļuvi. Jaunākā piekļuve joprojām ir aktīva; varat to atsaukt sarakstā.",
   "budget.devices.presenceKept": "Ierīcei {device} vairs nav piekļuves budžetam. Tā paliek signalizācijas klātbūtnes noteikšanā; no turienes to var noņemt tikai signalizācijas pārvaldnieks.",
 
   "budget.receipts.title": "Čeki un dokumenti",

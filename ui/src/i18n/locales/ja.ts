@@ -608,7 +608,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "ペアリングコードを作成できませんでした。",
   "budget.devices.revokeError": "デバイスの登録を解除できませんでした。",
   "budget.devices.ended": "アクセス期限切れ",
-  "budget.devices.replacementActive": "{device} はすでにアクセスを更新していました。新しいアクセスはまだ有効です。一覧から解除できます。",
   "budget.devices.presenceKept": "{device} は予算にアクセスできなくなりました。アラームの在宅検知には引き続き含まれ、そこから削除できるのはアラームの管理者だけです。",
 
   "budget.receipts.title": "レシート・証憑",

@@ -607,7 +607,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Није могуће направити код за упаривање.",
   "budget.devices.revokeError": "Није могуће опозвати уређај.",
   "budget.devices.ended": "Приступ је истекао",
-  "budget.devices.replacementActive": "{device} је већ обновио приступ. Новији приступ је и даље активан; можете га опозвати на листи.",
   "budget.devices.presenceKept": "Уређај {device} више нема приступ буџету. Остаје у провери присутности за аларм; одатле га може уклонити само управник аларма.",
 
   "budget.receipts.title": "Фискални рачуни и документи",

@@ -607,7 +607,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Msimbo wa kuoanisha haukuweza kuundwa.",
   "budget.devices.revokeError": "Kifaa hakikuweza kubatilishwa.",
   "budget.devices.ended": "Ufikiaji umeisha",
-  "budget.devices.replacementActive": "{device} tayari ilikuwa imehuisha ufikiaji wake. Ufikiaji mpya zaidi bado unatumika; unaweza kuubatilisha kwenye orodha.",
   "budget.devices.presenceKept": "Kifaa {device} hakina tena ufikiaji wa bajeti. Bado kinabaki kwenye utambuzi wa uwepo wa kengele; msimamizi wa kengele pekee ndiye anayeweza kukiondoa hapo.",
 
   "budget.receipts.title": "Risiti na nyaraka",

@@ -608,7 +608,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "无法生成配对码。",
   "budget.devices.revokeError": "无法撤销设备。",
   "budget.devices.ended": "访问权限已到期",
-  "budget.devices.replacementActive": "{device} 此前已更新访问权限。较新的访问权限仍然有效；您可以在列表中撤销。",
   "budget.devices.presenceKept": "{device} 已无法访问预算。此设备仍保留在警报的在家检测中，只有警报管理员才能将其移除。",
 
   "budget.receipts.title": "收据与凭证",

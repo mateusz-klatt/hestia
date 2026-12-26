@@ -210,11 +210,8 @@ export function ReceiptDevices({ api, locale, revision, onAccessLoss, focusRevis
                   if (outcome.presence_kept === true) {
                     setNotice(t("budget.devices.presenceKept", { device: device.device_name }));
                   }
-                  if (outcome.replacement_active === true) {
-                    // The list may be older than the renewal, so it may not show the newer access yet.
-                    setNotice(t("budget.devices.replacementActive", { device: device.device_name }));
-                    setListRevision((current) => current + 1);
-                  }
+                  // The phone may have renewed its access since the list was read: that newer entry has to show up.
+                  setListRevision((current) => current + 1);
                 }, t("budget.devices.revokeError"));
               }}>{t("budget.devices.revoke")}</button>
             </li>

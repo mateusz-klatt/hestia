@@ -606,7 +606,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Der Kopplungscode konnte nicht erstellt werden.",
   "budget.devices.revokeError": "Der Gerätezugriff konnte nicht widerrufen werden.",
   "budget.devices.ended": "Zugriff abgelaufen",
-  "budget.devices.replacementActive": "{device} hatte den Zugriff bereits erneuert. Der neuere Zugriff ist noch aktiv; Sie können ihn in der Liste widerrufen.",
   "budget.devices.presenceKept": "{device} hat keinen Zugriff auf das Budget mehr. Das Gerät bleibt in der Anwesenheitserkennung der Alarmanlage; dort kann es nur entfernen, wer die Alarmanlage verwaltet.",
 
   "budget.receipts.title": "Belege und Dokumente",

@@ -607,7 +607,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "A párosítási kód nem hozható létre.",
   "budget.devices.revokeError": "Az eszköz hozzáférése nem vonható vissza.",
   "budget.devices.ended": "A hozzáférés lejárt",
-  "budget.devices.replacementActive": "A(z) {device} már korábban megújította a hozzáférését. Az újabb hozzáférés továbbra is aktív; a listában visszavonhatja.",
   "budget.devices.presenceKept": "A(z) {device} eszköz már nem fér hozzá a költségvetéshez. A riasztó jelenlétérzékelésében benne marad; onnan csak a riasztó kezelője távolíthatja el.",
 
   "budget.receipts.title": "Nyugták és bizonylatok",

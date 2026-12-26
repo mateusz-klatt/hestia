@@ -606,7 +606,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Le code d'association n'a pas pu être créé.",
   "budget.devices.revokeError": "L'accès de l'appareil n'a pas pu être révoqué.",
   "budget.devices.ended": "Accès expiré",
-  "budget.devices.replacementActive": "{device} avait déjà renouvelé son accès. L’accès le plus récent est toujours actif ; vous pouvez le révoquer dans la liste.",
   "budget.devices.presenceKept": "{device} n’a plus accès au budget. Il reste dans la détection de présence de l’alarme ; seul un gestionnaire de l’alarme peut l’en retirer.",
 
   "budget.receipts.title": "Reçus et justificatifs",

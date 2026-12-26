@@ -607,7 +607,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Parituskoodia ei voitu luoda.",
   "budget.devices.revokeError": "Laitteen käyttöoikeutta ei voitu perua.",
   "budget.devices.ended": "Käyttöoikeus on päättynyt",
-  "budget.devices.replacementActive": "{device} oli jo uusinut käyttöoikeutensa. Uudempi käyttöoikeus on yhä voimassa; voit perua sen luettelossa.",
   "budget.devices.presenceKept": "Laitteella {device} ei ole enää pääsyä budjettiin. Se on edelleen mukana hälytyksen läsnäolon tunnistuksessa, josta sen voi poistaa vain hälytyksen ylläpitäjä.",
 
   "budget.receipts.title": "Kuitit ja tositteet",

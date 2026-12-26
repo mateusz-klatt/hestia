@@ -607,7 +607,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "تعذّر إنشاء رمز الاقتران.",
   "budget.devices.revokeError": "تعذّر إبطال وصول الجهاز.",
   "budget.devices.ended": "انتهى الوصول",
-  "budget.devices.replacementActive": "جدّد {device} وصوله من قبل. لا يزال الوصول الأحدث ساريًا، ويمكنك إبطاله في القائمة.",
   "budget.devices.presenceKept": "أُلغي وصول {device} إلى الميزانية. لا يزال الجهاز ضمن حساب الحضور لنظام الإنذار، ولا يمكن إزالته منه إلا لمدير الإنذار.",
 
   "budget.receipts.title": "الإيصالات والمستندات",

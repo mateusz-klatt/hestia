@@ -611,7 +611,6 @@ const pl: Partial<Messages> = {
   "budget.devices.pairError": "Nie udało się utworzyć kodu parowania.",
   "budget.devices.revokeError": "Nie udało się odwołać urządzenia.",
   "budget.devices.ended": "Dostęp wygasł",
-  "budget.devices.replacementActive": "Urządzenie {device} zdążyło już odnowić dostęp. Nowszy dostęp nadal działa; możesz go odwołać na liście.",
   "budget.devices.presenceKept": "{device} nie ma już dostępu do budżetu. Urządzenie nadal uczestniczy w wykrywaniu obecności dla alarmu; może je stamtąd usunąć tylko osoba zarządzająca alarmem.",
 
   "budget.receipts.title": "Paragony i dowody",

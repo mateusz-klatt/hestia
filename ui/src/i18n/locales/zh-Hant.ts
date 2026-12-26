@@ -607,7 +607,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "無法建立配對碼。",
   "budget.devices.revokeError": "無法撤銷裝置。",
   "budget.devices.ended": "存取權已到期",
-  "budget.devices.replacementActive": "{device} 先前已更新存取權。較新的存取權仍然有效；您可以在清單中撤銷。",
   "budget.devices.presenceKept": "{device} 已無法存取預算。此裝置仍保留在警報的在家偵測中，只有警報管理員才能將其移除。",
 
   "budget.receipts.title": "收據與憑證",

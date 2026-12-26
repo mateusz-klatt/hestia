@@ -608,7 +608,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Không tạo được mã ghép nối.",
   "budget.devices.revokeError": "Không thu hồi được thiết bị.",
   "budget.devices.ended": "Quyền truy cập đã hết hạn",
-  "budget.devices.replacementActive": "{device} đã gia hạn quyền truy cập trước đó. Quyền truy cập mới hơn vẫn còn hiệu lực; bạn có thể thu hồi trong danh sách.",
   "budget.devices.presenceKept": "{device} không còn quyền truy cập ngân sách. Thiết bị vẫn nằm trong tính năng phát hiện hiện diện của hệ thống báo động; chỉ người quản lý báo động mới có thể gỡ thiết bị khỏi đó.",
 
   "budget.receipts.title": "Biên lai và chứng từ",

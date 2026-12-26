@@ -9502,11 +9502,6 @@ export interface components {
              * @description Sent by device-token/revoke only. True: all budget access is gone, but another member's device still counts for the alarm's presence, because the caller is not an alarm manager. False: nothing is left of the credential. Omitted before 0.96.0.
              */
             presence_kept?: boolean;
-            /**
-             * Replacement Active
-             * @description Sent by device-token/revoke only. True: the device had already renewed this token, and the newer one still works. Read the list again to revoke it. Omitted before 0.136.0.
-             */
-            replacement_active?: boolean;
         };
         /** BudgetReceiptDeviceToken */
         BudgetReceiptDeviceToken: {
@@ -22369,7 +22364,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Request each device's actor from 0.87.0. An omitted, invalid, or unsupported version omits the field. */
+                /** @description Request each device's actor from 0.87.0. An omitted, invalid, or unsupported version omits the field. From 0.136.0, ended says whether the token's time is over. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

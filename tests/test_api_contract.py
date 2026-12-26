@@ -62,13 +62,15 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
-        # 0.136.0 (#736): ended tokens in the device list, and a revoke that says that a newer one still works.
-        for name, field in (("BudgetReceiptDeviceToken", "ended"),
-                            ("BudgetReceiptDeviceRevokeResult", "replacement_active")):
-            self.assertNotIn(field, schemas[name]["required"])
-            added = schemas[name]["properties"].pop(field)
-            self.assertNotIn("default", added)
-            self.assertIn(api_contract.DEVICE_ENDED_VERSION_LABEL, added["description"])
+        # 0.136.0 (#736): the device list marks ended tokens.
+        device = schemas["BudgetReceiptDeviceToken"]
+        self.assertNotIn("ended", device["required"])
+        added = device["properties"].pop("ended")
+        self.assertNotIn("default", added)
+        self.assertIn(api_contract.DEVICE_ENDED_VERSION_LABEL, added["description"])
+        listed, = paths["/api/budget/receipts/device-token/list"]["post"]["parameters"]
+        self.assertTrue(listed["description"].endswith(api_contract._DEVICE_ENDED_NOTE))
+        listed["description"] = listed["description"].removesuffix(api_contract._DEVICE_ENDED_NOTE)
         ends_at = schemas["AlarmPresenceDevice"]["properties"]["credential_ends_at"]  # Only the advice changed.
         self.assertIn("credential: sign in again, then unpair it", ends_at["description"])
         ends_at["description"] = ends_at["description"].replace("sign in again, then unpair", "unpair")

@@ -296,17 +296,6 @@ def _resolve_exchange_target(session, actor, *, self_only, budget_enabled, prese
     return budget_owner, budget_owner, live
 
 
-def _replacement_active(session, row, owner, moment):
-    """Whether a token that took the place of ``row`` still works and is in the owner's device list (#736)."""
-    seen = set()
-    while row.renewed_to_id is not None and row.id not in seen:
-        seen.add(row.id)
-        row = session.get(DeviceToken, row.renewed_to_id)
-        if row.owner == owner and alarm.device_token_live(row, moment) and not _others_presence_only(row, owner):
-            return True
-    return False
-
-
 def _others_presence_only(row, owner):
     return (row.actor or row.owner) != owner and presence_only(row)
 
@@ -1375,15 +1364,12 @@ class DeviceTokenStore:
             and not alarm.manager_permitted(session, caller, alarm.PERMISSION_CONTROL)
         )
 
-    def revoke(self, owner, token_id, *, actor_token_id=None, actor_token_proof=None, include_replacement=False):
+    def revoke(self, owner, token_id, *, actor_token_id=None, actor_token_proof=None):
         """Cut the device off from the budget, for good; a device revokes itself with ``actor_token_id``.
 
         The credential and its presence enrollment normally go too. ``presence_kept`` reports the one
         exception (:meth:`_keeps_presence`): the credential then lives on with the presence scope alone,
         which nothing can widen again, since rotation and grant changes only ever narrow a scope.
-
-        ``replacement_active`` tells the owner that this token had already been renewed and that the newer one still
-        works. It is not revoked along with the old one, because the owner did not choose it.
         """
         if actor_token_id is not None:
             if not ids_match(actor_token_id, token_id):
@@ -1399,7 +1385,7 @@ class DeviceTokenStore:
             if row is None or row.owner != owner:
                 if actor_token_id is not None:
                     raise DeviceTokenError(403, "budget_forbidden")
-                return {"ok": True, "presence_kept": False, **({"replacement_active": False} if include_replacement else {})}
+                return {"ok": True, "presence_kept": False}
             if (
                 actor_token_id is not None and actor_token_proof is not None
                 and not ids_match(row.token_hmac, actor_token_proof)
@@ -1423,9 +1409,7 @@ class DeviceTokenStore:
                 # An app that drops its own token may come back; a device its owner removed may not.
                 # The first revoke counts: repeating it must not bar a sign-in made since.
                 row.owner_revoked_at = row.owner_revoked_at or self._moment()
-            return {"ok": True, "presence_kept": kept, **(
-                {"replacement_active": actor_token_id is None and _replacement_active(session, row, owner, self._moment())}
-                if include_replacement else {})}
+            return {"ok": True, "presence_kept": kept}
 
     @staticmethod
     def _signed_in_before_revoke(session, owner, actor, session_expires_at) -> bool:

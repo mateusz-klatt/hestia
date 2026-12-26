@@ -606,7 +606,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Impossibile creare il codice di abbinamento.",
   "budget.devices.revokeError": "Impossibile revocare il dispositivo.",
   "budget.devices.ended": "Accesso scaduto",
-  "budget.devices.replacementActive": "{device} aveva già rinnovato l’accesso. L’accesso più recente è ancora attivo; puoi revocarlo nell’elenco.",
   "budget.devices.presenceKept": "{device} non ha più accesso al budget. Resta nel rilevamento della presenza dell’allarme; solo un gestore dell’allarme può rimuoverlo da lì.",
 
   "budget.receipts.title": "Ricevute e documenti",

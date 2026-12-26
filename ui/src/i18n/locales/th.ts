@@ -608,7 +608,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "สร้างรหัสจับคู่ไม่ได้",
   "budget.devices.revokeError": "เพิกถอนอุปกรณ์ไม่ได้",
   "budget.devices.ended": "สิทธิ์เข้าถึงสิ้นสุดแล้ว",
-  "budget.devices.replacementActive": "{device} ต่ออายุสิทธิ์เข้าถึงไปแล้ว สิทธิ์ที่ใหม่กว่ายังใช้งานได้ คุณเพิกถอนได้ในรายการ",
   "budget.devices.presenceKept": "{device} เข้าถึงงบประมาณไม่ได้อีกต่อไป แต่อุปกรณ์ยังอยู่ในการตรวจจับการอยู่บ้านของระบบเตือนภัย มีเพียงผู้จัดการระบบเตือนภัยเท่านั้นที่นำออกได้",
 
   "budget.receipts.title": "ใบเสร็จและเอกสาร",

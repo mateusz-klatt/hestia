@@ -608,7 +608,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Kod berpasangan tidak dapat dicipta.",
   "budget.devices.revokeError": "Akses peranti tidak dapat ditarik balik.",
   "budget.devices.ended": "Akses telah tamat",
-  "budget.devices.replacementActive": "{device} telah memperbaharui aksesnya. Akses yang lebih baharu masih aktif; anda boleh menariknya balik dalam senarai.",
   "budget.devices.presenceKept": "{device} tidak lagi mempunyai akses kepada belanjawan. Peranti ini kekal dalam pengesanan kehadiran penggera; hanya pengurus penggera boleh mengalih keluarnya dari situ.",
 
   "budget.receipts.title": "Resit dan dokumen",

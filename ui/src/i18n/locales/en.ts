@@ -630,7 +630,6 @@ const en = {
   "budget.devices.pairError": "The pairing code could not be created.",
   "budget.devices.revokeError": "The device could not be revoked.",
   "budget.devices.ended": "Access has ended",
-  "budget.devices.replacementActive": "{device} had already renewed its access. The newer access is still active; you can revoke it in the list.",
   "budget.devices.presenceKept": "{device} no longer has any budget access. It still counts in the alarm’s presence detection; only an alarm manager can remove it there.",
 
   "budget.receipts.title": "Receipts and documents",

@@ -606,7 +606,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Não foi possível criar o código de pareamento.",
   "budget.devices.revokeError": "Não foi possível revogar o dispositivo.",
   "budget.devices.ended": "O acesso expirou",
-  "budget.devices.replacementActive": "{device} já tinha renovado o acesso. O acesso mais recente continua ativo; pode revogá-lo na lista.",
   "budget.devices.presenceKept": "{device} já não tem acesso ao orçamento. Continua na deteção de presença do alarme; só um gestor do alarme o pode remover daí.",
 
   "budget.receipts.title": "Recibos e documentos",

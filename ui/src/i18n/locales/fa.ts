@@ -607,7 +607,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "ایجاد کد جفت‌سازی ممکن نشد.",
   "budget.devices.revokeError": "لغو دسترسی دستگاه ممکن نشد.",
   "budget.devices.ended": "دسترسی به پایان رسیده است",
-  "budget.devices.replacementActive": "{device} پیش‌تر دسترسی خود را تمدید کرده بود. دسترسی جدیدتر هنوز فعال است؛ می‌توانید آن را در فهرست لغو کنید.",
   "budget.devices.presenceKept": "دسترسی {device} به بودجه لغو شد. این دستگاه همچنان در تشخیص حضور دزدگیر می‌ماند و فقط مدیر دزدگیر می‌تواند آن را از آنجا حذف کند.",
 
   "budget.receipts.title": "رسیدها و اسناد",

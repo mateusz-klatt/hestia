@@ -607,7 +607,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Párovací kód sa nepodarilo vytvoriť.",
   "budget.devices.revokeError": "Prístup zariadenia sa nepodarilo odobrať.",
   "budget.devices.ended": "Prístup vypršal",
-  "budget.devices.replacementActive": "Zariadenie {device} si už prístup obnovilo. Novší prístup je stále aktívny; môžete ho odobrať v zozname.",
   "budget.devices.presenceKept": "Zariadenie {device} už nemá prístup k rozpočtu. Zostáva v zisťovaní prítomnosti pre alarm; odstrániť ho odtiaľ môže iba správca alarmu.",
 
   "budget.receipts.title": "Pokladničné doklady a dokumenty",

@@ -608,7 +608,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "पेयरिंग कोड बनाया नहीं जा सका।",
   "budget.devices.revokeError": "डिवाइस की पहुँच रद्द नहीं हो सकी।",
   "budget.devices.ended": "पहुँच समाप्त हो गई है",
-  "budget.devices.replacementActive": "{device} ने अपनी पहुँच पहले ही नवीनीकृत कर ली थी। नई पहुँच अब भी सक्रिय है; आप उसे सूची में रद्द कर सकते हैं।",
   "budget.devices.presenceKept": "{device} की बजट तक पहुँच हटा दी गई है। यह अलार्म की मौजूदगी की जाँच में बना हुआ है; वहाँ से इसे केवल अलार्म प्रबंधक हटा सकता है।",
 
   "budget.receipts.title": "रसीदें और दस्तावेज़",

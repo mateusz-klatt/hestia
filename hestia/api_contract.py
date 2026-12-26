@@ -231,6 +231,7 @@ ALARM_CREDENTIAL_VERSION = tuple(int(part) for part in ALARM_CREDENTIAL_VERSION_
 _AUDIT_CREDENTIAL_NOTE = (
     f" An alarm_push action with the target credential_ending is sent only from {ALARM_CREDENTIAL_VERSION_LABEL}."
 )
+_DEVICE_ENDED_NOTE = " From 0.136.0, ended says whether the token's time is over."
 _DEVICE_LIST_NOTE = " Another member's device that has only presence.report is not listed."
 _DEVICE_REVOKE_NOTE = (
     " Another member's device that reports presence for the alarm is always cut off from the budget, but it leaves "
@@ -391,8 +392,8 @@ MCP_COMBINED_CLIENT_VERSION = tuple(int(part) for part in MCP_COMBINED_CLIENT_VE
 #          stored mark differs. Negotiated via X-Hestia-Contract-Version. No migration.
 MONTH_SETTLED_EXPECTED_VERSION_LABEL = "0.135.0"
 MONTH_SETTLED_EXPECTED_VERSION = tuple(int(part) for part in MONTH_SETTLED_EXPECTED_VERSION_LABEL.split("."))
-# 0.136.0: ``ended`` on POST /api/budget/receipts/device-token/list and ``replacement_active`` on its /revoke (#736).
-#          Negotiated via X-Hestia-Contract-Version. No migration.
+# 0.136.0: ``ended`` on POST /api/budget/receipts/device-token/list (#736): the token's time is over. Negotiated via
+#          X-Hestia-Contract-Version. No migration.
 DEVICE_ENDED_VERSION_LABEL = "0.136.0"
 DEVICE_ENDED_VERSION = tuple(int(part) for part in DEVICE_ENDED_VERSION_LABEL.split("."))
 CONTRACT_VERSION = DEVICE_ENDED_VERSION_LABEL
@@ -5510,12 +5511,6 @@ class BudgetReceiptDeviceRevokeResult(BaseModel):
                     "still counts for the alarm's presence, because the caller is not an alarm manager. False: "
                     f"nothing is left of the credential. Omitted before {ALARM_IDLE_VERSION_LABEL}.",
     )] = None
-    replacement_active: Annotated[bool, Field(
-        default=None, json_schema_extra=_OMIT,
-        description="Sent by device-token/revoke only. True: the device had already renewed this token, and the newer "
-                    "one still works. Read the list again to revoke it. "
-                    f"Omitted before {DEVICE_ENDED_VERSION_LABEL}.",
-    )] = None
 
 class BudgetReceiptGmailGrantRequest(BaseModel):
     model_config = _STRICT
@@ -8118,7 +8113,7 @@ def _device_token_paths():
             "parameters": [{
                 "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
                 "description": "Request each device's actor from 0.87.0. An omitted, invalid, or unsupported "
-                               "version omits the field.",
+                               f"version omits the field.{_DEVICE_ENDED_NOTE}",
                 "schema": {"type": "string", "pattern": r"^0\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$"},
             }],
             "requestBody": {"required": True, "content": {_APP_JSON: {

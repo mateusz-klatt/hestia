@@ -608,7 +608,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Kode pemasangan tidak dapat dibuat.",
   "budget.devices.revokeError": "Akses perangkat tidak dapat dicabut.",
   "budget.devices.ended": "Akses telah berakhir",
-  "budget.devices.replacementActive": "{device} sudah memperbarui aksesnya. Akses yang lebih baru masih aktif; Anda dapat mencabutnya di daftar.",
   "budget.devices.presenceKept": "{device} tidak lagi memiliki akses ke anggaran. Perangkat ini tetap dalam deteksi kehadiran alarm; hanya pengelola alarm yang dapat menghapusnya dari sana.",
 
   "budget.receipts.title": "Struk dan dokumen",

@@ -608,7 +608,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "পেয়ারিং কোড তৈরি করা যায়নি।",
   "budget.devices.revokeError": "ডিভাইসের অনুমতি প্রত্যাহার করা যায়নি।",
   "budget.devices.ended": "অনুমতির মেয়াদ শেষ",
-  "budget.devices.replacementActive": "{device} আগেই তার অনুমতি নবায়ন করেছে। নতুন অনুমতিটি এখনও সক্রিয়; তালিকা থেকে সেটি প্রত্যাহার করতে পারেন।",
   "budget.devices.presenceKept": "{device}-এর বাজেট অ্যাক্সেস সরানো হয়েছে। ডিভাইসটি অ্যালার্মের উপস্থিতি গণনায় রয়ে গেছে; সেখান থেকে শুধু অ্যালার্মের ব্যবস্থাপক এটি সরাতে পারেন।",
 
   "budget.receipts.title": "রসিদ ও নথি",

@@ -607,7 +607,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "לא ניתן ליצור קוד צימוד.",
   "budget.devices.revokeError": "לא ניתן לבטל את הרשאת המכשיר.",
   "budget.devices.ended": "הגישה הסתיימה",
-  "budget.devices.replacementActive": "המכשיר {device} כבר חידש את הגישה שלו. הגישה החדשה יותר עדיין פעילה; אפשר לבטל אותה ברשימה.",
   "budget.devices.presenceKept": "הגישה של {device} לתקציב בוטלה. ההתקן נשאר בזיהוי הנוכחות של האזעקה, ורק מנהל האזעקה יכול להסיר אותו משם.",
 
   "budget.receipts.title": "קבלות ומסמכים",

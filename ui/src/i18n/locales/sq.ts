@@ -608,7 +608,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Kodi i çiftimit nuk mund të krijohej.",
   "budget.devices.revokeError": "Pajisja nuk mund të revokohej.",
   "budget.devices.ended": "Qasja ka përfunduar",
-  "budget.devices.replacementActive": "{device} e kishte rinovuar tashmë qasjen. Qasja më e re është ende aktive; mund ta revokoni në listë.",
   "budget.devices.presenceKept": "{device} nuk ka më qasje në buxhet. Pajisja mbetet në kontrollin e pranisë për alarmin; vetëm një administrator i alarmit mund ta heqë prej andej.",
 
   "budget.receipts.title": "Dëftesat dhe dokumentet",

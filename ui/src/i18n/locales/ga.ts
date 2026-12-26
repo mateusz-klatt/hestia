@@ -608,7 +608,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Níorbh fhéidir an cód péireála a chruthú.",
   "budget.devices.revokeError": "Níorbh fhéidir cead an ghléis a chúlghairm.",
   "budget.devices.ended": "Tá deireadh leis an rochtain",
-  "budget.devices.replacementActive": "Bhí a rochtain athnuaite ag {device} cheana féin. Tá an rochtain is nuaí fós gníomhach; is féidir leat í a chúlghairm sa liosta.",
   "budget.devices.presenceKept": "Níl rochtain ag {device} ar an mbuiséad a thuilleadh. Tá sé fós i mbrath láithreachta an aláraim; ní féidir ach le bainisteoir aláraim é a bhaint as sin.",
 
   "budget.receipts.title": "Admhálacha agus doiciméid",

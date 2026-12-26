@@ -607,7 +607,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Nepavyko sukurti susiejimo kodo.",
   "budget.devices.revokeError": "Nepavyko atšaukti įrenginio prieigos.",
   "budget.devices.ended": "Prieiga baigėsi",
-  "budget.devices.replacementActive": "{device} jau buvo atnaujinęs prieigą. Naujesnė prieiga vis dar aktyvi; ją galite atšaukti sąraše.",
   "budget.devices.presenceKept": "Įrenginys {device} nebeturi prieigos prie biudžeto. Jis lieka signalizacijos buvimo nustatyme; iš ten jį pašalinti gali tik signalizacijos valdytojas.",
 
   "budget.receipts.title": "Kvitai ir dokumentai",

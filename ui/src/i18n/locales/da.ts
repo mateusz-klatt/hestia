@@ -607,7 +607,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Parringskoden kunne ikke oprettes.",
   "budget.devices.revokeError": "Enhedens adgang kunne ikke tilbagekaldes.",
   "budget.devices.ended": "Adgangen er udløbet",
-  "budget.devices.replacementActive": "{device} havde allerede fornyet sin adgang. Den nyere adgang er stadig aktiv; du kan tilbagekalde den på listen.",
   "budget.devices.presenceKept": "{device} har ikke længere adgang til budgettet. Enheden indgår fortsat i alarmens registrering af tilstedeværelse; kun en alarmadministrator kan fjerne den der.",
 
   "budget.receipts.title": "Kvitteringer og bilag",

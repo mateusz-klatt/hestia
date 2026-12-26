@@ -79,7 +79,10 @@ describe("receipt devices", () => {
     const client = api([device]);
     const pair = pairing();
     client.pairReceiptDevice.mockImplementation(() => ok(pair));
-    client.revokeReceiptDevice.mockImplementation(() => ok({ ok: true }));
+    client.revokeReceiptDevice.mockImplementation(() => {
+      client.receiptDevices.mockImplementation(() => ok([]));
+      return ok({ ok: true });
+    });
     await render(client, "pl");
     expect(host.textContent).toContain("Urządzenia");
     expect(host.textContent).toContain("Vesta");
@@ -175,9 +178,16 @@ describe("receipt devices", () => {
   });
 
   it("says so when a revoke leaves the phone in the alarm's presence detection, until the next action", async () => {
-    const client = api([device, { ...device, token_id: "22222222-2222-4222-8222-222222222222", device_name: "Pixel" }]);
-    client.revokeReceiptDevice.mockImplementationOnce(() => ok({ ok: true, presence_kept: true }));
-    client.revokeReceiptDevice.mockImplementationOnce(() => ok({ ok: true, presence_kept: false }));
+    const pixel = { ...device, token_id: "22222222-2222-4222-8222-222222222222", device_name: "Pixel" };
+    const client = api([device, pixel]);
+    const revoked = (left: ReceiptDevice[], kept: boolean) => {
+      client.revokeReceiptDevice.mockImplementationOnce(() => {
+        client.receiptDevices.mockImplementation(() => ok(left));
+        return ok({ ok: true, presence_kept: kept });
+      });
+    };
+    revoked([pixel], true);
+    revoked([], false);
     await render(client);
     const region = host.querySelector('[role="status"]');  // Screen readers need it there before the text.
     const notice = () => host.querySelector('[role="status"]')?.textContent;
@@ -192,19 +202,22 @@ describe("receipt devices", () => {
     expect(host.querySelector("li")).toBeNull();
   });
 
-  it("marks an ended access, and shows the newer one that a revoke leaves active", async () => {
-    const client = api([{ ...device, ended: true }]);
-    client.revokeReceiptDevice.mockImplementationOnce(() => ok({ ok: true, presence_kept: false, replacement_active: true }));
+  it("marks an ended access and reads the list again after every revoke", async () => {
+    const other = { ...device, token_id: "33333333-3333-4333-8333-333333333333", device_name: "Pixel", ended: false };
+    const newer = { ...device, token_id: "22222222-2222-4222-8222-222222222222", ended: false };
+    const client = api([{ ...device, ended: true }, other]);
+    client.revokeReceiptDevice.mockImplementation(() => ok({ ok: true, presence_kept: false }));
     const rows = () => [...host.querySelectorAll("li")].map((row) => row.textContent);
     await render(client);
-    expect(rows()).toEqual(["VestaAccess has endedRevoke"]);
-    client.receiptDevices.mockImplementation(() => ok([
-      { ...device, token_id: "22222222-2222-4222-8222-222222222222", ended: false }]));
+    expect(rows()).toEqual(["VestaAccess has endedRevoke", "PixelRevoke"]);
+    // The first re-read hangs. The second revoke replaces it with its own, so the newer entry is not lost.
+    client.receiptDevices.mockImplementationOnce(() => new Promise(() => undefined));
     await act(async () => { button("Revoke").click(); await Promise.resolve(); });
-    expect(client.receiptDevices).toHaveBeenCalledTimes(2);
+    expect(rows()).toEqual(["PixelRevoke"]);
+    client.receiptDevices.mockImplementation(() => ok([newer]));
+    await act(async () => { button("Revoke").click(); await Promise.resolve(); });
+    expect(client.receiptDevices).toHaveBeenCalledTimes(3);
     expect(rows()).toEqual(["VestaRevoke"]);
-    expect(host.querySelector('[role="status"]')?.textContent).toBe(
-      "Vesta had already renewed its access. The newer access is still active; you can revoke it in the list.");
   });
 
   it("keeps the device on a failed revoke and reports loss of access to the budget", async () => {

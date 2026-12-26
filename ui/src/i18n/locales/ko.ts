@@ -608,7 +608,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "페어링 코드를 생성하지 못했습니다.",
   "budget.devices.revokeError": "기기를 해제하지 못했습니다.",
   "budget.devices.ended": "액세스 만료됨",
-  "budget.devices.replacementActive": "{device}에서 이미 액세스를 갱신했습니다. 새 액세스는 아직 활성 상태이며 목록에서 해제할 수 있습니다.",
   "budget.devices.presenceKept": "{device}의 예산 접근 권한이 해제되었습니다. 이 기기는 알람의 재실 감지에 계속 포함되며, 알람 관리자만 제거할 수 있습니다.",
 
   "budget.receipts.title": "영수증 및 증빙",

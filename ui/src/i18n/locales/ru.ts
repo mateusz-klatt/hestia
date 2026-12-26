@@ -607,7 +607,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Не удалось создать код сопряжения.",
   "budget.devices.revokeError": "Не удалось отозвать доступ устройства.",
   "budget.devices.ended": "Срок доступа истёк",
-  "budget.devices.replacementActive": "Устройство {device} уже обновило свой доступ. Более новый доступ всё ещё действует; его можно отозвать в списке.",
   "budget.devices.presenceKept": "У устройства {device} больше нет доступа к бюджету. Оно остаётся в проверке присутствия для сигнализации; удалить его оттуда может только управляющий сигнализацией.",
 
   "budget.receipts.title": "Чеки и документы",

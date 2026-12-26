@@ -568,7 +568,6 @@ def register(app, read_json_body, *, auth_enabled, session_secret, login_limiter
                 outcome = store.revoke(
                     owner, token_id, actor_token_id=device_id,
                     actor_token_proof=request.get(device_token.PROOF_REQUEST_KEY),
-                    include_replacement=device_id is None and version >= api_contract.DEVICE_ENDED_VERSION,
                 )
                 if version < api_contract.ALARM_IDLE_VERSION:
                     del outcome["presence_kept"]

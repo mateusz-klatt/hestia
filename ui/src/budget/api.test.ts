@@ -96,7 +96,8 @@ describe("budget api", () => {
       });
       expect(new Headers(init.headers).get("Content-Type")).toBe("application/json");
       expect(new Headers(init.headers).get("X-Hestia-Expected-Actor")).toBe(OWNER_TAG);
-      expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe(path === "revoke" || path === "list" ? "0.136.0" : null);
+      expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe(
+        { list: "0.136.0", revoke: "0.96.0" }[path] ?? null);
       if (path === "list") expect(init.signal).toBeInstanceOf(AbortSignal);
       else expect(init.signal).toBeUndefined();
     });

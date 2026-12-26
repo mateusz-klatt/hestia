@@ -608,7 +608,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Hindi makagawa ng code sa pagpapares.",
   "budget.devices.revokeError": "Hindi mabawi ang access ng aparato.",
   "budget.devices.ended": "Natapos na ang access",
-  "budget.devices.replacementActive": "Na-renew na ng {device} ang access nito. Aktibo pa rin ang mas bagong access; maaari mo itong bawiin sa listahan.",
   "budget.devices.presenceKept": "Wala nang access sa badyet ang {device}. Kasama pa rin ito sa pagtukoy ng presensya para sa alarma; tagapamahala ng alarma lang ang makakapag-alis nito roon.",
 
   "budget.receipts.title": "Mga resibo at dokumento",

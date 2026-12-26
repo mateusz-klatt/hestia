@@ -606,7 +606,6 @@ const messages: Partial<Messages> = {
   "budget.devices.pairError": "Parkopplingskoden kunde inte skapas.",
   "budget.devices.revokeError": "Enhetens åtkomst kunde inte återkallas.",
   "budget.devices.ended": "Åtkomsten har upphört",
-  "budget.devices.replacementActive": "{device} hade redan förnyat sin åtkomst. Den nyare åtkomsten är fortfarande aktiv; du kan återkalla den i listan.",
   "budget.devices.presenceKept": "{device} har inte längre åtkomst till budgeten. Enheten finns kvar i larmets närvarodetektering; bara en larmadministratör kan ta bort den därifrån.",
 
   "budget.receipts.title": "Kvitton och underlag",
