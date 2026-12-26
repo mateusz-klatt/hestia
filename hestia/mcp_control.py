@@ -170,6 +170,15 @@ def _controller(target_of):
             for op in ops:
                 if not await _recorded(rt, actor, target, op):
                     raise _Refused("command_failed" if sent else "unavailable")
+                # The access may have ended while the alarm was asked or a row was written. The mark is read last:
+                # nothing waits between it and the command.
+                try:
+                    await asyncio.to_thread(_authorize, access, tool.permission, tool.scope)
+                except Exception:
+                    await _recorded(rt, actor, target, op, "cancelled")
+                    if sent:
+                        raise _Refused("command_failed") from None
+                    raise
                 if proxy.assistant_targets(rt).get(target) is not True:  # taken away while the row was written
                     await _recorded(rt, actor, target, op, "cancelled")
                     raise _Refused("command_failed" if sent else "device_not_allowed")

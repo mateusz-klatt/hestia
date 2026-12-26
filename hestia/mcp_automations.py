@@ -488,7 +488,7 @@ def _authorize(access, permission, scope) -> None:
     from . import mcp_tools
 
     with store_sql.authorization_snapshot() as session:
-        credential = mcp_tools._credential(access, scope=scope)
+        credential = mcp_tools._credential(access, scope)
         ingress_credential.verify_ingress_credential(session, credential)
         if permission not in mcp_tools.permissions_in(session, access.username) & credential.mcp_ceiling:
             raise BudgetAccessDenied(403)
@@ -644,6 +644,8 @@ async def _save(access, args, rt, attempt) -> dict:
         merged, changed = _merge(_Known(rt, store.rules), rule, args["patch"])
         if not _switching_off(args["patch"], merged, changed):
             await _verify_alarm_allows(rt, _checked_action_targets(rt, merged.actions))
+            # again: the access may have ended while the alarm was asked
+            await asyncio.to_thread(_authorize, access, CONFIGURE, mcp_oauth.SCOPE_AUTOMATIONS_WRITE)
 
     def change(rules):
         nonlocal result

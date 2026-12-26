@@ -395,6 +395,36 @@ class ControlTests(_Rpc, McpHttpBase):
             self.assertEqual(result["structuredContent"]["error"]["code"], code)
             self.assertEqual((len(self.sent), rows), (written - 1, [None] * written + ["cancelled"]))
 
+    async def test_access_that_ends_during_a_call_stops_the_next_command(self):
+        """Revoked while the row was written: before the first command, and between two."""
+        await self.allow(THERMOSTAT)
+        for written, code in ((1, "unauthorized"), (2, "command_failed")):
+            token = self.sign_in()
+            grant_id = mcp_oauth.authenticate_access(token).grant_id
+            self.sent.clear()
+            real, rows = mcp_control._recorded, []
+
+            async def recorded(rt, actor, target, op, result=None):
+                rows.append(result)
+                if len(rows) == written:
+                    self.assertTrue(mcp_oauth.revoke_grant(grant_id, actor="admin"))
+                return await real(rt, actor, target, op, result)
+
+            with self.subTest(written=written), mock.patch.object(mcp_control, "_recorded", recorded):
+                result = await self.call(DEVICE, {"node": THERMOSTAT, "setpoint": 21}, token=token)
+                self.assertEqual(result["structuredContent"]["error"]["code"], code)
+                self.assertEqual((len(self.sent), rows), (written - 1, [None] * written + ["cancelled"]))
+
+    async def test_access_that_ends_while_the_alarm_is_asked_sends_nothing(self):
+        await self.allow(LAMP)
+        grant_id = mcp_oauth.authenticate_access(self.access_token).grant_id
+
+        async def objection(_rt, _target):
+            self.assertTrue(mcp_oauth.revoke_grant(grant_id, actor="admin"))
+
+        with mock.patch.object(proxy, "_alarm_objection", objection):
+            await self.refused("unauthorized")
+
     async def test_the_limit_per_hour(self):
         await self.allow(LAMP)
         with mock.patch.object(mcp_control, "COMMAND_LIMIT", 2):

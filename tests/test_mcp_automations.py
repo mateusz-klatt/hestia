@@ -882,6 +882,16 @@ class AssistantTargetTests(_Automations):
         self.assertTrue((await proxy.process_control_op(self.rt, {"op": "automation_set", "rule": rule}))["ok"])
         self.assertEqual(self.rules[EVENING].debounce, 15)
 
+    async def test_access_that_ends_while_the_alarm_is_asked_refuses_the_save(self):
+        grant_id = mcp_oauth.authenticate_access(self.access_token).grant_id
+
+        async def revoke_during_alarm(_rt, _target):
+            self.assertTrue(mcp_oauth.revoke_grant(grant_id, actor="admin"))
+
+        with mock.patch.object(proxy, "_alarm_objection", revoke_during_alarm):
+            await self.refused("unauthorized", EVENING, {"debounce": 12})
+        self.assertEqual(self.rules[EVENING].debounce, 5)
+
 
 class AuditTests(_Automations):
     def rows(self):

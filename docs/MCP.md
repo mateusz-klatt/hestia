@@ -319,8 +319,9 @@ Permissions are re-read on each `tools/list` and `tools/call`, so removing a per
 at once without revoking the grant. Each call re-checks token, grant, client and user liveness in
 the same database snapshot that serves the data, or inside the write transaction of `receipt_add`.
 `device_status` and the automation tools re-check the same right before they read the home or the rules,
-`automation_update` under the lock that every change of a rule takes. The tools that control devices re-check it
-before they send anything.
+`automation_update` under the lock that every change of a rule takes and once more after it asked the alarm. The tools
+that control devices re-check it at the start and before each command. A command that was already handed over is
+finished: an infrared signal waiting for the transmitter is sent, and an unanswered blind command is repeated.
 
 ## Tools
 

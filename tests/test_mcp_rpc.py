@@ -640,8 +640,9 @@ class HelperTests(McpServiceBase):
         client_id, secret = self.new_client()
         body, grant_id = self.tokens(client_id, secret)
         access = mcp_oauth.authenticate_access(body["access_token"])
-        credential = mcp_tools._credential(access, "admin")
+        credential = mcp_tools._credential(access, mcp_oauth.SCOPE_BUDGET, "admin")
         self.assertEqual(credential.mcp_ceiling, {"budget.view", "alarm.view"})
+        self.assertEqual(credential.mcp_scope, mcp_oauth.SCOPE_BUDGET)
         with self.sessions() as session:
             ingress_credential.verify_request_binding(session, "admin", "budget.view")
             with self.assertRaises(BudgetAccessDenied) as raised:
