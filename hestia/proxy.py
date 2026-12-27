@@ -1422,6 +1422,14 @@ async def _flush_household_levels(rt) -> None:
             raise cancelled
 
 
+async def _flush_household_levels_shutdown(rt) -> None:
+    """Best-effort final flush of dirty household-rule levels on scheduler/server stop; never blocks shutdown."""
+    try:
+        await _flush_household_levels(rt)
+    except OSError:
+        log.exception("final household levels save failed at shutdown")
+
+
 async def _autosave(rt, interval: float = AUTOSAVE_SECS) -> None:
     """Periodic flush — saves the registry and the automations store *independently*
     (a failed store flush that restores its `dirty` is retried next tick even when the
@@ -1465,15 +1473,7 @@ async def _inject(rt, frames, source: str = "scheduler", pace: bool = True) -> b
     return True
 
 
-async def _scheduler(rt, now=datetime.datetime.now, interval: float = SCHEDULER_SECS) -> None:
-    """Wall-clock scheduler for time/sun/presence/household automations. Wakes every `interval` seconds
-    (< 60 so each minute is observed at least once; the engine's minute-slot dedup makes the
-    extra ticks idempotent), asks the engine which time/sun rules are due — and, when any
-    `presence` rule exists, reads the DHCP lease file and asks for presence (arrive/leave) edges;
-    when any enabled rule for ``rt.mode`` uses ``household``, reads stored phone presence off-loop
-    and commits rising-edge ``True`` levels only after gateway delivery — then injects actions to
-    the current device session. `now` is injectable so the loop is unit-testable. Survives an inject
-    failure: it logs and waits for the next tick."""
+async def _scheduler_loop(rt, now, interval: float) -> None:
     while True:
         await asyncio.sleep(interval)
         moment = now()
@@ -1498,6 +1498,21 @@ async def _scheduler(rt, now=datetime.datetime.now, interval: float = SCHEDULER_
                 await _flush_household_levels(rt)
             except OSError:
                 pass
+
+
+async def _scheduler(rt, now=datetime.datetime.now, interval: float = SCHEDULER_SECS) -> None:
+    """Wall-clock scheduler for time/sun/presence/household automations. Wakes every `interval` seconds
+    (< 60 so each minute is observed at least once; the engine's minute-slot dedup makes the
+    extra ticks idempotent), asks the engine which time/sun rules are due — and, when any
+    `presence` rule exists, reads the DHCP lease file and asks for presence (arrive/leave) edges;
+    when any enabled rule for ``rt.mode`` uses ``household``, reads stored phone presence off-loop
+    and commits rising-edge ``True`` levels only after gateway delivery — then injects actions to
+    the current device session. `now` is injectable so the loop is unit-testable. Survives an inject
+    failure: it logs and waits for the next tick."""
+    try:
+        await _scheduler_loop(rt, now, interval)
+    finally:
+        await _flush_household_levels_shutdown(rt)
 
 
 async def _apply_global(rt, field: str, value, source: str, *, with_timestamp: bool = False,
@@ -2648,6 +2663,7 @@ async def main() -> None:  # pragma: no cover
             await _persist_store(rt)           # symmetric: don't lose last-interval rule edits
         except OSError:
             log.exception("final automations save failed at shutdown")
+        await _flush_household_levels_shutdown(rt)
         try:
             await _persist_state(rt)           # best-effort last telemetry cache
         except Exception:

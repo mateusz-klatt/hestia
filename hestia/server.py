@@ -236,7 +236,7 @@ def _standalone_session(rt, reader, writer, _config):
 async def main() -> None:  # pragma: no cover
     from .automations import AutomationEngine
     from .proxy import (FLIPPER_ENABLED, IR_QUEUE_MAX, _autosave, _cover_confirm_watcher,
-                        _install_term_handler,
+                        _flush_household_levels_shutdown, _install_term_handler,
                         _ir_worker, _niania_poller, _persist, _persist_state, _persist_store,
                         _scheduler, _sensor433_poller, _shadow_sync_db, _thermostat_poller,
                         _weather_poller, seed_device_state)
@@ -290,6 +290,7 @@ async def main() -> None:  # pragma: no cover
             await _persist_store(rt)           # symmetric: don't lose last-interval rule edits
         except OSError:
             log.exception("final automations save failed at shutdown")
+        await _flush_household_levels_shutdown(rt)
         try:
             await _persist_state(rt)           # best-effort last telemetry cache
         except Exception:

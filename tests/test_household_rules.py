@@ -832,6 +832,109 @@ class HouseholdEngineAsyncAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
             await task
         self.assertFalse(eng._household_levels_dirty)
 
+    async def test_scheduler_cancel_mid_batch_persists_delivered_rule_so_restart_sends_only_remaining(self):
+        """Rule A delivered, rule B waiting in inject, scheduler cancelled at shutdown, restart -> only B is sent."""
+        with tempfile.TemporaryDirectory() as tmp:
+            self.addCleanup(db.reset_engine_cache)
+            db_file, db_engine, sessions = _setup_household_db(tmp, ("alice",))
+            now_epoch = [1_770_000_000.0]
+            wall_now = [datetime.datetime(2026, 3, 10, 10, 0)]
+            with mock.patch.dict(os.environ, {"HESTIA_DB": str(db_file), "HESTIA_PERSIST": "sqlite"}):
+                _enroll_phone(sessions, "alice", "dev-a", now_epoch[0], state="away", reported_at=now_epoch[0])
+                reg_path = Path(tmp) / "reg.json"
+                auto_path = Path(tmp) / "auto.json"
+                rules = [
+                    {
+                        "id": "rule-a",
+                        "trigger": {"type": "household", "state": "occupied"},
+                        "actions": [LAMP_ON],
+                    },
+                    {
+                        "id": "rule-b",
+                        "trigger": {"type": "household", "state": "occupied"},
+                        "actions": [LAMP_OFF],
+                    },
+                ]
+                auto_path.write_text(json.dumps({"schema": 1, "rules": rules}), encoding="utf-8")
+
+                def boot():
+                    r_loaded, s_loaded = store_sql.open_stores(
+                        registry_path=reg_path, automations_path=auto_path, users_path=Path(tmp) / "users.json",
+                    )
+                    eng_loaded = AutomationEngine(s_loaded, wall=lambda: wall_now[0])
+                    rt_loaded = proxy.ProxyRuntime(registry=r_loaded, engine=eng_loaded, mode="proxy")
+                    rt_loaded.audit_engine = db_engine
+                    rt_loaded.alarm_engine = alarm.AlarmEngine(sessions=sessions, clock=lambda: now_epoch[0])
+                    gw_loaded = _FakeGatewaySession(rt_loaded)
+                    rt_loaded.sessions.append(gw_loaded)
+                    return rt_loaded, gw_loaded
+
+                async def run_one_tick(rt_cur):
+                    ticks = 0
+                    done = asyncio.Event()
+
+                    async def one_shot(_delay):
+                        nonlocal ticks
+                        ticks += 1
+                        if ticks == 1:
+                            return
+                        done.set()
+                        await asyncio.Event().wait()
+
+                    with mock.patch("hestia.proxy.asyncio.sleep", side_effect=one_shot):
+                        t = asyncio.create_task(proxy._scheduler(rt_cur, now=lambda: wall_now[0], interval=0.005))
+                        await done.wait()
+                        t.cancel()
+                        await asyncio.gather(t, return_exceptions=True)
+
+                rt1, gw1 = boot()
+                self.addCleanup(rt1.alarm_engine.shutdown)
+
+                # Baseline both rules at False while away.
+                await run_one_tick(rt1)
+                self.assertEqual(gw1.frames, [])
+
+                # Alice reports home: rule-a delivers LAMP_ON, rule-b blocks inside inject, then SIGTERM cancels scheduler.
+                now_epoch[0] += 30
+                _set_phone_report(sessions, "dev-a", "home", now_epoch[0])
+                inject_calls = 0
+                b_waiting = asyncio.Event()
+
+                async def stall_second_inject(_raw):
+                    nonlocal inject_calls
+                    inject_calls += 1
+                    if inject_calls == 2:
+                        b_waiting.set()
+                        await asyncio.Event().wait()
+
+                gw1.on_inject = stall_second_inject
+
+                async def immediate_first_sleep(_delay):
+                    return
+
+                with mock.patch("hestia.proxy.asyncio.sleep", side_effect=immediate_first_sleep):
+                    sched = asyncio.create_task(proxy._scheduler(rt1, now=lambda: wall_now[0], interval=0.005))
+                    await b_waiting.wait()
+                    sched.cancel()
+                    await asyncio.gather(sched, return_exceptions=True)
+                await proxy._persist_store(rt1)
+                await proxy._flush_household_levels_shutdown(rt1)
+                await rt1.alarm_engine.shutdown()
+
+                self.assertEqual(len(gw1.frames), 1)
+                self.assertIs(rt1.state.switches.get(14), True)
+                persisted = store_sql.load_household_levels(engine=db_engine)
+                self.assertIs(persisted["rule-a"][1], True)
+                self.assertIs(persisted["rule-b"][1], False)
+
+                # Restart: rule-a's True level was saved at shutdown, so ONLY rule-b (LAMP_OFF) fires!
+                rt2, gw2 = boot()
+                self.addCleanup(rt2.alarm_engine.shutdown)
+                await run_one_tick(rt2)
+                self.assertEqual(len(gw2.frames), 1)
+                self.assertIs(rt2.state.switches.get(14), False)
+                await rt2.alarm_engine.shutdown()
+
     def test_store_sql_household_level_helpers_edge_cases(self):
         self.assertEqual(store_sql._parse_household_levels(None), {})
         self.assertEqual(store_sql._parse_household_levels("{bad-json"), {})
