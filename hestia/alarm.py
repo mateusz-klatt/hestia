@@ -115,6 +115,7 @@ _AUTO_WAS_ARMED_KEY = "alarm_auto_was_armed"
 MEMBER_MISSING_DELAY_S = 900.0
 _MISSING_DELAY_KEY = "alarm_member_missing_delay"
 _MISSING_ARMED_NOTICE_KEY = "alarm_member_missing_armed_notice"
+_MISSING_ARMED_MEMBERS_KEY = "alarm_member_missing_armed_members"
 _STALE_REACHED_KEY = "alarm_auto_stale_reached"
 _ARMED_AT_KEY = "alarm_armed_at"
 _ARMING_ORDER_KEY = "alarm_arming_order"
@@ -930,7 +931,20 @@ def credential_ends_at(token) -> float:
     return min(token.expires_at, token.hard_expires_at)
 
 
-def device_payload(row: AlarmPresence, token, platform: "str | None", now: float, silent_s: int) -> dict:
+def credential_replaced(row: AlarmPresence, token, others) -> bool:
+    """Whether a newer credential serves the same phone: the same member and name, and the old one is quiet since.
+    Two phones can share a name, but then both report."""
+    return any(
+        other_row.username == row.username and other.device_name == token.device_name
+        and other.created_at > token.created_at
+        and (row.reported_at is None or row.reported_at < other.created_at)
+        for other_row, other in others
+    )
+
+
+def device_payload(
+    row: AlarmPresence, token, platform: "str | None", now: float, silent_s: int, *, replaced: bool = False,
+) -> dict:
     ends_at = credential_ends_at(token)
     return {
         "device_id": row.device_id,
@@ -942,7 +956,7 @@ def device_payload(row: AlarmPresence, token, platform: "str | None", now: float
         "enrolled_at": token.created_at,
         "silent": device_inactive(row, token, now, silent_s),
         "credential_ends_at": ends_at,
-        "credential_ending": ends_at - now <= max(CREDENTIAL_WARNING_DAYS) * 86400,
+        "credential_ending": not replaced and ends_at - now <= max(CREDENTIAL_WARNING_DAYS) * 86400,
     }
 
 
@@ -960,6 +974,12 @@ class _Observation(NamedTuple):
     wall_time: float
     monotonic_time: float
     order: int
+
+
+def _uncounted_audit_id(session, username: str) -> "int | None":
+    return session.scalar(
+        select(func.max(Audit.id)).where(Audit.action == AUDIT_MEMBER_UNCOUNTED, Audit.target == username)
+    )
 
 
 class AlarmEngine:
@@ -1320,7 +1340,7 @@ class AlarmEngine:
                 del delayed[username]
         noted: dict[str, str | None] = {}
         new = []
-        armed_delayed = False
+        armed_delayed: set[str] = set()
         for member in occ["uncounted_members"]:
             username, status = member["username"], member["status"]
             if status == MEMBER_NEVER_COUNTED:
@@ -1336,7 +1356,7 @@ class AlarmEngine:
                         del delayed[username]
                     elif armed or blocked is not None or now >= delayed[username]:
                         if armed and not auto:
-                            armed_delayed = True
+                            armed_delayed.add(username)
                         del delayed[username]
                     else:
                         if delayed[username] - now > MEMBER_MISSING_DELAY_S:
@@ -1344,31 +1364,61 @@ class AlarmEngine:
                         continue
                 new.append(username)
         unsent = session.get(AppMeta, _NOTICE_KEYS[PUSH_MEMBER_MISSING])
+        current_unsent = None if unsent is None else unsent.value
         armed_notice_row = session.get(AppMeta, _MISSING_ARMED_NOTICE_KEY)
-        armed_notice = None if armed_notice_row is None else armed_notice_row.value
-        armed_notice_set = False
+        armed_notice_before = None if armed_notice_row is None else armed_notice_row.value
+        armed_members_row = session.get(AppMeta, _MISSING_ARMED_MEMBERS_KEY)
+        armed_members_before = None if armed_members_row is None else json.loads(armed_members_row.value)
+        if current_unsent is not None and armed_members_before is not None and (
+            armed_members_before[0] == current_unsent or armed_notice_before == armed_members_before[0]
+        ):
+            prior_armed = {
+                name for name, saved_id in armed_members_before[1]
+                if noted.get(name) == current_unsent and _uncounted_audit_id(session, name) == saved_id
+            }
+        elif current_unsent is not None and armed_notice_before == current_unsent:
+            prior_armed = {name for name, notice in noted.items() if notice == current_unsent}
+        else:
+            prior_armed = set()
+        armed_missing = prior_armed | armed_delayed
         if not auto and not armed_delayed:
             noted.update(dict.fromkeys(new, ""))
         elif blocked is not None:
             noted.update(dict.fromkeys(new, blocked))
         elif new and tell:
             # It also tells of those whose notice is still unsent.
-            waiting = [] if unsent is None else [name for name, notice in noted.items() if notice == unsent.value]
-            notice = self._queue_notice(session, PUSH_MEMBER_MISSING)
-            noted.update(dict.fromkeys([*new, *waiting], notice))
-            if armed_delayed:
-                session.merge(AppMeta(key=_MISSING_ARMED_NOTICE_KEY, value=notice))
-                armed_notice = notice
-                armed_notice_set = True
+            waiting = [
+                name for name, notice in noted.items()
+                if current_unsent is not None and notice == current_unsent and (auto or name in armed_missing)
+            ]
+            current_unsent = self._queue_notice(session, PUSH_MEMBER_MISSING)
+            noted.update(dict.fromkeys([*new, *waiting], current_unsent))
+            unsent = session.get(AppMeta, _NOTICE_KEYS[PUSH_MEMBER_MISSING])
         keep_unsent = (
-            unsent is not None
-            and (auto or (armed and unsent.value == armed_notice))
-            and unsent.value in noted.values()
+            current_unsent is not None
+            and (auto or (armed and any(noted.get(name) == current_unsent for name in armed_missing)))
+            and current_unsent in noted.values()
         )
         if unsent is not None and not keep_unsent:
             session.delete(unsent)
-        if not armed_notice_set and armed_notice_row is not None and not keep_unsent:
-            session.delete(armed_notice_row)
+            current_unsent = None
+        armed_after = sorted(
+            [name, _uncounted_audit_id(session, name)]
+            for name in armed_missing
+            if current_unsent is not None and noted.get(name) == current_unsent
+        )
+        armed_notice_after = current_unsent if armed_after else None
+        if armed_notice_after != armed_notice_before:
+            if armed_notice_after is not None:
+                session.merge(AppMeta(key=_MISSING_ARMED_NOTICE_KEY, value=armed_notice_after))
+            else:
+                session.delete(armed_notice_row)
+        armed_members_after = [current_unsent, armed_after] if armed_after else None
+        if armed_members_after != armed_members_before:
+            if armed_members_after is not None:
+                session.merge(AppMeta(key=_MISSING_ARMED_MEMBERS_KEY, value=json.dumps(armed_members_after)))
+            else:
+                session.delete(armed_members_row)
         if delayed != delayed_before:
             if delayed:
                 session.merge(AppMeta(key=_MISSING_DELAY_KEY, value=json.dumps(delayed)))
@@ -1442,6 +1492,10 @@ class AlarmEngine:
             deleted = session.execute(
                 delete(AppMeta).where(AppMeta.key == _NOTICE_KEYS[target], AppMeta.value == notice)
             ).rowcount
+            if target == PUSH_MEMBER_MISSING and deleted:
+                session.execute(
+                    delete(AppMeta).where(AppMeta.key.in_((_MISSING_ARMED_NOTICE_KEY, _MISSING_ARMED_MEMBERS_KEY)))
+                )
             if target == PUSH_AUTO_STALE and reached and deleted:
                 noted_row = session.get(AppMeta, _STALE_NOTED_KEY)
                 live = set(json.loads(noted_row.value)[0].values()) if noted_row is not None else set()
@@ -1497,6 +1551,8 @@ class AlarmEngine:
 
     def list_devices(self) -> dict:
         """Read enrollments, including silent devices, from one snapshot."""
+        from .budget.device_token import _issued_mask
+
         now = self._clock()
         with self._factory().begin() as session:
             session.execute(text("BEGIN"))
@@ -1510,12 +1566,20 @@ class AlarmEngine:
                 .limit(1)
                 .scalar_subquery()
             )
+            rows = list(session.execute(
+                _presence_enrollments(phase).add_columns(platform)
+                .order_by(AlarmPresence.username, AlarmPresence.device_id)
+            ))
+            reporting = [
+                (row, token) for row, token, _platform_name in rows
+                if device_token_live(token, now) and PERMISSION_REPORT in _issued_mask(token)
+            ]
             devices = [
-                device_payload(row, token, platform_name, now, silent_s)
-                for row, token, platform_name in session.execute(
-                    _presence_enrollments(phase).add_columns(platform)
-                    .order_by(AlarmPresence.username, AlarmPresence.device_id)
+                device_payload(
+                    row, token, platform_name, now, silent_s,
+                    replaced=credential_replaced(row, token, reporting),
                 )
+                for row, token, platform_name in rows
             ]
         return {"devices": devices, "silent_device_threshold_s": silent_s}
 
@@ -1528,21 +1592,26 @@ class AlarmEngine:
             session.execute(text("BEGIN"))
             silent_s = session.scalar(select(AlarmSettings.silent_device_threshold_s)) or DEFAULT_SILENT_DEVICE_S
             phase = authz.require_supported_policy_phase(session)
-            devices = []
-            for row, token in session.execute(
+            rows = list(session.execute(
                 _presence_enrollments(phase).where(AlarmPresence.username == username)
                 .order_by(AlarmPresence.device_id)
-            ):
+            ))
+            reporting = [
+                (row, token) for row, token in rows
+                if device_token_live(token, now) and PERMISSION_REPORT in _issued_mask(token)
+            ]
+            devices = []
+            for row, token in rows:
                 ends_at = credential_ends_at(token)
+                live = device_token_live(token, now) and PERMISSION_REPORT in _issued_mask(token)
                 devices.append({
                     "device_name": token.device_name,
-                    "counted": (
-                        device_token_live(token, now)
-                        and PERMISSION_REPORT in _issued_mask(token)
-                        and not device_inactive(row, token, now, silent_s)
-                    ),
+                    "counted": live and not device_inactive(row, token, now, silent_s),
                     "credential_ends_at": ends_at,
-                    "credential_ending": ends_at - now <= max(CREDENTIAL_WARNING_DAYS) * 86400,
+                    "credential_ending": (
+                        not credential_replaced(row, token, reporting)
+                        and ends_at - now <= max(CREDENTIAL_WARNING_DAYS) * 86400
+                    ),
                 })
         return {"own_only": True, "devices": devices}
 

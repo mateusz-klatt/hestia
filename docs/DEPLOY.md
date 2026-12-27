@@ -159,8 +159,8 @@ The same managers get three more notices, also without names, sent and retried l
   is `presence_stale_s` old. It is sent while nobody counted is known to be home, also when the last phone that reported
   goes quiet at home and Auto mode had not armed the alarm: nobody can tell then whether the home is empty. So it can
   also reach a person who is at home with a phone that is off. One for each silence, until that phone reports again;
-  phones that go quiet one after the other are told one by one. It is not sent while `auto_blocked` has already told of the same unarmed home. The alarm stays idle,
-  so arm it by hand if nobody is home.
+  phones that go quiet one after the other are told one by one. It is not sent while `auto_blocked` has already told
+  of the same unarmed home. The alarm stays idle, so arm it by hand if nobody is home.
 
 A phone's credential ends 180 days after pairing (or 90 days after its last use, whichever comes first). `credential_ending` warns of that
 21 days before and again 3 days before, in every mode. The person signs in again in the app, then unpairs the phone
@@ -170,8 +170,10 @@ the person signed in before a budget owner revoked one of their phones; then the
 it keeps the 180-day limit and moves only the 90 days of inactivity, up to that limit. Both warnings use the same text, which asks for that
 at once and names no period. The warning goes to the phones of the member
 whose phone it is. If none of them gets alerts, it goes to the alarm managers, without a name. If the phone is silent
-and managers were not reached by `auto_stale`, it goes straight to the managers (falling back to the member if no
-manager gets alerts). On the final stage (3 days), if the member's phones cannot be reached for 24 hours, the warning is
+and managers were not reached by an undropped `auto_stale` for that member, it goes straight to the managers (falling
+back to the member if no manager gets alerts); an undropped `auto_stale` holds back silent warnings for all of that
+member's phones, whereas a dropped one does not, so a manager reached before the drop can receive both. On the final
+stage (3 days), if the member's phones cannot be reached for 24 hours, the warning is
 sent to the managers too while keeping the member retries alive (with separate progress and told records for member and
 managers). With nobody to tell, it waits. If it goes to the managers after all, or back to the member, the tries start
 anew. Each is sent once per stage for a credential, and retried like the other notices. There is none if the member has
