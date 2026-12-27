@@ -198,10 +198,15 @@ class HouseholdPresenceEvaluationTests(unittest.TestCase):
     def test_two_person_transitions_unknown_stale_uncounted_and_mode_hold_independence(self):
         eng = alarm.AlarmEngine(sessions=self.sessions, clock=lambda: self.now)
         self.addCleanup(lambda: asyncio.run(eng.shutdown()))
-        # Only alice has a phone; bob has no counted phone yet.
+        # Only alice has a phone; bob is eligible (has presence.report) but NEVER enrolled a phone
+        # (no AlarmHouseholdMember row) -> bob does not block "empty"!
         _enroll_phone(self.sessions, "alice", "dev-a", self.now, state="away", reported_at=self.now - 10)
+        self.assertEqual(eng.household_presence(), alarm.HOUSEHOLD_EMPTY)
+        # Once bob gets an AlarmHouseholdMember row (enrolled at least once, not left out, no counted phone),
+        # household presence becomes "unknown" while alice is away, and "occupied" once alice reports home.
+        with self.sessions.begin() as session:
+            session.add(db.AlarmHouseholdMember(username="bob", held=False, left_out_by=None, left_out_at=None))
         self.assertEqual(eng.household_presence(), alarm.HOUSEHOLD_UNKNOWN)
-        # Once alice reports home, household is occupied even while bob is uncounted.
         _set_phone_report(self.sessions, "dev-a", "home", self.now - 5)
         self.assertEqual(eng.household_presence(), alarm.HOUSEHOLD_OCCUPIED)
 
@@ -220,26 +225,30 @@ class HouseholdPresenceEvaluationTests(unittest.TestCase):
         _set_phone_report(self.sessions, "dev-a", "home", self.now - 2)
         self.assertEqual(eng.household_presence(), alarm.HOUSEHOLD_OCCUPIED)
 
-        # Alarm mode (armed / disarmed / auto), held, and left_out must NOT change household_presence,
-        # and household_presence must NOT write or delete withdrawn rows.
+        # Former member who lost their phone (not left out, even when held=True) makes presence "unknown"
+        # across all alarm modes (disarmed / armed / auto), and household_presence never writes or deletes rows.
         _set_phone_report(self.sessions, "dev-a", "away", self.now - 2)
         with self.sessions.begin() as session:
             tok_b = session.get(db.BudgetReceiptDeviceToken, "dev-b")
             tok_b.revoked_at = self.now - 1
-            session.add(
-                db.AlarmHouseholdMember(
-                    username="bob", held=True, left_out_by="alice", left_out_at=self.now - 1,
-                )
-            )
+            member_b = session.get(db.AlarmHouseholdMember, "bob")
+            member_b.held = True
+            member_b.left_out_by = None
+            member_b.left_out_at = None
             session.merge(db.AlarmMode(id=1, mode=alarm.MODE_DISARMED, set_by="alice", set_at=self.now))
-        # Alarm auto/armed/disarmed or left-out/held would treat bob as non-blocking, but whole-household
-        # presence sees an eligible member without a counted phone -> unknown, and leaves AlarmPresence intact.
         for mode in (alarm.MODE_DISARMED, alarm.MODE_ARMED, alarm.MODE_AUTO):
             with self.sessions.begin() as session:
                 session.get(db.AlarmMode, 1).mode = mode
             self.assertEqual(eng.household_presence(), alarm.HOUSEHOLD_UNKNOWN)
         with self.sessions() as session:
             self.assertIsNotNone(session.get(db.AlarmPresence, "dev-b"))  # strictly read-only
+
+        # Once a manager explicitly leaves bob out (left_out_by set), bob no longer blocks "empty".
+        with self.sessions.begin() as session:
+            member_b = session.get(db.AlarmHouseholdMember, "bob")
+            member_b.left_out_by = "alice"
+            member_b.left_out_at = self.now - 1
+        self.assertEqual(eng.household_presence(), alarm.HOUSEHOLD_EMPTY)
 
 
 class HouseholdGrammarAndEngineUnitTests(unittest.TestCase):
@@ -662,6 +671,59 @@ class HouseholdEngineAsyncAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(store_sql.save_household_levels(stale_snapshot, engine=db_engine))
                 self.assertEqual(store_sql.load_household_levels(engine=db_engine), {})
 
+                # Editing ONLY actions during inject (LAMP_ON -> LAMP_OFF) preserves timing hash -> commits True
+                # level & _last_fired so ON is sent once and the next tick in the same window does NOT send OFF!
+                edit_on = {
+                    "id": "edit-in-flight",
+                    "trigger": {"type": "household", "state": "occupied"},
+                    "conditions": [DAY_WINDOW],
+                    "actions": [LAMP_ON],
+                }
+                edit_off = {**edit_on, "actions": [LAMP_OFF]}
+                await proxy._control_automation_set(rt, {"op": "automation_set", "rule": edit_on})
+                eng.set_household_state("empty")
+                await eng.run_household(rt, wall[0], proxy._inject)  # baseline False
+                eng.set_household_state("occupied")
+                gw.frames.clear()
+
+                async def swap_actions_during_inject(_raw):
+                    gw.on_inject = None
+                    await proxy._control_automation_set(rt, {"op": "automation_set", "rule": edit_off})
+
+                gw.on_inject = swap_actions_during_inject
+                await eng.run_household(rt, wall[0], proxy._inject)
+                self.assertEqual(len(gw.frames), 1)
+                self.assertIs(rt.state.switches.get(14), True)
+                self.assertEqual(
+                    eng._household_levels["edit-in-flight"],
+                    (household_timing_hash(store.rules["edit-in-flight"]), True),
+                )
+                gw.frames.clear()
+                # Next tick in the same window with occupied MUST NOT fire LAMP_OFF!
+                await eng.run_household(rt, wall[0], proxy._inject)
+                self.assertEqual(gw.frames, [])
+                self.assertIs(rt.state.switches.get(14), True)
+
+                # Conversely, editing trigger (changing timing hash) during inject leaves the new rule clean (no stale True).
+                eng.set_household_state("empty")
+                await eng.run_household(rt, wall[0], proxy._inject)  # level -> False
+                eng.set_household_state("occupied")
+
+                async def swap_trigger_during_inject(_raw):
+                    gw.on_inject = None
+                    await proxy._control_automation_set(
+                        rt,
+                        {
+                            "op": "automation_set",
+                            "rule": {**edit_off, "trigger": {"type": "household", "state": "empty"}},
+                        },
+                    )
+
+                gw.on_inject = swap_trigger_during_inject
+                await eng.run_household(rt, wall[0], proxy._inject)
+                self.assertNotIn("edit-in-flight", eng._household_levels)
+                await proxy._control_automation_delete(rt, {"op": "automation_delete", "id": "edit-in-flight"})
+
     async def test_inactive_partial_error_and_non_window_condition_branches(self):
         store = AutomationStore("unused.json")
         eng = AutomationEngine(store)
@@ -734,10 +796,13 @@ class HouseholdEngineAsyncAndSchedulerTests(unittest.IsolatedAsyncioTestCase):
         await proxy._flush_household_levels(rt)
         self.assertFalse(eng._household_levels_dirty)
         store.rules.clear()
+        eng.set_household_state("occupied")
         sched_idle = asyncio.create_task(proxy._scheduler(rt, interval=0.005))
         await asyncio.sleep(0.02)
         sched_idle.cancel()
         await asyncio.gather(sched_idle, return_exceptions=True)
+        # When no enabled rule for rt.mode uses household, _scheduler resets _household_state to "unknown".
+        self.assertEqual(eng._household_state, "unknown")
         store.rules["r1"] = r1
 
         # Second waiter seeing dirty already cleared after acquiring save_lock.
@@ -926,6 +991,16 @@ class HouseholdWebPrivacyAndPermissionsTests(unittest.IsolatedAsyncioTestCase):
         disc_body = await disc.json()
         self.assertNotIn("household", disc_body)
         self.assertNotIn("household", disc_body["globals"])
+        self.assertIn("household", disc_body["rule_vocab"]["trigger_types"])
+        self.assertEqual(disc_body["rule_vocab"]["household_states"], ["occupied", "empty"])
+
+        # Legacy 0.62.0 discovery omits household from rule_vocab so an unrefreshed 2.5.0 tab stays compatible.
+        legacy_hdrs = {**self._headers("auditor"), "X-Hestia-Contract-Version": "0.62.0"}
+        disc_legacy = await (await self.client.get("/api/discovery", headers=legacy_hdrs)).json()
+        self.assertNotIn("household", disc_legacy["rule_vocab"]["trigger_types"])
+        self.assertNotIn("household", disc_legacy["rule_vocab"]["condition_types"])
+        self.assertNotIn("household_states", disc_legacy["rule_vocab"])
+        self.assertNotIn("household_trigger_states", disc_legacy["rule_vocab"])
 
         # 2) configurer (has ioc.configure, lacks alarm.view) sees only plain-rule on GET /api/automations.
         res_cfg = await self.client.get("/api/automations", headers=self._headers("configurer"))
@@ -1076,11 +1151,11 @@ class HouseholdWebPrivacyAndPermissionsTests(unittest.IsolatedAsyncioTestCase):
                 check_session=lambda _s: (_ for _ in ()).throw(PermissionError("auth_forbidden")),
             )
 
-        # _request_may_view_presence and _audit_feed auth-off, anonymous, and JSON-mode branches.
+        # _request_may_view_presence and _audit_feed auth-off, anonymous (fail-closed when auth is on), and JSON-mode branches.
         with mock.patch.object(web, "_AUTH_ENABLED", False):
             self.assertTrue(await web._request_may_view_presence({}))
             self.assertEqual((await self.client.get("/api/audit")).status, 200)
-        self.assertTrue(await web._request_may_view_presence({}))
+        self.assertFalse(await web._request_may_view_presence({}))
         with mock.patch.dict(os.environ, {"HESTIA_PERSIST": "json"}):
             self.assertTrue(await web._request_may_view_presence({web._USER_KEY: "u", web._ROLE_KEY: "admin"}))
             self.assertFalse(await web._request_may_view_presence({web._USER_KEY: "u", web._ROLE_KEY: "operator"}))

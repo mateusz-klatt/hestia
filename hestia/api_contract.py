@@ -407,6 +407,9 @@ _HOUSEHOLD_RULES_NOTE = (
     "(trigger or condition type household) also require alarm.view.")
 _AUDIT_HOUSEHOLD_NOTE = (
     f" From {HOUSEHOLD_RULES_VERSION_LABEL}, audit rows of household-presence automations require alarm.view.")
+_DISCOVERY_HOUSEHOLD_VOCAB_NOTE = (
+    f" From {HOUSEHOLD_RULES_VERSION_LABEL}, rule_vocab also includes the household trigger and condition types"
+    " and their state lists.")
 _AUTOMATION_VERSION_DESC = (
     "An opaque digest of the rule, for expected_version. Omitted before "
     f"{AUTOMATION_VERSION_VERSION_LABEL} in X-Hestia-Contract-Version.")
@@ -6478,6 +6481,11 @@ def build_openapi() -> dict:
         "description": globals_contract_desc,
         "schema": contract_version_schema,
     }
+    discovery_contract_header = {
+        "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
+        "description": globals_contract_desc + _DISCOVERY_HOUSEHOLD_VOCAB_NOTE,
+        "schema": contract_version_schema,
+    }
     globals_contract_query = {
         "name": "contract_version", "in": "query", "required": False,
         "description": globals_contract_desc,
@@ -7307,7 +7315,7 @@ def build_openapi() -> dict:
                     "operationId": "discovery",
                     "summary": "The full dashboard snapshot (devices + globals + klima + rule grammar)",
                     "description": "Requires the viewer role. The primary read a client polls/refetches.",
-                    "parameters": [globals_contract_header],
+                    "parameters": [discovery_contract_header],
                     "responses": {
                         "200": {
                             "description": "the current snapshot",

@@ -869,22 +869,33 @@ def effective_armed(mode: str, household: str) -> bool:
 
 
 def household_presence(session, now: float) -> str:
-    """Whole-household presence from stored phone reports, without writing or applying alarm holds/left-out.
+    """Whole-household presence from stored phone reports, without writing or applying alarm mode/holds.
 
     - ``occupied``: at least one counted household member has a fresh ``home`` report.
-    - ``empty``: every eligible household member has a counted phone and every counted member has a fresh ``away`` report.
-    - ``unknown``: otherwise (no eligible members, an eligible member lacks a counted phone, or any member is unknown).
+    - ``empty``: at least one household member is counted, every counted member has a fresh ``away`` report,
+      and no eligible uncounted member has an ``AlarmHouseholdMember`` row with ``left_out_by`` unset.
+    - ``unknown``: otherwise (no counted members, an eligible non-left-out member who previously enrolled lacks
+      a counted phone, or any counted member is unknown).
     """
     settings = session.get(AlarmSettings, 1)
     occ = AlarmEngine._evaluate_occupancy(session, now, settings, lambda _row: None)
     if any(member["presence"] == STATE_HOME for member in occ["members"]):
         return HOUSEHOLD_OCCUPIED
-    phase = authz.require_supported_policy_phase(session)
-    eligible = set(session.scalars(select(User.username).where(household_member_clause(phase))))
     counted = {member["username"] for member in occ["members"]}
-    if eligible and counted == eligible and all(member["presence"] == STATE_AWAY for member in occ["members"]):
-        return HOUSEHOLD_EMPTY
-    return HOUSEHOLD_UNKNOWN
+    if not counted or not all(member["presence"] == STATE_AWAY for member in occ["members"]):
+        return HOUSEHOLD_UNKNOWN
+    phase = authz.require_supported_policy_phase(session)
+    missing_member = session.scalar(
+        select(User.username)
+        .join(AlarmHouseholdMember, AlarmHouseholdMember.username == User.username)
+        .where(
+            household_member_clause(phase),
+            AlarmHouseholdMember.left_out_by.is_(None),
+            User.username.not_in(counted),
+        )
+        .limit(1)
+    )
+    return HOUSEHOLD_UNKNOWN if missing_member is not None else HOUSEHOLD_EMPTY
 
 
 def auto_idle_reason(mode: str, occupancy: Mapping[str, object]) -> "str | None":

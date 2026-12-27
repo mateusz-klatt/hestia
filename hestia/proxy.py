@@ -1485,6 +1485,8 @@ async def _scheduler(rt, now=datetime.datetime.now, interval: float = SCHEDULER_
                 if alarm_eng is not None else "unknown"
             )
             rt.engine.set_household_state(h_state)
+        else:
+            rt.engine.set_household_state("unknown")
         frames = rt.engine.on_time(rt, moment)
         if rt.engine.has_presence_rules():          # skip the lease read entirely when unused
             frames += rt.engine.on_presence(rt, read_present_macs(LEASES_PATH, moment.timestamp()))

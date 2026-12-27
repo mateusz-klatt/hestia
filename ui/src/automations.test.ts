@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Rule, RuleResult, Trigger } from "./api/types";
 import { renderAutomations, trigSummary, type AutomationsDeps } from "./automations";
+import { loadLocale } from "./i18n";
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -66,6 +67,17 @@ describe("trigSummary", () => {
       expect(trigSummary(t)).toBe(expected);
     });
   }
+
+  it("localizes household trigger states in non-English locales", async () => {
+    await loadLocale("pl");
+    try {
+      expect(trigSummary({ type: "household", state: "occupied" })).toBe("domownicy: obecni");
+      expect(trigSummary({ type: "household", state: "empty" })).toBe("domownicy: poza domem");
+      expect(trigSummary({ type: "household", state: "any" })).toBe("domownicy: dowolny");
+    } finally {
+      await loadLocale("en");
+    }
+  });
 });
 
 /** A click; a checkbox outside the document doesn't report its change by itself. */

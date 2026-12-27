@@ -65,14 +65,14 @@ describe("fetchDiscovery", () => {
     vi.unstubAllGlobals();
   });
 
-  it("returns the parsed payload on a 2xx response and sends the 0.62.0 contract header", async () => {
+  it("returns the parsed payload on a 2xx response and sends the 0.137.0 contract header", async () => {
     const calls: (RequestInit | undefined)[] = [];
     vi.stubGlobal("fetch", (_url: URL, init?: RequestInit) => {
       calls.push(init);
       return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ devices: {} }) });
     });
     expect(await fetchDiscovery()).toEqual({ devices: {} });
-    expect(new Headers(calls[0]?.headers).get("X-Hestia-Contract-Version")).toBe("0.62.0");
+    expect(new Headers(calls[0]?.headers).get("X-Hestia-Contract-Version")).toBe("0.137.0");
   });
 
   it("retries once without the contract header when an older server rejects it with 400", async () => {
@@ -94,7 +94,7 @@ describe("fetchDiscovery", () => {
     });
     expect(await fetchDiscovery()).toEqual({ devices: {} });
     expect(calls).toHaveLength(2);
-    expect(new Headers(calls[0]?.headers).get("X-Hestia-Contract-Version")).toBe("0.62.0");
+    expect(new Headers(calls[0]?.headers).get("X-Hestia-Contract-Version")).toBe("0.137.0");
     expect(calls[1]).toBeUndefined();
   });
 

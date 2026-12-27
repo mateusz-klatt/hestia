@@ -99,22 +99,28 @@ _HOUSEHOLD_TRIGGER_STATES = ("occupied", "empty", "any")
 HOUSEHOLD_AUDIT_DETAIL = "household"
 
 
-def rule_vocab() -> dict:
+def rule_vocab(*, include_household: bool = True) -> dict:
     """The rule grammar the dashboard's guided form builds its dropdowns from — sourced from this
     module's own validation constants so the form can't silently drift from ``Rule.from_dict`` (a test
-    pins it). ``state_fields`` maps each field → whether it is GLOBAL (node-less → the form omits node)."""
-    return {
-        "trigger_types": list(_TRIGGER_TYPES),
+    pins it). ``state_fields`` maps each field → whether it is GLOBAL (node-less → the form omits node).
+    ``include_household=False`` emits the pre-0.137.0 8-key shape so an unrefreshed 2.5.0 web tab does
+    not receive ``"household"`` in ``trigger_types`` and misrender it via its fallback ``cron`` branch."""
+    trigger_types = [t for t in _TRIGGER_TYPES if include_household or t != "household"]
+    condition_types = [c for c in _CONDITION_TYPES if include_household or c != "household"]
+    vocab = {
+        "trigger_types": trigger_types,
         "state_fields": {f: (_STATE_FIELD_ATTRS[f] is _GLOBAL) for f in sorted(_VALID_STATE_FIELDS)},
         "cmp_ops": sorted(_OPS_CMP),
         "frame_action_ops": sorted(_FRAME_ACTION_OPS),
         "modes": sorted(_VALID_MODES),
         "sun_events": list(_SUN_EVENTS),
         "presence_events": list(_PRESENCE_EVENTS),
-        "condition_types": list(_CONDITION_TYPES),
-        "household_states": list(_HOUSEHOLD_STATES),
-        "household_trigger_states": list(_HOUSEHOLD_TRIGGER_STATES),
+        "condition_types": condition_types,
     }
+    if include_household:
+        vocab["household_states"] = list(_HOUSEHOLD_STATES)
+        vocab["household_trigger_states"] = list(_HOUSEHOLD_TRIGGER_STATES)
+    return vocab
 
 
 def _is_number(value) -> bool:
@@ -1049,7 +1055,8 @@ class AutomationEngine:
             if not delivered:
                 continue
             self._commit_household_outcomes(rt, rule, outcomes)
-            if self.store.rules.get(rule.id) is rule:
+            live = self.store.rules.get(rule.id)
+            if live is not None and household_timing_hash(live) == thash:
                 self._last_fired[rule.id] = now_mono
                 self._set_household_level(rule.id, thash, True)
 

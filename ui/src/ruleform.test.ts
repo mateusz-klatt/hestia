@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import type { DeviceInfo, Klima, Rule, RuleVocab } from "./api/types";
 import { device, ruleVocab } from "./fixtures";
-import { coerce, num, parseNode, reconstructionBlocker, renderRuleForm } from "./ruleform";
+import { loadLocale } from "./i18n";
+import { coerce, householdStateLabel, num, parseNode, reconstructionBlocker, renderRuleForm } from "./ruleform";
 import type { RuleFormHandle } from "./ruleform";
 
 // ---- pure helpers ---------------------------------------------------------
@@ -928,6 +929,59 @@ describe("renderRuleForm — Edit round-trip (loadRule)", () => {
     f.build();
     expect(f.rule().trigger).toEqual({ type: "household", state: "empty" });
     expect(f.rule().conditions).toEqual([{ type: "household", state: "occupied" }]);
+    expect(householdStateLabel("custom")).toBe("custom");
+  });
+
+  it("localizes household state option labels while keeping wire option values", async () => {
+    await loadLocale("pl");
+    try {
+      const f = mkForm();
+      const trigType = f.control("wyzwalacz") as HTMLSelectElement;
+      setSelect(trigType, "household");
+      const trigFields = trigType.parentElement?.nextElementSibling;
+      if (!(trigFields instanceof HTMLElement)) throw new Error("no trigger fields");
+      const trigSelect = firstSelect(trigFields);
+      expect([...trigSelect.querySelectorAll("option")].map((o) => [o.value, o.textContent])).toEqual([
+        ["occupied", "obecni"],
+        ["empty", "poza domem"],
+        ["any", "dowolny"],
+      ]);
+      [...f.box.querySelectorAll("button")].find((b) => b.textContent === "+ obecność domowników")?.click();
+      const condSelect = firstSelect(f.rows("warunki: "));
+      expect([...condSelect.querySelectorAll("option")].map((o) => [o.value, o.textContent])).toEqual([
+        ["occupied", "obecni"],
+        ["empty", "poza domem"],
+      ]);
+      setSelect(trigSelect, "empty");
+      setSelect(condSelect, "occupied");
+      (f.control("id") as HTMLInputElement).value = "lampa-pl";
+      const actRow = f.rows("akcje: ");
+      setSelect(firstSelect(actRow), "switch");
+      setInput(actRow, "węzeł", "14");
+      [...f.box.querySelectorAll("button")].find((b) => b.textContent === "Zbuduj JSON")?.click();
+      expect(f.rule().trigger).toEqual({ type: "household", state: "empty" });
+      expect(f.rule().conditions).toEqual([{ type: "household", state: "occupied" }]);
+    } finally {
+      await loadLocale("en");
+    }
+  });
+
+  it("hides + household and sends household rules to raw-only when connected to a pre-0.137.0 server vocab", () => {
+    const base = ruleVocab();
+    const legacyVocab: RuleVocab = {
+      trigger_types: base.trigger_types.filter((t) => t !== "household"),
+      state_fields: base.state_fields,
+      cmp_ops: base.cmp_ops,
+      frame_action_ops: base.frame_action_ops,
+      modes: base.modes,
+      sun_events: base.sun_events,
+      presence_events: base.presence_events,
+      condition_types: base.condition_types.filter((c) => c !== "household"),
+    };
+    const f = mkForm({ vocab: legacyVocab });
+    expect([...f.box.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("+ household");
+    expect(f.handle.loadRule(makeRule({ trigger: { type: "household", state: "occupied" } })).mode).toBe("raw-only");
+    expect(f.handle.loadRule(makeRule({ conditions: [{ type: "household", state: "empty" }] })).mode).toBe("raw-only");
   });
 });
 

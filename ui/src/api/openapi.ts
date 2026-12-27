@@ -25188,7 +25188,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Negotiate crib_humidity and opt-in crib_battery_ok (present only when HESTIA_RTL433_BATTERY_WARN is enabled) on Globals / GlobalsPatch starting at 0.62.0. Earlier versions or an omitted version omit those keys entirely. */
+                /** @description Negotiate crib_humidity and opt-in crib_battery_ok (present only when HESTIA_RTL433_BATTERY_WARN is enabled) on Globals / GlobalsPatch starting at 0.62.0. Earlier versions or an omitted version omit those keys entirely. From 0.137.0, rule_vocab also includes the household trigger and condition types and their state lists. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

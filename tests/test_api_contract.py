@@ -78,6 +78,9 @@ class OpenApiArtifactTests(unittest.TestCase):
             self.assertNotIn("default", added)
             self.assertIn(household_label, added["description"])
         schemas["StatePredicate"]["description"] = "A condition with NO `type` key (the absence IS the discriminant vs time_window)."
+        discovery_hdr, = paths["/api/discovery"]["get"]["parameters"]
+        self.assertTrue(discovery_hdr["description"].endswith(api_contract._DISCOVERY_HOUSEHOLD_VOCAB_NOTE))
+        discovery_hdr["description"] = discovery_hdr["description"].removesuffix(api_contract._DISCOVERY_HOUSEHOLD_VOCAB_NOTE)
         audit_get = paths["/api/audit"]["get"]
         self.assertTrue(audit_get["description"].endswith(api_contract._AUDIT_HOUSEHOLD_NOTE))
         audit_get["description"] = audit_get["description"].removesuffix(api_contract._AUDIT_HOUSEHOLD_NOTE)
@@ -1929,6 +1932,11 @@ class ReadShapeContractTests(unittest.TestCase):
         }
         d = _wire(api_contract.Discovery, payload)
         self.assertEqual(list(d.devices), ["5"])
+        legacy_vocab = rule_vocab(include_household=False)
+        self.assertEqual(len(legacy_vocab), 8)
+        self.assertNotIn("household", legacy_vocab["trigger_types"])
+        self.assertNotIn("household", legacy_vocab["condition_types"])
+        _wire(api_contract.RuleVocab, legacy_vocab)
         # a missing envelope key is drift → must fail (every key is required)
         missing_mode = {k: v for k, v in payload.items() if k != "mode"}
         with self.assertRaises(ValueError):

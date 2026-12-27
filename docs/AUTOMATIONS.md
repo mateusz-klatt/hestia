@@ -103,8 +103,10 @@ runtime.
   { "type": "household", "state": "any" }
   ```
   Reacts to whether the household as a whole is home (`"occupied"` — at least one counted household member has a fresh
-  `home` report) or away (`"empty"` — every eligible household member has a counted phone and every counted member has a
-  fresh `away` report), independent of alarm mode (`auto`, `armed`, `disarmed`), `held`, and `left_out`. `"any"`
+  `home` report) or away (`"empty"` — at least one household member is counted, every counted member has a fresh `away`
+  report, and no eligible uncounted member has an `AlarmHouseholdMember` row with `left_out_by` unset; accounts that
+  never enrolled a phone or were left out by a manager do not block `"empty"`), independent of alarm mode (`auto`,
+  `armed`, `disarmed`) and `held`. `"any"`
   requires at least one `time_window` condition on the rule (`Rule.from_dict` rejects `"any"` without one) and lets an
   end-of-day catch-up rule fire when its window opens even while phone presence is `"unknown"`.
 
@@ -150,9 +152,12 @@ runtime.
     `/api/discovery`, SSE, or MCP outputs). Creating, editing, switching, deleting, or reading a rule that uses
     `household` (in its old or new version) — as well as seeing its audit rows in `/api/audit` — requires `alarm.view`
     (and `hestia.home.read` on MCP connections).
-  - **Rollback to pre-0.137.0 (`v2.5.0`):** older builds skip unknown `household` rule types on load with a warning, so
-    before rolling the image back: export/back up the current rules, replace or remove `household` rules to restore the
-    prior schedule/rules, and then roll back the container image.
+  - **Rollback to pre-0.137.0 (`v2.5.0`):** older builds skip unknown `household` rule types on load with a warning, and
+    the next rule save on `v2.5.0` drops skipped rules from storage. Before rolling the image back: export/back up the
+    current rules, replace or remove `household` rules to restore the prior schedule/rules, and then roll back the
+    container image. `v2.5.0` leaves `automation_household_levels` untouched in `app_meta`; if you roll back and later
+    upgrade again with the same rules, those stored levels count as if Hestia had been offline across the interval, so
+    check the controlled device once by hand.
 
 - **Global state field** — a *node-less* sensor crossing a threshold:
   ```json

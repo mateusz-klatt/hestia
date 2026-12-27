@@ -453,6 +453,9 @@ const en = {
   "rule.rcAction": "action \"{op}\"",
   "rule.windowFrom": "active",
   "rule.householdFrom": "household",
+  "rule.householdState.occupied": "occupied",
+  "rule.householdState.empty": "empty",
+  "rule.householdState.any": "any",
   "rule.phNode": "node",
   "rule.phValue": "value",
   "rule.gang": "gang", // a11y name for the per-gang selector on a `switch` predicate (— / 1 / 2)

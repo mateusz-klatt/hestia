@@ -1614,7 +1614,7 @@ async def _audit_feed(request):
         known.append(alarm.credential_audit().is_not(True))
     actor = request.get(_USER_KEY)
     can_alarm = False
-    can_presence = True
+    can_presence = not _AUTH_ENABLED
     manager = False
     if actor is not None:
         try:
@@ -1664,7 +1664,7 @@ async def _request_may_view_presence(request) -> bool:
         return True
     actor = request.get(_USER_KEY)
     if actor is None:
-        return True
+        return False
     if os.environ.get("HESTIA_PERSIST", "json").lower() != "sqlite":
         return request.get(_ROLE_KEY) == _ADMIN
     return await asyncio.to_thread(_presence_view_allowed, actor)
@@ -2437,7 +2437,7 @@ async def _discovery(request):  # NOSONAR S7503: aiohttp route handlers must be 
     return _json(HTTPStatus.OK,
                  {"devices": devices, "summary": _summary(devices), "globals": globs,
                   "ir_buttons": ir_buttons, "klima": klima, "klima_state": klima_state,
-                  "rule_vocab": rule_vocab(),
+                  "rule_vocab": rule_vocab(include_household=version >= api_contract.HOUSEHOLD_RULES_VERSION),
                   "mode": rt.mode, "target_mode": rt.registry.mode,
                   "env_override": os.environ.get("HESTIA_MODE")})
 

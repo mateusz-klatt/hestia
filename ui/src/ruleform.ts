@@ -66,11 +66,25 @@ function opt(parent: HTMLSelectElement, value: string, label?: string): void {
   parent.appendChild(o);
 }
 
-function sel(values: readonly string[]): HTMLSelectElement {
+function sel(values: readonly string[], labelOf?: (value: string) => string): HTMLSelectElement {
   const s = document.createElement("select");
   s.style.marginRight = "0.25rem";
-  for (const v of values) opt(s, v);
+  for (const v of values) opt(s, v, labelOf?.(v));
   return s;
+}
+
+/** Localized label for a household trigger/condition state (`occupied` | `empty` | `any`), while `<option value>` stays on the wire token. */
+export function householdStateLabel(state: string): string {
+  switch (state) {
+    case "occupied":
+      return t("rule.householdState.occupied");
+    case "empty":
+      return t("rule.householdState.empty");
+    case "any":
+      return t("rule.householdState.any");
+    default:
+      return state;
+  }
 }
 
 function finp(placeholder: string, size = 7): HTMLInputElement {
@@ -309,7 +323,11 @@ export type HouseholdGuard = {
 function householdEditor(vocab: RuleVocab, seed?: HouseholdGuard): { el: HTMLElement; read: () => HouseholdGuard } {
   const wrap = document.createElement("span");
   const part = t("auto.conditions");
-  const state = named(sel(vocab.household_states ?? ["occupied", "empty"]), part, t("tbl.state"));
+  const state = named(
+    sel(vocab.household_states ?? ["occupied", "empty"], householdStateLabel),
+    part,
+    t("tbl.state"),
+  );
   if (seed !== undefined) state.value = seed.state;
   wrap.append(captionFor(state, t("rule.householdFrom")), state);
   return {
@@ -399,6 +417,7 @@ function timeWindowRepresentable(o: Record<string, unknown>): boolean {
 }
 
 function householdConditionRepresentable(o: Record<string, unknown>, vocab: RuleVocab): boolean {
+  if (!vocab.condition_types.includes("household")) return false;
   const allowed = vocab.household_states ?? ["occupied", "empty"];
   return typeof o.state === "string" && allowed.includes(o.state) && onlyKeys(o, ["type", "state"]);
 }
@@ -433,6 +452,7 @@ function triggerRepresentable(o: Record<string, unknown>, vocab: RuleVocab): boo
     case "cron":
       return typeof o.expr === "string";
     case "household": {
+      if (!vocab.trigger_types.includes("household")) return false;
       const allowed = vocab.household_trigger_states ?? ["occupied", "empty", "any"];
       return typeof o.state === "string" && allowed.includes(o.state) && onlyKeys(o, ["type", "state"]);
     }
@@ -637,7 +657,7 @@ export function renderRuleForm(
       };
     } else if (tt === "household") {
       const st = named(
-        sel(vocab.household_trigger_states ?? ["occupied", "empty", "any"]),
+        sel(vocab.household_trigger_states ?? ["occupied", "empty", "any"], householdStateLabel),
         part,
         t("tbl.state"),
       );
@@ -699,12 +719,15 @@ export function renderRuleForm(
   addWindowBtn.style.marginLeft = "0.3rem";
   addWindowBtn.textContent = t("rule.addWindow");
   addWindowBtn.addEventListener("click", () => { addCondRow(timeWindowEditor()); });
-  const addHouseholdBtn = document.createElement("button");
-  addHouseholdBtn.type = "button";
-  addHouseholdBtn.style.marginLeft = "0.3rem";
-  addHouseholdBtn.textContent = t("rule.addHousehold");
-  addHouseholdBtn.addEventListener("click", () => { addCondRow(householdEditor(vocab)); });
-  box.append(addCondBtn, addWindowBtn, addHouseholdBtn);
+  box.append(addCondBtn, addWindowBtn);
+  if (vocab.condition_types.includes("household")) {
+    const addHouseholdBtn = document.createElement("button");
+    addHouseholdBtn.type = "button";
+    addHouseholdBtn.style.marginLeft = "0.3rem";
+    addHouseholdBtn.textContent = t("rule.addHousehold");
+    addHouseholdBtn.addEventListener("click", () => { addCondRow(householdEditor(vocab)); });
+    box.appendChild(addHouseholdBtn);
+  }
   line();
 
   // actions (1+) — klima offered as a friendly preset when a klima.ir is loaded
