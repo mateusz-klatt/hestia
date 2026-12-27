@@ -51,7 +51,7 @@ from .budget import consent_api, consent_context, device_token, ingress_credenti
 from .budget.config import BudgetConfigError
 from .budget.i18n import validate_languages
 from .budget.views import BudgetAccessDenied, BudgetUsersBackendRequired
-from . import alarm, proxy as _proxy
+from . import alarm, automations as automations_mod, proxy as _proxy
 from .alarm import PATH_ACK as _PATH_ALARM_ACK
 from .alarm import PATH_ACK_ALL as _PATH_ALARM_ACK_ALL
 from .alarm import PATH_EVENTS as _PATH_ALARM_EVENTS
@@ -1612,35 +1612,62 @@ async def _audit_feed(request):
         known.append(alarm.member_audit().is_not(True))
     if version < api_contract.ALARM_CREDENTIAL_VERSION:
         known.append(alarm.credential_audit().is_not(True))
-    events = await asyncio.get_running_loop().run_in_executor(
-        None, lambda: store_sql.recent_audit(rt.audit_engine, where=known))
     actor = request.get(_USER_KEY)
     can_alarm = False
+    can_presence = True
+    manager = False
     if actor is not None:
         try:
             state = await asyncio.to_thread(store_sql.load_auth_state, actor)
             if state.policy_phase == authz.POLICY_PHASE_LEGACY:
-                manager = can_alarm = state.role == _ADMIN
+                manager = can_alarm = can_presence = state.role == _ADMIN
             else:
                 manager = await asyncio.to_thread(_catalog_request_allowed, actor, "GET", _PATH_USERS)
-                can_alarm = manager and await asyncio.to_thread(_alarm_audit_allowed, actor)
+                can_presence = await asyncio.to_thread(_presence_view_allowed, actor)
+                can_alarm = manager and can_presence
         except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
             return _incompatible_bridge_response()
+        except _AUTH_DB_ERRORS as exc:
+            return _auth_database_unavailable(request, exc)
+    if not can_presence:
+        known.append(store_sql.household_audit_excluded())
+    events = await asyncio.get_running_loop().run_in_executor(
+        None, lambda: store_sql.recent_audit(rt.audit_engine, where=known))
+    if actor is not None:
         if not manager:  # who gets or loses a permission is for user administrators only
             events = [mcp_automations.without_values(event) for event in events
                       if event["action"] != "user_grants"
                       and (event["action"], event.get("detail")) != ("mcp_client_revoke", mcp_oauth.REASON_PERMISSION)]
         # connector tool calls: your own, or everybody's for a user administrator
         calls = await asyncio.to_thread(store_sql.recent_tool_calls, rt.audit_engine, actor=None if manager else actor)
+        if not can_presence:
+            calls = [call for call in calls if not automations_mod.is_household_audit(call)]
         events = sorted(events + calls, key=lambda event: event["id"], reverse=True)[:store_sql.AUDIT_FEED_ROWS]
     if not can_alarm:
         events = [event for event in events if not str(event.get("action", "")).startswith("alarm_")]
     return _json(HTTPStatus.OK, {"events": events})
 
 
-def _alarm_audit_allowed(actor: str) -> bool:
+def _can_view_presence_in_session(session, actor: str) -> bool:
+    if authz.policy_phase(session) == authz.POLICY_PHASE_LEGACY:
+        return authz.project_legacy_role(session, actor) == _ADMIN
+    return alarm.permitted(session, actor, alarm.PERMISSION_VIEW)
+
+
+def _presence_view_allowed(actor: str) -> bool:
     with store_sql.authorization_snapshot() as session:
-        return alarm.manager_permitted(session, actor, alarm.PERMISSION_VIEW)
+        return _can_view_presence_in_session(session, actor)
+
+
+async def _request_may_view_presence(request) -> bool:
+    if not _AUTH_ENABLED:
+        return True
+    actor = request.get(_USER_KEY)
+    if actor is None:
+        return True
+    if os.environ.get("HESTIA_PERSIST", "json").lower() != "sqlite":
+        return request.get(_ROLE_KEY) == _ADMIN
+    return await asyncio.to_thread(_presence_view_allowed, actor)
 
 
 async def _rf433_feed(request):  # NOSONAR S7503: aiohttp route handlers must be coroutines (the framework awaits them)
@@ -2556,31 +2583,41 @@ def _actor(request) -> str:
 _AUDIT_DETAIL_MAX = 256                       # cap the recorded params so a 64 KiB rule body can't bloat a row
 
 
-def _audit_fields(op):
+def _audit_fields(op, *, rt=None):
     """(target, detail) for an audit row. For ``automation_set`` the ``rule`` is an ARBITRARY user
     body (Rule.from_dict ignores unknown top-level fields), so it is NEVER dumped raw — record just
-    the rule id + a fixed summary. Other ops carry only known, bounded device params, dumped as
-    compact JSON (length-capped as a backstop)."""
+    the rule id + a fixed summary (marked when old or new rule uses ``household``). Other ops carry
+    only known, bounded device params, dumped as compact JSON (length-capped as a backstop)."""
     name = op.get("op")
     if name in ("automation_set", "automation_delete"):
         # the id is unvalidated user input here (validated inside the op, after this runs) — record it
         # only when it's a string, never serialize an arbitrary object, and use a fixed detail string.
         rule = op.get("rule")
         rid = rule.get("id") if isinstance(rule, dict) else op.get("id")
-        return (rid if isinstance(rid, str) else None), ("rule update" if name == "automation_set" else "rule delete")
+        rid = rid if isinstance(rid, str) else None
+        existing = rt.engine.store.rules.get(rid) if (rt is not None and rid is not None) else None
+        uses_household = automations_mod.rule_uses_household(existing) or (
+            name == "automation_set" and automations_mod.spec_uses_household(rule)
+        )
+        prefix = "household " if uses_household else ""
+        return rid, prefix + ("rule update" if name == "automation_set" else "rule delete")
     target = op.get("node", op.get("file", op.get("id", op.get("target"))))
     detail = json.dumps({k: v for k, v in op.items() if k != "op"}, sort_keys=True)
     return (str(target) if target is not None else None), detail[:_AUDIT_DETAIL_MAX]
 
 
-async def _dispatch_op(rt, op, *, actor="system", fail_status=HTTPStatus.INTERNAL_SERVER_ERROR):
+async def _dispatch_op(
+    rt, op, *, actor="system", fail_status=HTTPStatus.INTERNAL_SERVER_ERROR, runner=None,
+):
     """Run a control op and map the outcome: ValueError/KeyError/TypeError → 400, ``ok`` → 200, else
     → ``fail_status``, or 409 for a rule that has changed since it was read. Records the action to the audit log (#56) with ``actor`` + outcome (fire-and-
     forget — ``_audit`` never blocks the response)."""
-    target, detail = _audit_fields(op)
+    target, detail = _audit_fields(op, rt=rt)
     action = op.get("op", "?")
     try:
-        resp = await process_control_op(rt, op)
+        resp = await (process_control_op(rt, op) if runner is None else runner())
+    except PermissionError:
+        return _json(HTTPStatus.FORBIDDEN, {"ok": False, "error": "auth_forbidden"})
     except (ValueError, KeyError, TypeError) as exc:
         _audit(rt, actor, action, target=target, detail=detail, result=f"error: {exc}")
         return _json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
@@ -2643,13 +2680,41 @@ async def _ir(request):
                               actor=_actor(request), fail_status=HTTPStatus.SERVICE_UNAVAILABLE)
 
 
+def _automation_presence_hooks(request, can_presence: bool):
+    actor = request.get(_USER_KEY) if _AUTH_ENABLED else None
+    sqlite_auth = actor is not None and os.environ.get("HESTIA_PERSIST", "json").lower() == "sqlite"
+
+    def authorize_transition(before, after) -> bool:
+        touches = automations_mod.rule_uses_household(before) or automations_mod.rule_uses_household(after)
+        if touches and not can_presence:
+            raise PermissionError("auth_forbidden")
+        return touches
+
+    def check_session(session) -> None:
+        authz.require_supported_policy_phase(session)
+        if not _can_view_presence_in_session(session, actor):
+            raise PermissionError("auth_forbidden")
+
+    return authorize_transition, (check_session if sqlite_auth else None)
+
+
 async def _automations_list(request):
     """List every authored rule. The ``automations`` op is read-only and returns ``ok: True``."""
     try:
         contract = _contract_version(request)
     except ValueError as exc:
         return _json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+    try:
+        can_presence = await _request_may_view_presence(request)
+    except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
+        return _incompatible_bridge_response(request)
+    except _AUTH_DB_ERRORS as exc:
+        return _auth_database_unavailable(request, exc)
     resp = await process_control_op(_rt(request), {"op": "automations"})
+    if not can_presence:
+        resp["automations"] = [
+            rule for rule in resp["automations"] if not automations_mod.spec_uses_household(rule)
+        ]
     if contract >= api_contract.AUTOMATION_VERSION_VERSION:
         resp["automations"] = [{**rule, "version": spec_version(rule)} for rule in resp["automations"]]
     return _json(HTTPStatus.OK, resp)
@@ -2666,9 +2731,30 @@ async def _automations_set(request):
     body, err = await _read_json_body(request, MAX_RULE_BODY)
     if err:
         return body
+    try:
+        can_presence = await _request_may_view_presence(request)
+    except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
+        return _incompatible_bridge_response(request)
+    except _AUTH_DB_ERRORS as exc:
+        return _auth_database_unavailable(request, exc)
+    rt = _rt(request)
+    rid = body.get("id") if isinstance(body, dict) else None
+    if not can_presence and (
+        automations_mod.spec_uses_household(body)
+        or (isinstance(rid, str) and automations_mod.rule_uses_household(rt.engine.store.rules.get(rid)))
+    ):
+        return _session_policy_error(request, HTTPStatus.FORBIDDEN, "auth_forbidden",
+                                     legacy_empty=request.get(_SESSION_CONTEXT_KEY) is not None
+                                     and request[_SESSION_CONTEXT_KEY].policy_phase == authz.POLICY_PHASE_LEGACY)
     op = {"op": "automation_set", "rule": body, **_expected_version(body),
           "with_version": contract >= api_contract.AUTOMATION_VERSION_VERSION}
-    return await _dispatch_op(_rt(request), op, actor=_actor(request))
+    authorize_transition, check_session = _automation_presence_hooks(request, can_presence)
+    return await _dispatch_op(
+        rt, op, actor=_actor(request),
+        runner=lambda: _proxy._control_automation_set(
+            rt, op, authorize_transition=authorize_transition, check_session=check_session,
+        ),
+    )
 
 
 def _expected_version(body) -> dict:
@@ -2684,9 +2770,26 @@ async def _automations_delete(request):
     body, err = await _read_json_body(request, MAX_RULE_BODY)   # same cap as set → any settable id is deletable
     if err:
         return body
+    try:
+        can_presence = await _request_may_view_presence(request)
+    except (authz.PolicyPhaseUnsupported, store_sql.SessionPhaseUnsupported):
+        return _incompatible_bridge_response(request)
+    except _AUTH_DB_ERRORS as exc:
+        return _auth_database_unavailable(request, exc)
+    rt = _rt(request)
     rid = body.get("id") if isinstance(body, dict) else None
+    if not can_presence and isinstance(rid, str) and automations_mod.rule_uses_household(rt.engine.store.rules.get(rid)):
+        return _session_policy_error(request, HTTPStatus.FORBIDDEN, "auth_forbidden",
+                                     legacy_empty=request.get(_SESSION_CONTEXT_KEY) is not None
+                                     and request[_SESSION_CONTEXT_KEY].policy_phase == authz.POLICY_PHASE_LEGACY)
     op = {"op": "automation_delete", "id": rid, **_expected_version(body)}
-    return await _dispatch_op(_rt(request), op, actor=_actor(request))
+    authorize_transition, check_session = _automation_presence_hooks(request, can_presence)
+    return await _dispatch_op(
+        rt, op, actor=_actor(request),
+        runner=lambda: _proxy._control_automation_delete(
+            rt, op, authorize_transition=authorize_transition, check_session=check_session,
+        ),
+    )
 
 
 def _validate_name_payload(op) -> "str | None":

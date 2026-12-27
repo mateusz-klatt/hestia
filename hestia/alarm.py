@@ -868,6 +868,25 @@ def effective_armed(mode: str, household: str) -> bool:
     return household == HOUSEHOLD_EMPTY
 
 
+def household_presence(session, now: float) -> str:
+    """Whole-household presence from stored phone reports, without writing or applying alarm holds/left-out.
+
+    - ``occupied``: at least one counted household member has a fresh ``home`` report.
+    - ``empty``: every eligible household member has a counted phone and every counted member has a fresh ``away`` report.
+    - ``unknown``: otherwise (no eligible members, an eligible member lacks a counted phone, or any member is unknown).
+    """
+    settings = session.get(AlarmSettings, 1)
+    occ = AlarmEngine._evaluate_occupancy(session, now, settings, lambda _row: None)
+    if any(member["presence"] == STATE_HOME for member in occ["members"]):
+        return HOUSEHOLD_OCCUPIED
+    phase = authz.require_supported_policy_phase(session)
+    eligible = set(session.scalars(select(User.username).where(household_member_clause(phase))))
+    counted = {member["username"] for member in occ["members"]}
+    if eligible and counted == eligible and all(member["presence"] == STATE_AWAY for member in occ["members"]):
+        return HOUSEHOLD_EMPTY
+    return HOUSEHOLD_UNKNOWN
+
+
 def auto_idle_reason(mode: str, occupancy: Mapping[str, object]) -> "str | None":
     """Why Auto mode cannot arm, or ``None``: another mode, or the household is known to be home or away."""
     if mode != MODE_AUTO or occupancy["household"] != HOUSEHOLD_UNKNOWN:
@@ -1119,6 +1138,22 @@ class AlarmEngine:
         mode = MODE_AUTO if mode_row is None else mode_row.mode
         occ = _apply_member_rule(session, mode, occ, settle=settle)
         return effective_armed(mode, occ["household"]), occ, mode_row
+
+    def household_presence(self) -> str:
+        """Read-only whole-household presence for automations, independent of alarm mode, holds, and left-out."""
+        if self._sessions is None and not self._recovered and not db_path().is_file():
+            return HOUSEHOLD_UNKNOWN
+        now = self._clock()
+        try:
+            with self._factory()() as session:
+                session.execute(text("BEGIN"))
+                try:
+                    return household_presence(session, now)
+                finally:
+                    session.rollback()
+        except Exception:
+            log.warning("automation household presence unavailable", exc_info=True)
+            return HOUSEHOLD_UNKNOWN
 
     def _arming(self, session, now: float):
         settings, _sensors = self.load_settings(session, seed_registry=False)

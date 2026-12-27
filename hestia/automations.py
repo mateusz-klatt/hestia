@@ -87,12 +87,16 @@ _VALID_MODES = frozenset({"proxy", "standalone"})
 # Public vocab the dashboard's guided rule form reads (via ``rule_vocab()``) so its dropdowns stay in
 # lockstep with validation. These tuples are ALSO the single source used inside ``_validate_trigger``
 # (its accepted-type list + the sun/presence event checks), so form and validator cannot drift.
-_TRIGGER_TYPES = ("scene", "state", "time", "sun", "presence", "cron")
-# Condition kinds the guided form offers: a state predicate (the unmarked default — `{node,field,op,value}`)
-# or a `time_window` guard (`{type:"time_window", start, end, days?}`). Both are ANDed at fire time.
-_CONDITION_TYPES = ("state", "time_window")
+_TRIGGER_TYPES = ("scene", "state", "time", "sun", "presence", "cron", "household")
+# Condition kinds the guided form offers: a state predicate (the unmarked default — `{node,field,op,value}`),
+# a `time_window` guard (`{type:"time_window", start, end, days?}`), or whole-household presence
+# (`{type:"household", state:"occupied"|"empty"}`). All are ANDed at fire time.
+_CONDITION_TYPES = ("state", "time_window", "household")
 _SUN_EVENTS = ("sunrise", "sunset")
 _PRESENCE_EVENTS = ("arrive", "leave")
+_HOUSEHOLD_STATES = ("occupied", "empty")
+_HOUSEHOLD_TRIGGER_STATES = ("occupied", "empty", "any")
+HOUSEHOLD_AUDIT_DETAIL = "household"
 
 
 def rule_vocab() -> dict:
@@ -108,6 +112,8 @@ def rule_vocab() -> dict:
         "sun_events": list(_SUN_EVENTS),
         "presence_events": list(_PRESENCE_EVENTS),
         "condition_types": list(_CONDITION_TYPES),
+        "household_states": list(_HOUSEHOLD_STATES),
+        "household_trigger_states": list(_HOUSEHOLD_TRIGGER_STATES),
     }
 
 
@@ -381,6 +387,13 @@ def _validate_presence_trigger(spec):
     return {"type": "presence", "mac": mac.lower(), "event": event}   # leases are lowercase
 
 
+def _validate_household_trigger(spec):
+    state = spec.get("state")
+    if state not in _HOUSEHOLD_TRIGGER_STATES:
+        raise ValueError(f"trigger.state {state!r} must be one of {list(_HOUSEHOLD_TRIGGER_STATES)}")
+    return {"type": "household", "state": state}
+
+
 _TRIGGER_VALIDATORS = {
     "scene": _validate_scene_trigger,
     "state": lambda spec: {"type": "state", **_validate_predicate(spec, "trigger")},
@@ -388,6 +401,7 @@ _TRIGGER_VALIDATORS = {
     "sun": _validate_sun_trigger,
     "presence": _validate_presence_trigger,
     "cron": lambda spec: {"type": "cron", "expr": _validate_cron(spec.get("expr"))},
+    "household": _validate_household_trigger,
 }
 
 
@@ -473,11 +487,25 @@ def _validate_time_window(spec, where):
     return out
 
 
+def _validate_household_condition(spec, where):
+    """Validate a whole-household presence condition: ``{type:"household", state:"occupied"|"empty"}``."""
+    state = spec.get("state")
+    if state not in _HOUSEHOLD_STATES:
+        raise ValueError(f"{where}.state {state!r} must be one of {list(_HOUSEHOLD_STATES)}")
+    return {"type": "household", "state": state}
+
+
 def _validate_condition(spec, where):
-    """One rule condition: either a ``time_window`` guard or a state predicate. A predicate carries no
-    ``type`` key, so unmarked conditions stay backward-compatible and route to ``_validate_predicate``."""
-    if isinstance(spec, dict) and spec.get("type") == "time_window":
-        return _validate_time_window(spec, where)
+    """One rule condition: a ``time_window`` guard, a ``household`` guard, or a state predicate. A predicate
+    carries no ``type`` key (or ``type="state"`` from MCP), so unmarked conditions stay backward-compatible."""
+    if isinstance(spec, dict):
+        ctype = spec.get("type")
+        if ctype == "time_window":
+            return _validate_time_window(spec, where)
+        if ctype == "household":
+            return _validate_household_condition(spec, where)
+        if ctype not in (None, "state"):
+            raise ValueError(f"{where}.type {ctype!r} must be one of {list(_CONDITION_TYPES)}")
     return _validate_predicate(spec, where)
 
 
@@ -562,6 +590,49 @@ def spec_version(spec: dict) -> str:
     return hashlib.sha256(canonical.encode()).hexdigest()[:32]
 
 
+def rule_uses_household(rule: "Rule | None") -> bool:
+    """Whether a validated ``Rule`` reads whole-household presence in its trigger or conditions."""
+    return rule is not None and (
+        rule.trigger["type"] == "household"
+        or any(cond.get("type") == "household" for cond in rule.conditions)
+    )
+
+
+def spec_uses_household(spec: object) -> bool:
+    """Whether an unvalidated rule/patch dict names a ``household`` trigger or condition."""
+    if not isinstance(spec, dict):
+        return False
+    trigger = spec.get("trigger")
+    if isinstance(trigger, dict) and trigger.get("type") == "household":
+        return True
+    conditions = spec.get("conditions")
+    return isinstance(conditions, list) and any(
+        isinstance(cond, dict) and cond.get("type") == "household" for cond in conditions
+    )
+
+
+def household_timing_hash(rule: "Rule") -> str:
+    """Digest of a rule's timing fields (``enabled``, ``modes``, ``trigger``, ``conditions``)."""
+    payload = {
+        "enabled": rule.enabled,
+        "modes": rule.modes,
+        "trigger": rule.trigger,
+        "conditions": rule.conditions,
+    }
+    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:32]
+
+
+def is_household_audit(event: dict) -> bool:
+    """Whether an audit row was written for a rule that uses ``household`` presence."""
+    actor = str(event.get("actor") or "")
+    detail = str(event.get("detail") or "")
+    if actor.startswith("automation:") and detail == HOUSEHOLD_AUDIT_DETAIL:
+        return True
+    return event.get("action") in ("automation_set", "automation_delete", "mcp_tool_call") and detail.startswith(
+        ("household ", "tool=automation_update household=1")
+    )
+
+
 class Rule:
     """A validated automation rule. Build via ``Rule.from_dict`` (raises ValueError on
     any malformed field); ``to_dict`` round-trips it back to JSON-able form."""
@@ -586,6 +657,9 @@ class Rule:
         debounce = _validate_debounce(spec)
         trigger = _validate_trigger(spec.get("trigger"))
         conditions = _validate_conditions(spec)
+        if trigger["type"] == "household" and trigger["state"] == "any":
+            if not any(c.get("type") == "time_window" for c in conditions):
+                raise ValueError("trigger.state 'any' requires at least one 'time_window' condition")
         actions = _validate_actions(spec, allow_legacy_ir_controls=allow_legacy_ir_controls)
         return cls(rule_id, trigger, actions, enabled=enabled,
                    modes=list(modes), debounce=debounce, conditions=conditions)
@@ -622,6 +696,8 @@ class AutomationStore:
         # Optional persistence backend (see Registry): callable(payload_bytes) -> None; default
         # None writes the atomic JSON file. The SQLite cutover (#57 P3) injects a DB writer.
         self._writer = writer
+        self._initial_household_levels: "dict[str, tuple[str, bool]]" = {}
+        self._household_levels_writer = None
 
     @classmethod
     def load(cls, path):
@@ -723,7 +799,9 @@ class AutomationEngine:
     # What decides when a rule runs. While these stay the same, what is remembered about the rule stays true.
     _TIMING = ("enabled", "modes", "trigger", "conditions")
 
-    def __init__(self, store: "AutomationStore", clock=time.monotonic, wall=_local_now):
+    def __init__(self, store: "AutomationStore", clock=time.monotonic, wall=_local_now, *,
+                 household_levels: "dict[str, tuple[str, bool]] | None" = None,
+                 household_levels_writer=None):
         self.store = store
         self._clock = clock
         self._wall = wall
@@ -732,15 +810,40 @@ class AutomationEngine:
         self._last_time_fire: "dict[str, tuple]" = {}   # time-trigger minute-slot dedup
         self._last_presence: "dict[str, bool]" = {}     # presence-trigger edge (per rule)
         self._last_gang: "dict[str, bool]" = {}         # per-gang switch-trigger edge: last value of the watched gang
+        self._household_state: str = "unknown"          # read-only whole-household state; never exported outside engine
+        seed_levels = store._initial_household_levels if household_levels is None else household_levels
+        self._household_levels_writer = (
+            store._household_levels_writer if household_levels_writer is None else household_levels_writer
+        )
+        self._household_levels: "dict[str, tuple[str, bool]]" = {}
+        self._household_levels_dirty = False
+        self.adopt_household_levels(seed_levels)
+
+    def adopt_household_levels(self, levels: "dict[str, tuple[str, bool]] | None") -> None:
+        """Load persisted ``{rule_id: (timing_hash, level)}`` entries, pruning deleted or edited rules."""
+        if not levels:
+            return
+        kept: dict[str, tuple[str, bool]] = {}
+        for rid, entry in levels.items():
+            rule = self.store.rules.get(rid)
+            if (rule is not None and rule.trigger["type"] == "household"
+                    and isinstance(entry, (tuple, list)) and len(entry) == 2
+                    and entry[0] == household_timing_hash(rule) and isinstance(entry[1], bool)):
+                kept[rid] = (entry[0], entry[1])
+            else:
+                self._household_levels_dirty = True
+        self._household_levels.update(kept)
 
     def reset_runtime(self, rule_id) -> None:
         """Drop a rule's loop-guard state so a re-authored/replaced id starts clean: the next true
-        edge fires, no debounce carries over, and the time-slot/presence dedup resets."""
+        edge fires, no debounce carries over, and the time-slot/presence/household dedup resets."""
         self._last_match.pop(rule_id, None)
         self._last_fired.pop(rule_id, None)
         self._last_time_fire.pop(rule_id, None)
         self._last_presence.pop(rule_id, None)
         self._last_gang.pop(rule_id, None)
+        if self._household_levels.pop(rule_id, None) is not None:
+            self._household_levels_dirty = True
 
     def settle_runtime(self, rule_id, before) -> None:
         """Settle the loop-guard state of a rule that was just saved (``before`` is the rule it replaced, or
@@ -833,6 +936,146 @@ class AutomationEngine:
         """Whether any rule uses a `presence` trigger — lets the scheduler skip the lease-file read
         entirely when none do (zero I/O for non-presence deployments)."""
         return any(r.trigger["type"] == "presence" for r in self.store.rules.values())
+
+    def uses_household(self, mode: "str | None" = None) -> bool:
+        """Whether any enabled rule (for ``mode`` when given) uses ``household`` in trigger or conditions."""
+        return any(
+            r.enabled and (mode is None or mode in r.modes) and rule_uses_household(r)
+            for r in self.store.rules.values()
+        )
+
+    def set_household_state(self, state: str) -> None:
+        """Update the engine-internal whole-household state (``occupied`` | ``empty`` | ``unknown``)."""
+        self._household_state = state if state in _HOUSEHOLD_STATES else "unknown"
+
+    def _set_household_level(self, rule_id: str, thash: str, level: bool) -> None:
+        entry = (thash, level)
+        if self._household_levels.get(rule_id) != entry:
+            self._household_levels[rule_id] = entry
+            self._household_levels_dirty = True
+
+    def _plan_household_actions(self, rt, rule: "Rule") -> "tuple[list[bytes], list[tuple]]":
+        """Build gateway frames for ``rule`` without side effects; defer IR queuing and audit until delivery."""
+        from .proxy import _cover_reps, active_part, build_command
+
+        frames: list[bytes] = []
+        outcomes: list[tuple] = []
+        for action in rule.actions:
+            op = action.get("op")
+            target = action.get("node", action.get("file"))
+            target = str(target) if target is not None else None
+            whole, active = action, active_part(rt, action)
+            if active is None:
+                outcomes.append(("inactive", op, target, None))
+                continue
+            if op == "ir":
+                outcomes.append(("ir", op, target, active))
+                continue
+            try:
+                for _ in range(_cover_reps(rt, op)):
+                    frames.append(build_command(rt, active))
+                outcomes.append(("frame", op, target, "fired" if active is whole else "fired: inactive left out"))
+            except (ValueError, KeyError, TypeError, OverflowError):
+                log.exception("automation %r: action %r failed — skipping", rule.id, active)
+                outcomes.append(("error", op, target, None))
+        return frames, outcomes
+
+    def _commit_household_outcomes(self, rt, rule: "Rule", outcomes: "list[tuple]") -> None:
+        from .proxy import _audit
+
+        actor = f"automation:{rule.id}"
+        for kind, op, target, extra in outcomes:
+            if kind == "inactive":
+                log.info("automation %r: %s on %s skipped, the device is inactive", rule.id, op, target)
+                _audit(rt, actor, op, target=target, detail=HOUSEHOLD_AUDIT_DETAIL, result="skipped: inactive")
+            elif kind == "ir":
+                result = self._dispatch_ir(rt, rule, extra)
+                _audit(rt, actor, op, target=target, detail=HOUSEHOLD_AUDIT_DETAIL, result=result)
+            elif kind == "frame":
+                _audit(rt, actor, op, target=target, detail=HOUSEHOLD_AUDIT_DETAIL, result=extra)
+            else:
+                _audit(rt, actor, op, target=target, detail=HOUSEHOLD_AUDIT_DETAIL, result="error")
+
+    async def run_household(self, rt, now_local, inject) -> None:
+        """Evaluate enabled ``household``-triggered rules sequentially while a gateway session is connected.
+
+        For each rule in order: verify that the live store still holds the exact same enabled ``Rule``
+        object, compute its level, and on a ``False -> True`` rising edge (once conditions and debounce
+        allow) build its gateway frames, await ``inject(rt, frames)``, and ONLY when delivery succeeds
+        enqueue IR actions, write audit rows, advance debounce, and record ``level = True``.
+        """
+        if now_local is None:
+            now_local = self._wall()
+        for rule in list(self.store.rules.values()):
+            if not rt.sessions:
+                break
+            if (self.store.rules.get(rule.id) is not rule
+                    or not rule.enabled or rt.mode not in rule.modes
+                    or rule.trigger["type"] != "household"):
+                continue
+            thash = household_timing_hash(rule)
+            stored = self._household_levels.get(rule.id)
+            if stored is not None and stored[0] != thash:
+                del self._household_levels[rule.id]
+                self._household_levels_dirty = True
+                stored = None
+            prev_level = None if stored is None else stored[1]
+            windows_hold = all(
+                _eval_time_window(c, now_local) for c in rule.conditions if c.get("type") == "time_window"
+            )
+            want = rule.trigger["state"]
+            if not windows_hold:
+                new_level = False
+            elif want == "any":
+                new_level = True
+            elif self._household_state == "unknown":
+                new_level = None
+            else:
+                new_level = self._household_state == want
+            if new_level is None:
+                continue
+            if prev_level is None or not new_level or prev_level:
+                self._set_household_level(rule.id, thash, new_level)
+                continue
+            if not all(self._condition_ok(rt.state, c, now_local) for c in rule.conditions):
+                self._set_household_level(rule.id, thash, True)
+                continue
+            now_mono = self._clock()
+            if rule.debounce > 0 and now_mono - self._last_fired.get(rule.id, -math.inf) < rule.debounce:
+                self._set_household_level(rule.id, thash, True)
+                continue
+            frames, outcomes = self._plan_household_actions(rt, rule)
+            delivered = True if not frames else bool(await inject(rt, frames))
+            if not delivered:
+                continue
+            self._commit_household_outcomes(rt, rule, outcomes)
+            if self.store.rules.get(rule.id) is rule:
+                self._last_fired[rule.id] = now_mono
+                self._set_household_level(rule.id, thash, True)
+
+    def _write_household_levels_checked(self, snapshot: "dict[str, tuple[str, bool]]") -> None:
+        if self._household_levels_writer is not None and not self._household_levels_writer(snapshot):
+            raise OSError("household levels save failed")
+
+    def flush_household_levels_sync(self) -> bool:
+        """Persist dirty ``_household_levels`` via the configured writer (synchronous; run off-loop)."""
+        if not self._household_levels_dirty:
+            return True
+        if self._household_levels_writer is None:
+            self._household_levels_dirty = False
+            return True
+        snapshot = {
+            rid: (thash, lvl)
+            for rid, (thash, lvl) in self._household_levels.items()
+            if rid in self.store.rules and self.store.rules[rid].trigger["type"] == "household"
+            and household_timing_hash(self.store.rules[rid]) == thash
+        }
+        self._household_levels = dict(snapshot)
+        if self._household_levels_writer(snapshot):
+            if self._household_levels == snapshot:
+                self._household_levels_dirty = False
+            return True
+        return False
 
     def on_presence(self, rt, present_macs) -> list:
         """React to the current set of present MACs (from ``read_present_macs``): fire each `presence`
@@ -936,6 +1179,7 @@ class AutomationEngine:
         # lazy: avoid a proxy<->automations cycle
         from .proxy import _audit, _cover_reps, active_part, build_command
         actor = f"automation:{rule.id}"            # #56: distinguishes a rule firing from a user action
+        audit_detail = HOUSEHOLD_AUDIT_DETAIL if rule_uses_household(rule) else None
         frames = []
         for action in rule.actions:
             op = action.get("op")
@@ -945,19 +1189,19 @@ class AutomationEngine:
             fired = "fired" if action is whole else "fired: inactive left out"
             if action is None:
                 log.info("automation %r: %s on %s skipped, the device is inactive", rule.id, op, target)
-                _audit(rt, actor, op, target=target, result="skipped: inactive")
+                _audit(rt, actor, op, target=target, detail=audit_detail, result="skipped: inactive")
                 continue
             if op == "ir":                           # effect op: no frame — hand to the Flipper worker
-                _audit(rt, actor, op, target=target, result=self._dispatch_ir(rt, rule, action))
+                _audit(rt, actor, op, target=target, detail=audit_detail, result=self._dispatch_ir(rt, rule, action))
                 continue
             try:
                 # A cover action is emitted COVER_REPEAT× (idempotent redundancy); one audit row per action.
                 for _ in range(_cover_reps(rt, op)):
                     frames.append(build_command(rt, action))
-                _audit(rt, actor, op, target=target, result=fired)
+                _audit(rt, actor, op, target=target, detail=audit_detail, result=fired)
             except (ValueError, KeyError, TypeError, OverflowError):
                 log.exception("automation %r: action %r failed — skipping", rule.id, action)
-                _audit(rt, actor, op, target=target, result="error")
+                _audit(rt, actor, op, target=target, detail=audit_detail, result="error")
         return frames
 
     def _dispatch_ir(self, rt, rule, action) -> str:
@@ -1015,11 +1259,13 @@ class AutomationEngine:
             return False                         # baseline, or a sibling gang moved (this one didn't)
         return _eval_predicate(value_now, tg["op"], tg["value"])  # a real flip → fire iff now predicate-true
 
-    @staticmethod
-    def _condition_ok(state, cond, now_local) -> bool:
-        # A time_window guard is evaluated against the wall clock; everything else is a state predicate.
-        if cond.get("type") == "time_window":
+    def _condition_ok(self, state, cond, now_local) -> bool:
+        # A time_window guard is evaluated against the wall clock; household reads engine-internal presence.
+        ctype = cond.get("type")
+        if ctype == "time_window":
             return _eval_time_window(cond, now_local)
+        if ctype == "household":
+            return self._household_state == cond["state"]
         # cond.get("node"): a global-field condition has no `node` (current_value ignores it anyway).
         # cond.get("endpoint"): present only for a per-gang switch predicate (reads State.gang[node][ep]).
         return _eval_predicate(

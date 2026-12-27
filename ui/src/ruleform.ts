@@ -300,6 +300,24 @@ function timeWindowEditor(seed?: TimeWindow): { el: HTMLElement; read: () => Tim
   };
 }
 
+/** A whole-household presence GUARD condition: fires only while household presence matches `state`. */
+export type HouseholdGuard = {
+  type: "household";
+  state: string;
+};
+
+function householdEditor(vocab: RuleVocab, seed?: HouseholdGuard): { el: HTMLElement; read: () => HouseholdGuard } {
+  const wrap = document.createElement("span");
+  const part = t("auto.conditions");
+  const state = named(sel(vocab.household_states ?? ["occupied", "empty"]), part, t("tbl.state"));
+  if (seed !== undefined) state.value = seed.state;
+  wrap.append(captionFor(state, t("rule.householdFrom")), state);
+  return {
+    el: wrap,
+    read: () => ({ type: "household", state: state.value }),
+  };
+}
+
 // ---- the form -------------------------------------------------------------
 
 type ReadObj = Record<string, unknown>;
@@ -380,10 +398,17 @@ function timeWindowRepresentable(o: Record<string, unknown>): boolean {
   );
 }
 
+function householdConditionRepresentable(o: Record<string, unknown>, vocab: RuleVocab): boolean {
+  const allowed = vocab.household_states ?? ["occupied", "empty"];
+  return typeof o.state === "string" && allowed.includes(o.state) && onlyKeys(o, ["type", "state"]);
+}
+
 function conditionRepresentable(c: unknown, vocab: RuleVocab): boolean {
   if (typeof c !== "object" || c === null) return false;
   const o = c as Record<string, unknown>;
-  return o.type === "time_window" ? timeWindowRepresentable(o) : predicateRepresentable(o, vocab);
+  if (o.type === "time_window") return timeWindowRepresentable(o);
+  if (o.type === "household") return householdConditionRepresentable(o, vocab);
+  return predicateRepresentable(o, vocab);
 }
 
 function triggerRepresentable(o: Record<string, unknown>, vocab: RuleVocab): boolean {
@@ -407,6 +432,10 @@ function triggerRepresentable(o: Record<string, unknown>, vocab: RuleVocab): boo
       );
     case "cron":
       return typeof o.expr === "string";
+    case "household": {
+      const allowed = vocab.household_trigger_states ?? ["occupied", "empty", "any"];
+      return typeof o.state === "string" && allowed.includes(o.state) && onlyKeys(o, ["type", "state"]);
+    }
     default:
       return false;
   }
@@ -606,6 +635,15 @@ export function renderRuleForm(
         if (m === "") throw new Error(t("rule.errRequired", { field: "mac" }));
         return { mac: m, event: ev.value };
       };
+    } else if (tt === "household") {
+      const st = named(
+        sel(vocab.household_trigger_states ?? ["occupied", "empty", "any"]),
+        part,
+        t("tbl.state"),
+      );
+      tFields.append(st);
+      if (seed !== undefined && typeof seed.state === "string") st.value = seed.state;
+      tRead = () => ({ state: st.value });
     } else {
       const expr = named(finp("* * * * *", 14), part, "cron");
       tFields.append(expr);
@@ -630,9 +668,9 @@ export function renderRuleForm(
   box.appendChild(condLbl);
   const condBox = document.createElement("span");
   box.appendChild(condBox);
-  const conds: { read: () => Predicate | TimeWindow }[] = [];
-  // Add one condition row (a state predicate or a time_window) with its own ✕ remove button.
-  const addCondRow = (editor: { el: HTMLElement; read: () => Predicate | TimeWindow }): void => {
+  const conds: { read: () => Predicate | TimeWindow | HouseholdGuard }[] = [];
+  // Add one condition row (a state predicate, time_window, or household guard) with its own ✕ remove button.
+  const addCondRow = (editor: { el: HTMLElement; read: () => Predicate | TimeWindow | HouseholdGuard }): void => {
     const row = document.createElement("span");
     row.style.marginRight = "0.3rem";
     const entry = { read: editor.read };
@@ -661,7 +699,12 @@ export function renderRuleForm(
   addWindowBtn.style.marginLeft = "0.3rem";
   addWindowBtn.textContent = t("rule.addWindow");
   addWindowBtn.addEventListener("click", () => { addCondRow(timeWindowEditor()); });
-  box.append(addCondBtn, addWindowBtn);
+  const addHouseholdBtn = document.createElement("button");
+  addHouseholdBtn.type = "button";
+  addHouseholdBtn.style.marginLeft = "0.3rem";
+  addHouseholdBtn.textContent = t("rule.addHousehold");
+  addHouseholdBtn.addEventListener("click", () => { addCondRow(householdEditor(vocab)); });
+  box.append(addCondBtn, addWindowBtn, addHouseholdBtn);
   line();
 
   // actions (1+) — klima offered as a friendly preset when a klima.ir is loaded
@@ -905,6 +948,8 @@ export function renderRuleForm(
       const o = c as Record<string, unknown>;
       if (o.type === "time_window") {
         addCondRow(timeWindowEditor(o as unknown as TimeWindow));
+      } else if (o.type === "household") {
+        addCondRow(householdEditor(vocab, o as unknown as HouseholdGuard));
       } else {
         addCondRow(predicateEditor(
           vocab,

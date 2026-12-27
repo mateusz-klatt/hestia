@@ -129,6 +129,7 @@ def attach_engine(rt, *, recover: bool = True) -> alarm_mod.AlarmEngine:
         engine.registry = getattr(rt, "registry", None)
     if engine._audit is None and getattr(rt, "audit_engine", None) is not None:
         engine._audit = _rt_audit(rt)
+    store_sql.attach_household_levels(getattr(rt, "engine", None))
     if recover and not engine._recovered:
         try:
             engine.recover()

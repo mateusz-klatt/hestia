@@ -1392,6 +1392,36 @@ async def _commit_automation(rt, change, *, guard=None, check=None):
         return touched
 
 
+async def _flush_household_levels(rt) -> None:
+    """Persist dirty household-rule levels under ``rt.save_lock`` (cancel-safe via ``_write_and_settle``)."""
+    from .automations import household_timing_hash
+
+    eng = rt.engine
+    if not eng._household_levels_dirty:
+        return
+    async with rt.save_lock:
+        if not eng._household_levels_dirty:
+            return
+        if eng._household_levels_writer is None:
+            eng._household_levels_dirty = False
+            return
+        snapshot = {
+            rid: (thash, lvl)
+            for rid, (thash, lvl) in eng._household_levels.items()
+            if rid in eng.store.rules and eng.store.rules[rid].trigger["type"] == "household"
+            and household_timing_hash(eng.store.rules[rid]) == thash
+        }
+        eng._household_levels = dict(snapshot)
+        eng._household_levels_dirty = False
+        try:
+            cancelled = await _write_and_settle(eng._write_household_levels_checked, snapshot)
+        except (OSError, asyncio.CancelledError):
+            eng._household_levels_dirty = True
+            raise
+        if cancelled is not None:
+            raise cancelled
+
+
 async def _autosave(rt, interval: float = AUTOSAVE_SECS) -> None:
     """Periodic flush — saves the registry and the automations store *independently*
     (a failed store flush that restores its `dirty` is retried next tick even when the
@@ -1409,19 +1439,20 @@ async def _autosave(rt, interval: float = AUTOSAVE_SECS) -> None:
                 log.exception("autosave failed — will retry in %ss", interval)
 
 
-async def _inject(rt, frames, source: str = "scheduler", pace: bool = True) -> None:
+async def _inject(rt, frames, source: str = "scheduler", pace: bool = True) -> bool:
     """Inject automation frames to the current device session: no device connected → drop + warn (not
     deferred); a per-frame OSError is logged and aborts the rest (the session is broken). Shared by the
     scheduler and the niania poller — ``source`` tags the log lines so an incident is traced to the
     right producer (the scheduler tests pin the default ``"scheduler"`` wording). ``pace`` spaces a
     multi-frame burst so back-to-back frames don't wedge the gateway — left on for command bursts
-    (automations), turned OFF for GET-poll reads (the thermostat confirm), which don't need it."""
+    (automations), turned OFF for GET-poll reads (the thermostat confirm), which don't need it.
+    Returns ``True`` iff ``frames`` is empty or every frame reached ``inject_to_device``."""
     if not frames:
-        return
+        return True
     session = rt.sessions[-1] if rt.sessions else None
     if session is None:
         log.warning("%s: dropping %d automation frame(s) — no device connected", source, len(frames))
-        return
+        return False
     for i, raw in enumerate(frames):
         if pace and i > 0 and INJECT_GAP_SECS > 0:
             await asyncio.sleep(INJECT_GAP_SECS)   # pace the burst so back-to-back frames don't wedge the gateway
@@ -1430,23 +1461,41 @@ async def _inject(rt, frames, source: str = "scheduler", pace: bool = True) -> N
         except OSError as exc:
             log.warning("%s inject failed (%d of %d frame(s) not sent): %r",
                         source, len(frames) - i, len(frames), exc)
-            break
+            return False
+    return True
 
 
 async def _scheduler(rt, now=datetime.datetime.now, interval: float = SCHEDULER_SECS) -> None:
-    """Wall-clock scheduler for time/sun/presence automations. Wakes every `interval` seconds
+    """Wall-clock scheduler for time/sun/presence/household automations. Wakes every `interval` seconds
     (< 60 so each minute is observed at least once; the engine's minute-slot dedup makes the
     extra ticks idempotent), asks the engine which time/sun rules are due — and, when any
-    `presence` rule exists, reads the DHCP lease file and asks for presence (arrive/leave) edges —
-    then injects their actions to the current device session. `now` is injectable so the loop is
-    unit-testable. Survives an inject failure: it logs and waits for the next tick."""
+    `presence` rule exists, reads the DHCP lease file and asks for presence (arrive/leave) edges;
+    when any enabled rule for ``rt.mode`` uses ``household``, reads stored phone presence off-loop
+    and commits rising-edge ``True`` levels only after gateway delivery — then injects actions to
+    the current device session. `now` is injectable so the loop is unit-testable. Survives an inject
+    failure: it logs and waits for the next tick."""
     while True:
         await asyncio.sleep(interval)
         moment = now()
+        has_household = rt.engine.uses_household(rt.mode)
+        if has_household:
+            alarm_eng = getattr(rt, "alarm_engine", None)
+            h_state = (
+                await asyncio.to_thread(alarm_eng.household_presence)
+                if alarm_eng is not None else "unknown"
+            )
+            rt.engine.set_household_state(h_state)
         frames = rt.engine.on_time(rt, moment)
         if rt.engine.has_presence_rules():          # skip the lease read entirely when unused
             frames += rt.engine.on_presence(rt, read_present_macs(LEASES_PATH, moment.timestamp()))
         await _inject(rt, frames)
+        if has_household and rt.sessions:
+            await rt.engine.run_household(rt, moment, _inject)
+        if has_household or rt.engine._household_levels_dirty:
+            try:
+                await _flush_household_levels(rt)
+            except OSError:
+                pass
 
 
 async def _apply_global(rt, field: str, value, source: str, *, with_timestamp: bool = False,
@@ -1869,20 +1918,33 @@ def _require_version(rule, expected) -> None:
         raise _VersionConflict
 
 
-async def _control_automation_set(rt, op):
+async def _control_automation_set(rt, op, *, authorize_transition=None, check_session=None):
     rule = Rule.from_dict(op.get("rule"))        # ValueError -> execute_control_line's catch
     expected = _expected_version(op)
+    needs_presence = False
 
     def _add(candidate):
-        _require_version(candidate.get(rule.id), expected)
+        nonlocal needs_presence
+        existing = candidate.get(rule.id)
+        if authorize_transition is not None:
+            needs_presence = authorize_transition(existing, rule)
+        _require_version(existing, expected)
         candidate[rule.id] = rule
         return rule.id
 
+    def _check(session):
+        if needs_presence and check_session is not None:
+            check_session(session)
+
     try:
-        await _commit_automation(rt, _add)       # persist-before-live; engine untouched on failure
+        await _commit_automation(
+            rt, _add, check=_check if check_session is not None else None,
+        )  # persist-before-live; engine untouched on failure
     except _VersionConflict:
         return {"ok": False, "error": AUTOMATION_VERSION_CONFLICT}
     except OSError as exc:
+        if isinstance(exc.__cause__, PermissionError):
+            raise exc.__cause__ from None
         return {"ok": False, "error": f"automations save failed: {exc!r}"}
     saved = {"ok": True, "id": rule.id}
     if op.get("with_version"):                   # what the next save of the same client is based on
@@ -1890,24 +1952,37 @@ async def _control_automation_set(rt, op):
     return saved
 
 
-async def _control_automation_delete(rt, op):
+async def _control_automation_delete(rt, op, *, authorize_transition=None, check_session=None):
     rid = op.get("id")
     if not isinstance(rid, str):                  # match Rule.from_dict's strictness
         raise ValueError(f"automation_delete: id must be a string, got {rid!r}")
     expected = _expected_version(op)
+    needs_presence = False
 
     def _remove(candidate):                       # absence decided INSIDE the lock
+        nonlocal needs_presence
         if rid not in candidate:                  # → concurrent double-delete is linearizable
             return None                           #   (no write), never a KeyError
-        _require_version(candidate[rid], expected)
+        existing = candidate[rid]
+        if authorize_transition is not None:
+            needs_presence = authorize_transition(existing, None)
+        _require_version(existing, expected)
         del candidate[rid]
         return rid
 
+    def _check(session):
+        if needs_presence and check_session is not None:
+            check_session(session)
+
     try:
-        touched = await _commit_automation(rt, _remove)
+        touched = await _commit_automation(
+            rt, _remove, check=_check if check_session is not None else None,
+        )
     except _VersionConflict:
         return {"ok": False, "error": AUTOMATION_VERSION_CONFLICT}
     except OSError as exc:
+        if isinstance(exc.__cause__, PermissionError):
+            raise exc.__cause__ from None
         return {"ok": False, "error": f"automations save failed: {exc!r}"}
     return {"ok": True, "deleted": touched is not None}
 

@@ -30,7 +30,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
 
 from . import auth, authz
-from .automations import AutomationStore, Rule
+from .automations import AutomationStore, HOUSEHOLD_AUDIT_DETAIL, Rule, household_timing_hash
 from .budget.i18n import preferred_languages
 from .db import (AlarmPresence, AppMeta, Audit, AuthSessionRevocation, Automation, BudgetHouseholdMember,
                  BudgetReceiptDeviceToken, BudgetReceiptPairCode, NativeLoginCode, Node, PermissionGrant, User,
@@ -73,6 +73,7 @@ _LEGACY_SELF_BUDGET_GRANTS = frozenset({
     "budget.receipts.match",
 })
 _DEVICE_STATE_KEY = "device_state"
+_HOUSEHOLD_LEVELS_KEY = "automation_household_levels"
 
 
 class SessionPhaseUnsupported(RuntimeError):
@@ -224,6 +225,36 @@ def _mirror_registry_payload(session: Session, data: dict) -> None:
     session.execute(delete(Node).where(Node.key.not_in(set(nodes))))
 
 
+def _valid_household_hashes(rule_specs) -> "dict[str, str]":
+    hashes: dict[str, str] = {}
+    for spec in rule_specs:
+        if not isinstance(spec, dict):
+            continue
+        try:
+            rule = Rule.from_dict(spec, allow_legacy_ir_controls=True)
+        except ValueError:
+            continue
+        if rule.trigger["type"] == "household":
+            hashes[rule.id] = household_timing_hash(rule)
+    return hashes
+
+
+def _prune_household_levels_in_session(session: Session, rule_specs) -> None:
+    row = session.get(AppMeta, _HOUSEHOLD_LEVELS_KEY)
+    if row is None:
+        return
+    valid = _valid_household_hashes(rule_specs)
+    kept = {
+        rid: [thash, lvl]
+        for rid, (thash, lvl) in _parse_household_levels(row.value).items()
+        if valid.get(rid) == thash
+    }
+    if kept:
+        row.value = _dump(kept)
+    else:
+        session.delete(row)
+
+
 def _mirror_automations_payload(session: Session, data: dict) -> None:
     rules = data.get("rules", [])
     ids = set()
@@ -231,6 +262,7 @@ def _mirror_automations_payload(session: Session, data: dict) -> None:
         ids.add(rule["id"])
         _upsert(session, Automation, "id", rule["id"], {"position": position, "rule_json": _dump(rule)})
     session.execute(delete(Automation).where(Automation.id.not_in(ids)))
+    _prune_household_levels_in_session(session, rules)
 
 
 def registry_db_writer(engine):
@@ -263,6 +295,98 @@ def load_registry(engine, path, *, writer) -> Registry:
     return Registry(path, nodes=nodes, mode=read_mode(engine), writer=writer)
 
 
+def _parse_household_levels(raw: "str | None") -> "dict[str, tuple[str, bool]]":
+    if not isinstance(raw, str):
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return {}
+    if not isinstance(parsed, dict):
+        return {}
+    out: dict[str, tuple[str, bool]] = {}
+    for rid, entry in parsed.items():
+        if (isinstance(rid, str) and isinstance(entry, list) and len(entry) == 2
+                and isinstance(entry[0], str) and isinstance(entry[1], bool)):
+            out[rid] = (entry[0], entry[1])
+    return out
+
+
+def save_household_levels(levels: "dict[str, tuple[str, bool]]", *, engine=None) -> bool:
+    """Persist per-rule ``{rule_id: [timing_hash, level_bool]}`` in SQLite ``app_meta``.
+
+    When the database is authoritative for automations, filters ``levels`` against the live ``Automation``
+    rows inside the same ``BEGIN IMMEDIATE`` transaction so an out-of-date writer can never resurrect a
+    deleted or edited rule's level.
+    """
+    own_engine = engine is None
+    if own_engine and not _settings_enabled():
+        return False
+    db_engine = None
+    try:
+        if own_engine:
+            db_engine, _ = init_db()
+        else:
+            db_engine = engine
+        with _immediate_transaction(db_engine) as session:
+            candidates = dict(levels)
+            if session.get(AppMeta, _AUTHORITATIVE) is not None:
+                specs = []
+                for rule_json in session.scalars(select(Automation.rule_json)):
+                    try:
+                        specs.append(json.loads(rule_json))
+                    except ValueError:
+                        continue
+                valid = _valid_household_hashes(specs)
+                candidates = {rid: entry for rid, entry in candidates.items() if valid.get(rid) == entry[0]}
+            payload = {rid: [thash, lvl] for rid, (thash, lvl) in sorted(candidates.items())}
+            if payload:
+                _upsert(session, AppMeta, "key", _HOUSEHOLD_LEVELS_KEY, {"value": _dump(payload)})
+            else:
+                session.execute(delete(AppMeta).where(AppMeta.key == _HOUSEHOLD_LEVELS_KEY))
+        return True
+    except Exception as error:
+        if _is_sqlite_contention(error):
+            log.warning("automation household levels save skipped, database busy")
+        else:
+            log.exception("automation household levels save failed")
+        return False
+    finally:
+        if own_engine and db_engine is not None:
+            db_engine.dispose()
+
+
+def load_household_levels(*, engine=None) -> "dict[str, tuple[str, bool]]":
+    """Load persisted ``{rule_id: (timing_hash, level_bool)}`` from SQLite ``app_meta``."""
+    own_engine = engine is None
+    if own_engine and not _settings_enabled():
+        return {}
+    db_engine = None
+    try:
+        if own_engine:
+            db_engine, _ = init_db()
+        else:
+            db_engine = engine
+        with Session(db_engine) as session:
+            row = session.get(AppMeta, _HOUSEHOLD_LEVELS_KEY)
+        return {} if row is None else _parse_household_levels(row.value)
+    except Exception:
+        log.exception("automation household levels load failed")
+        return {}
+    finally:
+        if own_engine and db_engine is not None:
+            db_engine.dispose()
+
+
+def attach_household_levels(automation_engine) -> None:
+    """Wire SQLite ``app_meta`` level persistence onto ``automation_engine`` when not already wired."""
+    if automation_engine is None or not _settings_enabled():
+        return
+    if automation_engine._household_levels_writer is None:
+        automation_engine._household_levels_writer = save_household_levels
+        automation_engine.adopt_household_levels(load_household_levels())
+
+
 def load_automations(engine, path, *, writer) -> AutomationStore:
     """Build an AutomationStore from the DB rows (eval order = ``position``), persisting via ``writer``.
     A row that fails validation is skipped+logged — one bad rule can't lock out the rest (mirrors
@@ -270,6 +394,7 @@ def load_automations(engine, path, *, writer) -> AutomationStore:
     store = AutomationStore(path, writer=writer)
     with Session(engine) as session:
         rows = session.execute(select(Automation).order_by(Automation.position)).scalars().all()
+        levels_row = session.get(AppMeta, _HOUSEHOLD_LEVELS_KEY)
     for row in rows:
         try:
             rule = Rule.from_dict(json.loads(row.rule_json), allow_legacy_ir_controls=True)
@@ -277,6 +402,13 @@ def load_automations(engine, path, *, writer) -> AutomationStore:
             log.warning("automations DB: skipping invalid rule %r (%s)", row.id, exc)
             continue
         store.rules[rule.id] = rule
+    raw_levels = _parse_household_levels(None if levels_row is None else levels_row.value)
+    store._initial_household_levels = {
+        rid: entry for rid, entry in raw_levels.items()
+        if rid in store.rules and store.rules[rid].trigger["type"] == "household"
+        and entry[0] == household_timing_hash(store.rules[rid])
+    }
+    store._household_levels_writer = lambda levels: save_household_levels(levels, engine=engine)
     return store
 
 
@@ -1605,6 +1737,16 @@ def append_audit_in_session(session, *, actor, action, target=None, detail=None,
         .offset(TOOL_CALL_MAX_ROWS if tool_call else max_rows)).scalar()
     if oldest_kept is not None:
         session.execute(delete(Audit).where(same_budget, Audit.id <= oldest_kept))
+
+
+def household_audit_excluded():
+    """SQLite predicate keeping audit rows that do NOT reveal a ``household`` automation rule."""
+    fired = Audit.actor.startswith("automation:", autoescape=True) & (Audit.detail == HOUSEHOLD_AUDIT_DETAIL)
+    edited = Audit.action.in_(("automation_set", "automation_delete", AUDIT_TOOL_CALL)) & (
+        Audit.detail.startswith("household ", autoescape=True)
+        | Audit.detail.startswith("tool=automation_update household=1", autoescape=True)
+    )
+    return (fired | edited).is_not(True)
 
 
 def recent_audit(engine, limit=AUDIT_FEED_ROWS, *, where=()) -> list:

@@ -57,6 +57,9 @@ describe("trigSummary", () => {
     [{ type: "sun", event: "sunrise", offset_min: 0, days: null }, "sunrise"], // same null shape for sun
     [{ type: "presence", mac: "aa:bb", event: "leave" }, "aa:bb leave"],
     [{ type: "cron", expr: "*/5 * * * *" }, "cron */5 * * * *"],
+    [{ type: "household", state: "occupied" }, "household occupied"],
+    [{ type: "household", state: "empty" }, "household empty"],
+    [{ type: "household", state: "any" }, "household any"],
   ];
   for (const [t, expected] of cases) {
     it(`summarises ${t.type} → ${expected}`, () => {

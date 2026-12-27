@@ -26,6 +26,8 @@ export function trigSummary(t: Trigger): string {
       return `${t.mac} ${t.event}`;
     case "cron":
       return msg("auto.trig.cron", { expr: t.expr });
+    case "household":
+      return msg("auto.trig.household", { state: t.state });
     default:
       // The rule is cast from JSON (server-validated, but defensively): an
       // unknown future trigger type shows its raw `type` rather than "undefined".

@@ -118,7 +118,8 @@ class CatalogTests(unittest.TestCase):
         trigger = patch["properties"]["trigger"]["properties"]
         examples = [{**SWITCH, "endpoint": 1}, {"type": "scene", "node": 1, "scene_id": 1}, {"type": "cron", "expr": "* * * * *"},
                     {"type": "time", "at": "07:00", "days": [6]}, {"type": "presence", "mac": PHONE, "event": "leave"},
-                    {"type": "sun", "event": "sunrise", "offset_min": 5, "days": [6]}]
+                    {"type": "sun", "event": "sunrise", "offset_min": 5, "days": [6]},
+                    {"type": "household", "state": "occupied"}]
         self.assertEqual({example["type"] for example in examples}, set(trigger["type"]["enum"]))
         self.assertEqual({"phone" if name == "mac" else name for example in examples for name in example}, set(trigger))
         for example in examples:

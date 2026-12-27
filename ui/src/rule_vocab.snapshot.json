@@ -1,5 +1,13 @@
 {
-  "trigger_types": ["scene", "state", "time", "sun", "presence", "cron"],
+  "trigger_types": [
+    "scene",
+    "state",
+    "time",
+    "sun",
+    "presence",
+    "cron",
+    "household"
+  ],
   "state_fields": {
     "crib_temp": true,
     "door": false,
@@ -14,10 +22,47 @@
     "thermostat_on": false,
     "voltage_v": false
   },
-  "cmp_ops": ["eq", "ge", "gt", "le", "lt", "ne"],
-  "frame_action_ops": ["cover", "level", "lights", "raw", "switch", "thermostat", "thermostat_power"],
-  "modes": ["proxy", "standalone"],
-  "sun_events": ["sunrise", "sunset"],
-  "presence_events": ["arrive", "leave"],
-  "condition_types": ["state", "time_window"]
+  "cmp_ops": [
+    "eq",
+    "ge",
+    "gt",
+    "le",
+    "lt",
+    "ne"
+  ],
+  "frame_action_ops": [
+    "cover",
+    "level",
+    "lights",
+    "raw",
+    "switch",
+    "thermostat",
+    "thermostat_power"
+  ],
+  "modes": [
+    "proxy",
+    "standalone"
+  ],
+  "sun_events": [
+    "sunrise",
+    "sunset"
+  ],
+  "presence_events": [
+    "arrive",
+    "leave"
+  ],
+  "condition_types": [
+    "state",
+    "time_window",
+    "household"
+  ],
+  "household_states": [
+    "occupied",
+    "empty"
+  ],
+  "household_trigger_states": [
+    "occupied",
+    "empty",
+    "any"
+  ]
 }

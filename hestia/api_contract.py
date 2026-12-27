@@ -396,7 +396,17 @@ MONTH_SETTLED_EXPECTED_VERSION = tuple(int(part) for part in MONTH_SETTLED_EXPEC
 #          X-Hestia-Contract-Version. No migration.
 DEVICE_ENDED_VERSION_LABEL = "0.136.0"
 DEVICE_ENDED_VERSION = tuple(int(part) for part in DEVICE_ENDED_VERSION_LABEL.split("."))
-CONTRACT_VERSION = DEVICE_ENDED_VERSION_LABEL
+# 0.137.0: whole-household presence automation trigger (``occupied``, ``empty``, ``any`` + ``time_window``) and
+#          condition (``occupied``, ``empty``) from stored phone reports (#747); requires ``alarm.view`` to read,
+#          write, delete, or view audit rows of such rules. No migration.
+HOUSEHOLD_RULES_VERSION_LABEL = "0.137.0"
+HOUSEHOLD_RULES_VERSION = tuple(int(part) for part in HOUSEHOLD_RULES_VERSION_LABEL.split("."))
+CONTRACT_VERSION = HOUSEHOLD_RULES_VERSION_LABEL
+_HOUSEHOLD_RULES_NOTE = (
+    f" From {HOUSEHOLD_RULES_VERSION_LABEL}, rules that read whole-household presence "
+    "(trigger or condition type household) also require alarm.view.")
+_AUDIT_HOUSEHOLD_NOTE = (
+    f" From {HOUSEHOLD_RULES_VERSION_LABEL}, audit rows of household-presence automations require alarm.view.")
 _AUTOMATION_VERSION_DESC = (
     "An opaque digest of the rule, for expected_version. Omitted before "
     f"{AUTOMATION_VERSION_VERSION_LABEL} in X-Hestia-Contract-Version.")
@@ -821,14 +831,22 @@ class TriggerCron(BaseModel):
     expr: str
 
 
+class TriggerHousehold(BaseModel):
+    """Whole-household presence trigger from stored phone reports (#747)."""
+
+    model_config = _READ
+    type: Literal["household"]
+    state: Literal["occupied", "empty", "any"]
+
+
 Trigger = Annotated[
-    TriggerScene | TriggerState | TriggerTime | TriggerSun | TriggerPresence | TriggerCron,
+    TriggerScene | TriggerState | TriggerTime | TriggerSun | TriggerPresence | TriggerCron | TriggerHousehold,
     Field(discriminator="type"),
 ]
 
 
 class StatePredicate(BaseModel):
-    """A condition with NO `type` key (the absence IS the discriminant vs time_window)."""
+    """A condition with NO `type` key (the absence IS the discriminant vs time_window/household)."""
 
     model_config = _READ
     field: RuleField
@@ -849,9 +867,17 @@ class TimeWindowCondition(BaseModel):
     days: Annotated[list[Weekday], Field(default=None, json_schema_extra=_OMIT)] = None
 
 
-# A condition is a time_window (has `type`) OR a bare state predicate (no `type`) — disjoint by their
-# required fields, so a smart union resolves them without a shared discriminator.
-RuleCondition = TimeWindowCondition | StatePredicate
+class HouseholdCondition(BaseModel):
+    """Whole-household presence guard condition (`occupied` or `empty`; `unknown` evaluates false)."""
+
+    model_config = _READ
+    type: Literal["household"]
+    state: Literal["occupied", "empty"]
+
+
+# A condition is a time_window or household (has `type`) OR a bare state predicate (no `type`) — disjoint by
+# their required fields, so a smart union resolves them without a shared discriminator.
+RuleCondition = TimeWindowCondition | HouseholdCondition | StatePredicate
 
 
 class RuleAction(BaseModel):
@@ -921,8 +947,8 @@ class AutomationDeleted(BaseModel):
 
 
 _AUTOMATION_MODELS = (TriggerScene, TriggerState, TriggerTime, TriggerSun, TriggerPresence, TriggerCron,
-                      StatePredicate, TimeWindowCondition, RuleAction, Rule, RuleInput,
-                      AutomationsList, AutomationSaved, AutomationDeleted)
+                      TriggerHousehold, StatePredicate, TimeWindowCondition, HouseholdCondition, RuleAction,
+                      Rule, RuleInput, AutomationsList, AutomationSaved, AutomationDeleted)
 
 
 # ---- read shapes (responses the web UI + Vesta consume) --------------------
@@ -1007,6 +1033,22 @@ class RuleVocab(BaseModel):
     sun_events: list[str]
     presence_events: list[str]
     condition_types: list[str]
+    household_states: Annotated[
+        list[str],
+        Field(
+            default=None,
+            json_schema_extra=_OMIT,
+            description=f"Whole-household condition states (occupied, empty). Added in {HOUSEHOLD_RULES_VERSION_LABEL}.",
+        ),
+    ] = None
+    household_trigger_states: Annotated[
+        list[str],
+        Field(
+            default=None,
+            json_schema_extra=_OMIT,
+            description=f"Whole-household trigger states (occupied, empty, any). Added in {HOUSEHOLD_RULES_VERSION_LABEL}.",
+        ),
+    ] = None
 
 
 class KlimaState(BaseModel):
@@ -6691,7 +6733,7 @@ def build_openapi() -> dict:
                     "operationId": "audit",
                     "summary": "Recent audit-log rows (newest first, capped 200)",
                     "description": "Alarm audit rows require alarm.view and system.manage_users." + _AUDIT_IDLE_NOTE
-                    + _AUDIT_MEMBERS_NOTE + _AUDIT_CREDENTIAL_NOTE,
+                    + _AUDIT_MEMBERS_NOTE + _AUDIT_CREDENTIAL_NOTE + _AUDIT_HOUSEHOLD_NOTE,
                     "responses": {
                         "200": {"description": "the audit feed",
                                 "content": {_APP_JSON: {"schema": _ref("AuditFeed")}}},
@@ -7279,7 +7321,8 @@ def build_openapi() -> dict:
                 "get": {
                     "operationId": "listAutomations",
                     "summary": "List every saved automation rule",
-                    "description": "Requires the admin role (rules can carry presence-trigger MACs).",
+                    "description": "Requires the admin role (rules can carry presence-trigger MACs)."
+                    + _HOUSEHOLD_RULES_NOTE,
                     "parameters": [automation_contract_header],
                     "responses": {
                         "200": {"description": "the rules",
@@ -7290,7 +7333,8 @@ def build_openapi() -> dict:
                 "post": {
                     "operationId": "saveAutomation",
                     "summary": "Create or replace a rule (the body IS the rule; id is client-supplied)",
-                    "description": "Requires the admin role. Authoritative validation is Rule.from_dict.",
+                    "description": "Requires the admin role. Authoritative validation is Rule.from_dict."
+                    + _HOUSEHOLD_RULES_NOTE,
                     "parameters": [automation_contract_header],
                     "requestBody": {"required": True,
                                     "content": {_APP_JSON: {"schema": _ref("RuleInput")}}},
@@ -7298,6 +7342,8 @@ def build_openapi() -> dict:
                         "200": {"description": "saved",
                                 "content": {_APP_JSON: {"schema": _ref("AutomationSaved")}}},
                         "400": {"description": "invalid rule or contract version", **err},
+                        "403": {"description": f"auth_forbidden: household rule requires alarm.view (from {HOUSEHOLD_RULES_VERSION_LABEL})",
+                                **err},
                         "409": automation_conflict_err,
                         "500": {"description": "save failed", **err},
                     },
@@ -7307,7 +7353,7 @@ def build_openapi() -> dict:
                 "post": {
                     "operationId": "deleteAutomation",
                     "summary": "Delete a rule by id (deleted=false, still 200, for an absent id)",
-                    "description": _ADMIN_ROLE_DESC,
+                    "description": _ADMIN_ROLE_DESC + _HOUSEHOLD_RULES_NOTE,
                     "requestBody": {
                         "required": True,
                         "content": {_APP_JSON: {"schema": {
@@ -7321,6 +7367,8 @@ def build_openapi() -> dict:
                         "200": {"description": "deleted (or no-op)",
                                 "content": {_APP_JSON: {"schema": _ref("AutomationDeleted")}}},
                         "400": {"description": "invalid id", **err},
+                        "403": {"description": f"auth_forbidden: household rule requires alarm.view (from {HOUSEHOLD_RULES_VERSION_LABEL})",
+                                **err},
                         "409": automation_conflict_err,
                         "500": {"description": "save failed", **err},
                     },
