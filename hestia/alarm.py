@@ -946,6 +946,12 @@ class _Observation(NamedTuple):
     order: int
 
 
+def _uncounted_audit_id(session, username: str) -> "int | None":
+    return session.scalar(
+        select(func.max(Audit.id)).where(Audit.action == AUDIT_MEMBER_UNCOUNTED, Audit.target == username)
+    )
+
+
 class AlarmEngine:
     """Occupancy, arming, sensor triggers, debounce, entry delay, SSE, audit, notifier."""
 
@@ -1317,8 +1323,13 @@ class AlarmEngine:
         armed_notice_before = None if armed_notice_row is None else armed_notice_row.value
         armed_members_row = session.get(AppMeta, _MISSING_ARMED_MEMBERS_KEY)
         armed_members_before = None if armed_members_row is None else json.loads(armed_members_row.value)
-        if armed_members_before is not None and armed_members_before[0] == current_unsent:
-            prior_armed = set(armed_members_before[1])
+        if current_unsent is not None and armed_members_before is not None and (
+            armed_members_before[0] == current_unsent or armed_notice_before == armed_members_before[0]
+        ):
+            prior_armed = {
+                name for name, saved_id in armed_members_before[1]
+                if noted.get(name) == current_unsent and _uncounted_audit_id(session, name) == saved_id
+            }
         elif current_unsent is not None and armed_notice_before == current_unsent:
             prior_armed = {name for name, notice in noted.items() if notice == current_unsent}
         else:
@@ -1346,7 +1357,8 @@ class AlarmEngine:
             session.delete(unsent)
             current_unsent = None
         armed_after = sorted(
-            name for name in armed_missing
+            [name, _uncounted_audit_id(session, name)]
+            for name in armed_missing
             if current_unsent is not None and noted.get(name) == current_unsent
         )
         armed_notice_after = current_unsent if armed_after else None

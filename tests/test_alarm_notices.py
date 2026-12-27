@@ -976,10 +976,12 @@ class NoticeTests(unittest.TestCase):
         # Rollback compatibility: _MISSING_ARMED_NOTICE_KEY stays a bare notice ID matching the pending notice.
         pending_id = self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING)
         with self.sessions() as session:
+            lodger_audit_id = alarm._uncounted_audit_id(session, "lodger")
+            self.assertIsNotNone(lodger_audit_id)
             self.assertEqual(session.get(db.AppMeta, alarm._MISSING_ARMED_NOTICE_KEY).value, pending_id)
             self.assertEqual(
                 json.loads(session.get(db.AppMeta, alarm._MISSING_ARMED_MEMBERS_KEY).value),
-                [pending_id, ["lodger"]],
+                [pending_id, [["lodger", lodger_audit_id]]],
             )
         # Once lodger recovers in Auto leaving only spouse missing, rearming drops the Auto-only notice.
         self.engine.set_mode("auto", "owner")
@@ -987,6 +989,100 @@ class NoticeTests(unittest.TestCase):
         with self.sessions() as session:
             self.assertIsNone(session.get(db.AppMeta, alarm._MISSING_ARMED_NOTICE_KEY))
             self.assertIsNone(session.get(db.AppMeta, alarm._MISSING_ARMED_MEMBERS_KEY))
+        self.engine.set_mode("armed", "owner")
+        self.assertEqual(self._pending(), [])
+
+        # Real multi-step chain: upgrade -> rollback to v2.4.2 -> Auto replacement notice -> upgrade again -> arm.
+        def v242_note_uncounted(engine, session, now, occ, *, tell, auto, armed=False, blocked, dropped):
+            row = session.get(db.AppMeta, alarm._UNCOUNTED_KEY)
+            before = {} if row is None else json.loads(row.value)
+            delay_row = session.get(db.AppMeta, alarm._MISSING_DELAY_KEY)
+            delayed_before = {} if delay_row is None else json.loads(delay_row.value)
+            delayed = dict(delayed_before)
+            missing_now = {m["username"] for m in occ["uncounted_members"] if m["status"] == alarm.MEMBER_MISSING}
+            for name in list(delayed):
+                if name not in missing_now:
+                    del delayed[name]
+            noted = {}
+            new = []
+            armed_delayed = False
+            for member in occ["uncounted_members"]:
+                username, status = member["username"], member["status"]
+                if status == alarm.MEMBER_NEVER_COUNTED:
+                    continue
+                if username not in before:
+                    store_sql.append_audit_in_session(
+                        session, actor="system", action=alarm.AUDIT_MEMBER_UNCOUNTED, target=username, ts=now,
+                    )
+                notice = before.get(username)
+                noted[username] = None if status != alarm.MEMBER_MISSING or notice == dropped else notice
+                if status == alarm.MEMBER_MISSING and noted[username] is None:
+                    if username in delayed:
+                        if armed and not auto:
+                            armed_delayed = True
+                        del delayed[username]
+                    new.append(username)
+            unsent = session.get(db.AppMeta, alarm._NOTICE_KEYS[alarm.PUSH_MEMBER_MISSING])
+            armed_row = session.get(db.AppMeta, alarm._MISSING_ARMED_NOTICE_KEY)
+            armed_notice = None if armed_row is None else armed_row.value
+            armed_set = False
+            if not auto and not armed_delayed:
+                noted.update(dict.fromkeys(new, ""))
+            elif blocked is not None:
+                noted.update(dict.fromkeys(new, blocked))
+            elif new and tell:
+                waiting = [] if unsent is None else [n for n, v in noted.items() if v == unsent.value]
+                notice = engine._queue_notice(session, alarm.PUSH_MEMBER_MISSING)
+                noted.update(dict.fromkeys([*new, *waiting], notice))
+                if armed_delayed:
+                    session.merge(db.AppMeta(key=alarm._MISSING_ARMED_NOTICE_KEY, value=notice))
+                    armed_notice = notice
+                    armed_set = True
+            keep = (
+                unsent is not None
+                and (auto or (armed and unsent.value == armed_notice))
+                and unsent.value in noted.values()
+            )
+            if unsent is not None and not keep:
+                session.delete(unsent)
+            if not armed_set and armed_row is not None and not keep:
+                session.delete(armed_row)
+            if delayed != delayed_before:
+                if delayed:
+                    session.merge(db.AppMeta(key=alarm._MISSING_DELAY_KEY, value=json.dumps(delayed)))
+                elif delay_row is not None:
+                    session.delete(delay_row)
+            if noted != before:
+                session.merge(db.AppMeta(key=alarm._UNCOUNTED_KEY, value=json.dumps(noted)))
+
+        self._both_home()
+        self._count("lodger", "home")
+        self.notifier.offline = True
+        self.engine.withdraw_presence("lodger-phone", "lodger")
+        self.engine.set_mode("armed", "owner")
+        first_id = self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING)
+        self.assertIsNotNone(first_id)
+        with mock.patch.object(alarm.AlarmEngine, "_note_uncounted", v242_note_uncounted):
+            self.engine.set_mode("auto", "owner")
+            self.engine.unenroll("spouse-phone")
+        replaced_id = self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING)
+        self.assertIsNotNone(replaced_id)
+        self.assertNotEqual(replaced_id, first_id)
+        with self.sessions() as session:
+            self.assertEqual(session.get(db.AppMeta, alarm._MISSING_ARMED_NOTICE_KEY).value, first_id)
+            self.assertEqual(json.loads(session.get(db.AppMeta, alarm._MISSING_ARMED_MEMBERS_KEY).value)[0], first_id)
+        # Re-upgraded engine preserves the replaced pending notice on manual arming because lodger never recovered.
+        self.engine.set_mode("armed", "owner")
+        self.assertEqual(self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING), replaced_id)
+        # By contrast, if lodger recovered and dropped out anew via Auto unenroll during the v2.4.2 rollback while
+        # spouse's unsent notice kept the old marker row alive, re-upgrading does not carry the stale marker forward.
+        with mock.patch.object(alarm.AlarmEngine, "_note_uncounted", v242_note_uncounted):
+            self.engine.set_mode("auto", "owner")
+            self._count("lodger", "home")
+            self.engine.unenroll("lodger-phone")
+        with self.sessions() as session:
+            self.assertEqual(session.get(db.AppMeta, alarm._MISSING_ARMED_NOTICE_KEY).value, replaced_id)
+            self.assertEqual(json.loads(session.get(db.AppMeta, alarm._MISSING_ARMED_MEMBERS_KEY).value)[0], replaced_id)
         self.engine.set_mode("armed", "owner")
         self.assertEqual(self._pending(), [])
 

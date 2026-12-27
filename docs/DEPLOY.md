@@ -170,8 +170,10 @@ the person signed in before a budget owner revoked one of their phones; then the
 it keeps the 180-day limit and moves only the 90 days of inactivity, up to that limit. Both warnings use the same text, which asks for that
 at once and names no period. The warning goes to the phones of the member
 whose phone it is. If none of them gets alerts, it goes to the alarm managers, without a name. If the phone is silent
-and managers were not reached by `auto_stale`, it goes straight to the managers (falling back to the member if no
-manager gets alerts). On the final stage (3 days), if the member's phones cannot be reached for 24 hours, the warning is
+and managers were not reached by an undropped `auto_stale` for that member, it goes straight to the managers (falling
+back to the member if no manager gets alerts); an undropped `auto_stale` holds back silent warnings for all of that
+member's phones, whereas a dropped one does not, so a manager reached before the drop can receive both. On the final
+stage (3 days), if the member's phones cannot be reached for 24 hours, the warning is
 sent to the managers too while keeping the member retries alive (with separate progress and told records for member and
 managers). With nobody to tell, it waits. If it goes to the managers after all, or back to the member, the tries start
 anew. Each is sent once per stage for a credential, and retried like the other notices. There is none if the member has
