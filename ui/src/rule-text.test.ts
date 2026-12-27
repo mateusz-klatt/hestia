@@ -20,9 +20,9 @@ afterEach(async () => {
 describe("triggerText", () => {
   const cases: [Trigger, string][] = [
     [{ type: "scene", node: 5, scene_id: 2 }, "Lamp: Scene 2"],
-    [{ type: "state", node: 7, field: "temperature", op: "gt", value: 22 }, "Bedroom: Temperature > 22.0°"],
-    [{ type: "state", node: 7, field: "setpoint", op: "le", value: 19 }, "Bedroom: Setpoint ≤ 19.0°"],
-    [{ type: "state", node: 7, field: "temperature", op: "lt", value: 21.04 }, "Bedroom: Temperature < 21.04°C"],
+    [{ type: "state", node: 7, field: "temperature", op: "gt", value: 22 }, "Bedroom: Temperature > 22°"],
+    [{ type: "state", node: 7, field: "setpoint", op: "le", value: 19 }, "Bedroom: Setpoint ≤ 19°"],
+    [{ type: "state", node: 7, field: "temperature", op: "lt", value: 21.04 }, "Bedroom: Temperature < 21.04°"],
     [{ type: "state", node: 7, field: "power_w", op: "ge", value: 5 }, "Bedroom: power_w ≥ 5"],
     [{ type: "state", node: 16, field: "motion", op: "eq", value: true }, "node 16: motion"],
     [{ type: "state", node: 16, field: "motion", op: "ne", value: true }, "node 16: ≠ motion"],
@@ -53,11 +53,11 @@ describe("triggerText", () => {
   }
 });
 
-it("keeps a threshold exact in the user's scale too", () => {
+it("tells the exact temperature in the user's scale", () => {
   vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "hestia.tempScale" ? "F" : null) });
-  const below = (value: number): string => triggerText({ type: "state", node: 7, field: "temperature", op: "lt", value }, devices);
-  expect(below(21.5)).toBe("Bedroom: Temperature < 70.7°F");
-  expect(below(21.04)).toBe("Bedroom: Temperature < 21.04°C");
+  expect(triggerText({ type: "state", node: 7, field: "temperature", op: "lt", value: 20.2 }, devices))
+    .toBe("Bedroom: Temperature < 68.36°F");
+  expect(actionsText([{ op: "thermostat", node: 7, celsius: 20.24 }], devices)).toBe("Bedroom: 68.36°F"); // 20.2 °C is sent
 });
 
 describe("conditionsText", () => {
@@ -94,8 +94,10 @@ describe("actionsText", () => {
     [{ op: "switch", node: 2, on: false, endpoint: null }, "Hall: Off"], // the whole device
     [{ op: "thermostat_power", node: 7, on: false }, "Bedroom: Off"],
     [{ op: "thermostat_power", node: 2, on: false, endpoint: 1 }, "Hall: Off"], // only a switch has channels
-    [{ op: "thermostat", node: 7, celsius: 21 }, "Bedroom: 21.0°"],
-    [{ op: "thermostat", node: 7, celsius: 21.25 }, "Bedroom: 21.25°C"],
+    [{ op: "thermostat", node: 7, celsius: 21 }, "Bedroom: 21°"],
+    [{ op: "thermostat", node: 7, celsius: 21.24 }, "Bedroom: 21.2°"], // the command sends tenths
+    [{ op: "thermostat", node: 7, celsius: 21.25 }, "Bedroom: 21.2°"], // and a half goes to the even one
+    [{ op: "thermostat", node: 7, celsius: 21.75 }, "Bedroom: 21.8°"],
     [{ op: "cover", node: 9, value: 99 }, "node 9: raised"],
     [{ op: "cover", node: 9, value: 0 }, "node 9: lowered"],
     [{ op: "cover", node: 9, value: 64 }, "node 9: 50%"], // the same scale as the slider

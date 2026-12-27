@@ -3,7 +3,7 @@ import type { DeviceInfo, Rule, RuleAction, Trigger } from "./api/types";
 import { currentLocale, t } from "./i18n";
 import { coverPercent } from "./render/cover";
 import { channelLabel, deviceLabel } from "./render/devices";
-import { fmtTemp } from "./render/format";
+import { fmtTempExact } from "./render/format";
 
 export type Devices = Record<string, DeviceInfo>;
 
@@ -85,11 +85,6 @@ function daysText(days: unknown): string {
 
 const onOffText = (on: boolean): string => t(on ? "ctl.on" : "ctl.off");
 
-/** A temperature in the user's scale, which shows one decimal; a number with more of them stays as it is stored. */
-function degreesText(celsius: number): string {
-  return Number(celsius.toFixed(1)) === celsius ? fmtTemp(celsius) : `${String(celsius)}°C`;
-}
-
 /** A yes/no state in words: on, open, motion. `null` for everything else. */
 function binaryText(field: string, value: unknown): string | null {
   if (field === "door") {
@@ -111,7 +106,7 @@ function comparisonText(field: string, op: string, value: unknown): string {
   let label = field;
   if (field === "temperature") label = t("user.temperature");
   if (field === "setpoint") label = t("audit.action.setpoint");
-  return `${label} ${OPERATORS[op] ?? op} ${degrees && typeof value === "number" ? degreesText(value) : String(value)}`;
+  return `${label} ${OPERATORS[op] ?? op} ${degrees && typeof value === "number" ? fmtTempExact(value) : String(value)}`;
 }
 
 function predicateText(p: Fields, devices: Devices): string {
@@ -177,6 +172,18 @@ function levelText(value: number): string {
   return value === 0 ? t("ctl.off") : `${String(value)}%`;
 }
 
+/** The setpoint as the server sends it: in tenths of a degree, where Python rounds a half to the even number. */
+function setpointTenths(celsius: number): number {
+  const exact = celsius * 10;
+  const rounded = Math.round(exact);
+  return rounded - exact === 0.5 && rounded % 2 !== 0 ? rounded - 1 : rounded;
+}
+
+function setpointText(celsius: number): string | null {
+  const tenths = setpointTenths(celsius);
+  return fits(tenths, 0xffff) ? fmtTempExact(tenths / 10) : null; // the command has two bytes for it
+}
+
 /** The new state an action sets, or `null` when it can't be told in words. */
 function actionValue(action: RuleAction): string | null {
   const { on, celsius, value } = action;
@@ -184,8 +191,8 @@ function actionValue(action: RuleAction): string | null {
     case "switch":
     case "thermostat_power":
       return typeof on === "boolean" ? onOffText(on) : null;
-    case "thermostat": // sent as tenths of a degree in two bytes
-      return typeof celsius === "number" && fits(Math.round(celsius * 10), 0xffff) ? degreesText(celsius) : null;
+    case "thermostat":
+      return typeof celsius === "number" ? setpointText(celsius) : null;
     case "cover":
       return fits(value, 99) ? coverText(value) : null;
     case "level":

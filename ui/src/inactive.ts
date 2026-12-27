@@ -13,15 +13,11 @@ export interface InactiveDeps {
   confirm: (message: string) => boolean;
   /** Refresh the rest of the page after a change. */
   onChanged: () => void;
-  /** A new list has arrived, so `hiddenDevices` knows the names of what is hidden now. */
-  onLoaded: () => void;
 }
 
 export interface InactivePanel {
   /** The active devices, and whether the air conditioning is active, from each discovery snapshot. */
   setDevices: (devices: Record<string, DeviceInfo>, klimaActive: boolean) => void;
-  /** For the activity log, whose older entries name devices that are hidden now. */
-  hiddenDevices: () => Record<string, DeviceInfo>;
   refresh: () => Promise<void>;
 }
 
@@ -211,7 +207,6 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
       if (complete) newest = mine;
       else shown = null; // the next snapshot tries again
       draw(!busy);
-      if (nextHidden !== null) deps.onLoaded();
     }
     return complete;
   }
@@ -302,7 +297,6 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
       shown = now;
       drawChoice(true);
     },
-    hiddenDevices: () => hidden?.devices ?? {},
     refresh,
   };
 }

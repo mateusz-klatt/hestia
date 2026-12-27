@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { device } from "../fixtures";
 import {
-  battFmt, battLow, fmtHumidity, fmtTemp, freshnessMeta, relAgo, stateStr, thermostatNotResponding,
+  battFmt, battLow, fmtHumidity, fmtTemp, fmtTempExact, freshnessMeta, relAgo, stateStr, thermostatNotResponding,
 } from "./format";
 
 describe("fmtTemp", () => {
@@ -42,6 +42,14 @@ describe("fmtTemp — temperature scale", () => {
   it("falls back to Celsius for an unknown stored scale", () => {
     withScale("X");
     expect(fmtTemp(21)).toBe("21.0°");
+  });
+  it.each([
+    ["C", "22°", "20.2°", "21.04°"],
+    ["F", "71.6°F", "68.36°F", "69.872°F"],
+    ["K", "295.15 K", "293.35 K", "294.19 K"],
+  ])("fmtTempExact doesn't round in %s", (scale, whole, tenth, hundredth) => {
+    withScale(scale);
+    expect([22, 20.2, 21.04].map(fmtTempExact)).toEqual([whole, tenth, hundredth]);
   });
 });
 

@@ -122,7 +122,10 @@ let currentUsername: string | null = null; // the signed-in user (null when auth
 // UI-side — no DB change, so renames + locale changes also fix old rows). targets resolve to
 // "name · room"; 2-gang detail endpoints resolve to channel names.
 let latestDevices: Record<string, DeviceInfo> = {};
-const knownDevices = (): Record<string, DeviceInfo> => ({ ...inactivePanel?.hiddenDevices(), ...latestDevices });
+// Rules and older log entries also name devices that are hidden now. So the page keeps every device it has seen,
+// and no late or missing answer takes a name away.
+const seenDevices: Record<string, DeviceInfo> = {};
+const knownDevices = (): Record<string, DeviceInfo> => ({ ...seenDevices, ...latestDevices });
 let automationsList: AutomationsList | null = null; // its rows name the devices, which can arrive after the rules
 // The "Cały dom" whole-home panel, captured when it's opened, so live reports can re-sync its blind
 // slider to the current average. `wholeHomeExcluded` = whole-node "all" opt-outs (admin-only to read;
@@ -207,6 +210,7 @@ const live = new LiveController(
       renderKlima(roomsKlimaBox, data.klima, postIr);
     }
     latestDevices = data.devices; // feed the audit-target resolver with current names/rooms
+    Object.assign(seenDevices, latestDevices);
     alarmHandle?.setDevices(data.devices);
     inactivePanel?.setDevices(data.devices, data.klima.file !== undefined);
     automationsList?.refreshNames();
@@ -233,7 +237,14 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
   const dbStats = renderDbStats(el("dbstats"), fetchDbStats);
   inactivePanel = isAdmin
     ? renderInactive(el("inactive"), {
-        fetchInactive,
+        fetchInactive: async () => {
+          const list = await fetchInactive();
+          if (list !== null) { // the panel also waits for the rules, the names don't
+            Object.assign(seenDevices, list.devices);
+            automationsList?.refreshNames();
+          }
+          return list;
+        },
         setInactive,
         fetchRules: fetchAutomations,
         confirm: (message) => window.confirm(message),
@@ -241,7 +252,6 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
           void live.refresh();
           void assistantDevices?.refresh();
         },
-        onLoaded: () => { automationsList?.refreshNames(); }, // a rule can use a hidden device
       })
     : null;
   assistantDevices = isAdmin
