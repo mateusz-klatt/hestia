@@ -1,9 +1,9 @@
 /** Automation rules in plain words, for the list of rules and the names in the rule form. */
 import type { DeviceInfo, Rule, RuleAction, Trigger } from "./api/types";
 import { currentLocale, t } from "./i18n";
+import { tempScale } from "./prefs";
 import { coverPercent } from "./render/cover";
 import { channelLabel, deviceLabel } from "./render/devices";
-import { fmtTempExact } from "./render/format";
 
 export type Devices = Record<string, DeviceInfo>;
 
@@ -85,6 +85,9 @@ function daysText(days: unknown): string {
 
 const onOffText = (on: boolean): string => t(on ? "ctl.on" : "ctl.off");
 
+/** A temperature as the rule has it, in °C like in the form: another scale would need rounding. */
+const degreesText = (celsius: number): string => `${String(celsius)}°${tempScale() === "C" ? "" : "C"}`;
+
 /** A yes/no state in words: on, open, motion. `null` for everything else. */
 function binaryText(field: string, value: unknown): string | null {
   if (field === "door") {
@@ -106,7 +109,7 @@ function comparisonText(field: string, op: string, value: unknown): string {
   let label = field;
   if (field === "temperature") label = t("user.temperature");
   if (field === "setpoint") label = t("audit.action.setpoint");
-  return `${label} ${OPERATORS[op] ?? op} ${degrees && typeof value === "number" ? fmtTempExact(value) : String(value)}`;
+  return `${label} ${OPERATORS[op] ?? op} ${degrees && typeof value === "number" ? degreesText(value) : String(value)}`;
 }
 
 function predicateText(p: Fields, devices: Devices): string {
@@ -181,7 +184,7 @@ function setpointTenths(celsius: number): number {
 
 function setpointText(celsius: number): string | null {
   const tenths = setpointTenths(celsius);
-  return fits(tenths, 0xffff) ? fmtTempExact(tenths / 10) : null; // the command has two bytes for it
+  return fits(tenths, 0xffff) ? degreesText(tenths / 10) : null; // the command has two bytes for it
 }
 
 /** The new state an action sets, or `null` when it can't be told in words. */

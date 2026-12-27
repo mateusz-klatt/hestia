@@ -72,6 +72,7 @@ import { renderRf433 } from "./rf433";
 import { createRoomsView } from "./rooms";
 import { renderRuleForm, type RuleFormHandle } from "./ruleform";
 import { blindAverage, renderSceneControls, type SceneControls } from "./scenes";
+import { createSeenDevices } from "./seen-devices";
 import { reconcileServerSettings } from "./settings";
 import { renderUsersPanel } from "./users";
 import { renderViewSwitch, type ViewName } from "./view";
@@ -118,15 +119,12 @@ let inactivePanel: InactivePanel | null = null;
 let assistantDevices: AssistantDevicesPanel | null = null;
 let currentUsername: string | null = null; // the signed-in user (null when auth is off); the admin Users panel marks/guards this row
 
-// Audit feed: the live discovery map feeds the display-time humanizers (Codex/Copilot: read-time,
+// Audit feed: the devices seen so far feed the display-time humanizers (Codex/Copilot: read-time,
 // UI-side — no DB change, so renames + locale changes also fix old rows). targets resolve to
-// "name · room"; 2-gang detail endpoints resolve to channel names.
-let latestDevices: Record<string, DeviceInfo> = {};
-// Rules and older log entries also name devices that are hidden now. So the page keeps every device it has seen,
-// and no late or missing answer takes a name away.
-const seenDevices: Record<string, DeviceInfo> = {};
-const knownDevices = (): Record<string, DeviceInfo> => ({ ...seenDevices, ...latestDevices });
-let automationsList: AutomationsList | null = null; // its rows name the devices, which can arrive after the rules
+// "name · room"; 2-gang detail endpoints resolve to channel names. The list of rules names its devices from there too.
+let automationsList: AutomationsList | null = null;
+const seen = createSeenDevices(() => { automationsList?.refreshNames(); });
+let latestDevices: Record<string, DeviceInfo> = {}; // the active ones, from the last snapshot
 // The "Cały dom" whole-home panel, captured when it's opened, so live reports can re-sync its blind
 // slider to the current average. `wholeHomeExcluded` = whole-node "all" opt-outs (admin-only to read;
 // empty for a non-admin → the displayed average widens to all blinds, but the sweep still honours them).
@@ -169,7 +167,7 @@ const live = new LiveController(
     conn: el("conn"),
     status: el("status"),
   },
-  fetchDiscovery,
+  seen.remembering(fetchDiscovery),
   (tr, node, info) => {
     const ep = tr.dataset.ep;
     if (ep !== undefined) {
@@ -209,11 +207,9 @@ const live = new LiveController(
       renderIrButtons(roomsIrBox, data.ir_buttons, postIr);
       renderKlima(roomsKlimaBox, data.klima, postIr);
     }
-    latestDevices = data.devices; // feed the audit-target resolver with current names/rooms
-    Object.assign(seenDevices, latestDevices);
+    latestDevices = data.devices;
     alarmHandle?.setDevices(data.devices);
     inactivePanel?.setDevices(data.devices, data.klima.file !== undefined);
-    automationsList?.refreshNames();
     assistantDevices?.setDevices(data.devices);
     roomsView.update(data);
     wholeHomeHandle?.syncBlindAverage(); // keep the "Cały dom" slider on the live mean blind position
@@ -232,19 +228,12 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
   const calendar = mountCalendar(el("calendar-root"), canEditCalendar);
   // Budget visibility follows live own or delegated ledger capability, not the legacy role projection.
   const budget = canViewBudget ? mountBudget(el("budget-root"), currentUsername, onLogout) : null;
-  const audit = renderAuditFeed(el("audit-feed"), fetchAudit, knownDevices);
+  const audit = renderAuditFeed(el("audit-feed"), fetchAudit, () => seen.devices);
   const rf433 = renderRf433(el("rf433"), fetchRf433);
   const dbStats = renderDbStats(el("dbstats"), fetchDbStats);
   inactivePanel = isAdmin
     ? renderInactive(el("inactive"), {
-        fetchInactive: async () => {
-          const list = await fetchInactive();
-          if (list !== null) { // the panel also waits for the rules, the names don't
-            Object.assign(seenDevices, list.devices);
-            automationsList?.refreshNames();
-          }
-          return list;
-        },
+        fetchInactive: seen.remembering(fetchInactive),
         setInactive,
         fetchRules: fetchAutomations,
         confirm: (message) => window.confirm(message),
@@ -390,7 +379,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
       postRule,
       deleteRule,
       confirm: (message) => window.confirm(message),
-      devices: knownDevices,
+      devices: () => seen.devices,
     });
     return rules;
   }

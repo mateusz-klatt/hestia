@@ -21,30 +21,21 @@ export function typeLabel(type: string): string {
   return key !== undefined ? t(key) : type;
 }
 
-function inUserScale(celsius: number, digits: (value: number) => string): string {
-  switch (tempScale()) {
-    case "F":
-      return `${digits((celsius * 9) / 5 + 32)}°F`;
-    case "K":
-      return `${digits(celsius + 273.15)} K`;
-    default:
-      return `${digits(celsius)}°`;
-  }
-}
-
 /**
  * A temperature (sensors report °C) in the user's chosen scale; `—` when null. Celsius keeps the
  * bare "°" (the default convention, so existing displays are unchanged); Fahrenheit / Kelvin show
  * an explicit unit since they're an opt-in.
  */
 export function fmtTemp(value: number | null): string {
-  return value === null ? "—" : inUserScale(value, (number) => number.toFixed(1));
-}
-
-/** The same without rounding, for a temperature that a rule compares with or sets. Twelve digits are more than
- *  anybody enters; they only cut off the error of the conversion (68.35999999999999 for 68.36). */
-export function fmtTempExact(celsius: number): string {
-  return inUserScale(celsius, (number) => String(Number(number.toPrecision(12))));
+  if (value === null) return "—";
+  switch (tempScale()) {
+    case "F":
+      return `${((value * 9) / 5 + 32).toFixed(1)}°F`;
+    case "K":
+      return `${(value + 273.15).toFixed(1)} K`;
+    default:
+      return `${value.toFixed(1)}°`;
+  }
 }
 
 /** Relative humidity (%RH) → whole percent; `—` when null. */

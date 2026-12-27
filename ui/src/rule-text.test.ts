@@ -23,6 +23,7 @@ describe("triggerText", () => {
     [{ type: "state", node: 7, field: "temperature", op: "gt", value: 22 }, "Bedroom: Temperature > 22°"],
     [{ type: "state", node: 7, field: "setpoint", op: "le", value: 19 }, "Bedroom: Setpoint ≤ 19°"],
     [{ type: "state", node: 7, field: "temperature", op: "lt", value: 21.04 }, "Bedroom: Temperature < 21.04°"],
+    [{ type: "state", node: 7, field: "temperature", op: "lt", value: 21.00000000001 }, "Bedroom: Temperature < 21.00000000001°"],
     [{ type: "state", node: 7, field: "power_w", op: "ge", value: 5 }, "Bedroom: power_w ≥ 5"],
     [{ type: "state", node: 16, field: "motion", op: "eq", value: true }, "node 16: motion"],
     [{ type: "state", node: 16, field: "motion", op: "ne", value: true }, "node 16: ≠ motion"],
@@ -53,11 +54,11 @@ describe("triggerText", () => {
   }
 });
 
-it("tells the exact temperature in the user's scale", () => {
+it("tells a temperature in °C like the form, and says so when the user has chosen another scale", () => {
   vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "hestia.tempScale" ? "F" : null) });
   expect(triggerText({ type: "state", node: 7, field: "temperature", op: "lt", value: 20.2 }, devices))
-    .toBe("Bedroom: Temperature < 68.36°F");
-  expect(actionsText([{ op: "thermostat", node: 7, celsius: 20.24 }], devices)).toBe("Bedroom: 68.36°F"); // 20.2 °C is sent
+    .toBe("Bedroom: Temperature < 20.2°C");
+  expect(actionsText([{ op: "thermostat", node: 7, celsius: 20.24 }], devices)).toBe("Bedroom: 20.2°C");
 });
 
 describe("conditionsText", () => {
