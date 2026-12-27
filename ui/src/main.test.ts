@@ -1,6 +1,8 @@
 import { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
+import { device, discovery } from "./fixtures";
+
 const fsModule = "node:fs";
 const { readFileSync } = (await import(/* @vite-ignore */ fsModule)) as {
   readFileSync: (path: string, encoding: "utf8") => string;
@@ -389,4 +391,38 @@ it("does not show the alarm UI when auth is off", async () => {
   });
   expect(document.querySelector("#alarm-home .alarm-chip")).toBeNull();
   expect(document.querySelector<HTMLElement>("#alarm-home")?.hidden).toBe(true);
+});
+
+it("names a hidden device in a rule as soon as the list of hidden devices arrives", async () => {
+  vi.resetModules();
+  document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
+  vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "hestia.locale" ? "en" : null), setItem: () => undefined });
+  vi.spyOn(window, "setInterval").mockReturnValue(0); // so no second snapshot comes
+  vi.stubGlobal("EventSource", EventTarget);
+  let arrive = (): void => undefined;
+  const arrived = new Promise<void>((resolve) => { arrive = resolve; });
+  vi.stubGlobal("fetch", async (url: URL) => {
+    if (url.pathname.endsWith("/whoami")) return Response.json({ user: null, role: null });
+    if (url.pathname.endsWith("/discovery")) return Response.json(discovery({ "5": device({ name: "Desk" }) }));
+    if (url.pathname.endsWith("/automations")) {
+      return Response.json({ automations: [{
+        id: "evening", enabled: true, modes: ["standalone"], debounce: 0, conditions: [],
+        trigger: { type: "time", at: "20:30", days: null },
+        actions: [{ op: "switch", node: 5, on: true }, { op: "switch", node: 9, on: false }],
+      }] });
+    }
+    if (url.pathname.endsWith("/inactive-devices")) {
+      await arrived;
+      return Response.json({ devices: { "9": device({ name: "Lamp" }) }, klima: { available: false, inactive: false, file: null } });
+    }
+    return new Response(null, { status: 404 });
+  });
+  const actions = (): string | null | undefined => document.querySelectorAll("#auto-rows td")[4]?.textContent;
+
+  await act(async () => {
+    await import("./main");
+    await vi.waitFor(() => { expect(actions()).toBe("Desk: On · node 9: Off"); }); // the rules and the snapshot are here
+    arrive();
+    await vi.waitFor(() => { expect(actions()).toBe("Desk: On · Lamp: Off"); });
+  });
 });

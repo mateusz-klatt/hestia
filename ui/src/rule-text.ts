@@ -85,6 +85,11 @@ function daysText(days: unknown): string {
 
 const onOffText = (on: boolean): string => t(on ? "ctl.on" : "ctl.off");
 
+/** A temperature in the user's scale, which shows one decimal; a number with more of them stays as it is stored. */
+function degreesText(celsius: number): string {
+  return Number(celsius.toFixed(1)) === celsius ? fmtTemp(celsius) : `${String(celsius)}°C`;
+}
+
 /** A yes/no state in words: on, open, motion. `null` for everything else. */
 function binaryText(field: string, value: unknown): string | null {
   if (field === "door") {
@@ -98,14 +103,15 @@ function binaryText(field: string, value: unknown): string | null {
 
 function comparisonText(field: string, op: string, value: unknown): string {
   if (op === "eq" || op === "ne") {
-    const text = binaryText(field, op === "ne" && typeof value === "boolean" ? !value : value);
-    if (text !== null) return op === "ne" && typeof value !== "boolean" ? `≠ ${text}` : text;
+    const text = binaryText(field, value);
+    // "≠ On" isn't "Off": it also holds while the device has not reported anything yet.
+    if (text !== null) return op === "ne" ? `≠ ${text}` : text;
   }
   const degrees = field === "temperature" || field === "setpoint";
   let label = field;
   if (field === "temperature") label = t("user.temperature");
   if (field === "setpoint") label = t("audit.action.setpoint");
-  return `${label} ${OPERATORS[op] ?? op} ${degrees && typeof value === "number" ? fmtTemp(value) : String(value)}`;
+  return `${label} ${OPERATORS[op] ?? op} ${degrees && typeof value === "number" ? degreesText(value) : String(value)}`;
 }
 
 function predicateText(p: Fields, devices: Devices): string {
@@ -138,42 +144,64 @@ export function triggerText(trigger: Trigger, devices: Devices): string {
   }
 }
 
-/** All conditions must hold; `—` when there are none. */
-export function conditionsText(conditions: Rule["conditions"], devices: Devices): string {
-  const texts = conditions.map((condition) => {
-    const c = condition as Fields;
-    if (c.type === "time_window") return `${String(c.start)}–${String(c.end)}${daysText(c.days)}`;
-    return c.type === "household" ? householdStateLabel(String(c.state)) : predicateText(c, devices);
-  });
-  return texts.length === 0 ? "—" : texts.join(" · ");
+/** Like a trigger, a condition of an unknown future type shows its raw name; a state comparison has no type. */
+function conditionText(c: Fields, devices: Devices): string {
+  switch (c.type ?? "state") {
+    case "state":
+      return predicateText(c, devices);
+    case "time_window":
+      return `${String(c.start)}–${String(c.end)}${daysText(c.days)}`;
+    case "household":
+      return householdStateLabel(String(c.state));
+    default:
+      return String(c.type);
+  }
 }
 
+/** All conditions must hold; `—` when there are none. */
+export function conditionsText(conditions: Rule["conditions"], devices: Devices): string {
+  return conditions.length === 0 ? "—" : conditions.map((c) => conditionText(c, devices)).join(" · ");
+}
+
+/** The server saves the parameters of an action unchecked. Its command takes a whole number from 0 to `max`. */
+const fits = (value: unknown, max: number): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
+
 function coverText(value: number): string {
-  if (value >= 99) return t("state.raised");
-  return value <= 0 ? t("state.lowered") : `${String(coverPercent(value))}%`;
+  if (value === 99) return t("state.raised");
+  return value === 0 ? t("state.lowered") : `${String(coverPercent(value))}%`;
 }
 
 function levelText(value: number): string {
-  if (value >= 99) return t("ctl.on");
-  return value <= 0 ? t("ctl.off") : `${String(value)}%`;
+  if (value === 99) return t("ctl.on");
+  return value === 0 ? t("ctl.off") : `${String(value)}%`;
 }
 
 /** The new state an action sets, or `null` when it can't be told in words. */
 function actionValue(action: RuleAction): string | null {
-  if (action.op === "switch" || action.op === "thermostat_power") {
-    return typeof action.on === "boolean" ? onOffText(action.on) : null;
+  const { on, celsius, value } = action;
+  switch (action.op) {
+    case "switch":
+    case "thermostat_power":
+      return typeof on === "boolean" ? onOffText(on) : null;
+    case "thermostat": // sent as tenths of a degree in two bytes
+      return typeof celsius === "number" && fits(Math.round(celsius * 10), 0xffff) ? degreesText(celsius) : null;
+    case "cover":
+      return fits(value, 99) ? coverText(value) : null;
+    case "level":
+      return fits(value, 99) ? levelText(value) : null;
+    default:
+      return null;
   }
-  if (action.op === "thermostat") return typeof action.celsius === "number" ? fmtTemp(action.celsius) : null;
-  if (typeof action.value !== "number") return null;
-  if (action.op === "cover") return coverText(action.value);
-  return action.op === "level" ? levelText(action.value) : null;
 }
 
 function actionText(action: RuleAction, devices: Devices): string {
   if (action.op === "ir" && typeof action.button === "string") return `${t("audit.action.ir")}: ${action.button}`;
   const value = actionValue(action);
-  if (value === null || typeof action.node !== "number") return action.op;
-  return `${deviceText(action.node, action.endpoint, devices)}: ${value}`;
+  // Only a switch has channels, the other commands ignore this field. No channel means the whole device.
+  const endpoint = action.op === "switch" ? action.endpoint ?? null : null;
+  if (value === null || !fits(action.node, 0xff) || !(endpoint === null || fits(endpoint, 0xff))) return action.op;
+  return `${deviceText(action.node, endpoint, devices)}: ${value}`;
 }
 
 /** Which device the rule changes, and to what. */

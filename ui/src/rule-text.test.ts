@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Rule, Trigger } from "./api/types";
 import { device } from "./fixtures";
@@ -13,6 +13,7 @@ const devices = {
 };
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   await loadLocale("en");
 });
 
@@ -21,9 +22,11 @@ describe("triggerText", () => {
     [{ type: "scene", node: 5, scene_id: 2 }, "Lamp: Scene 2"],
     [{ type: "state", node: 7, field: "temperature", op: "gt", value: 22 }, "Bedroom: Temperature > 22.0°"],
     [{ type: "state", node: 7, field: "setpoint", op: "le", value: 19 }, "Bedroom: Setpoint ≤ 19.0°"],
+    [{ type: "state", node: 7, field: "temperature", op: "lt", value: 21.04 }, "Bedroom: Temperature < 21.04°C"],
     [{ type: "state", node: 7, field: "power_w", op: "ge", value: 5 }, "Bedroom: power_w ≥ 5"],
     [{ type: "state", node: 16, field: "motion", op: "eq", value: true }, "node 16: motion"],
-    [{ type: "state", node: 16, field: "motion", op: "ne", value: true }, "node 16: no motion"],
+    [{ type: "state", node: 16, field: "motion", op: "ne", value: true }, "node 16: ≠ motion"],
+    [{ type: "state", node: 16, field: "motion", op: "eq", value: false }, "node 16: no motion"],
     [{ type: "state", node: 7, field: "door", op: "eq", value: "open" }, "Bedroom: open"],
     [{ type: "state", node: 7, field: "door", op: "ne", value: "closed" }, "Bedroom: ≠ closed"],
     [{ type: "state", node: 7, field: "door", op: "eq", value: "ajar" }, "Bedroom: door = ajar"],
@@ -50,6 +53,13 @@ describe("triggerText", () => {
   }
 });
 
+it("keeps a threshold exact in the user's scale too", () => {
+  vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "hestia.tempScale" ? "F" : null) });
+  const below = (value: number): string => triggerText({ type: "state", node: 7, field: "temperature", op: "lt", value }, devices);
+  expect(below(21.5)).toBe("Bedroom: Temperature < 70.7°F");
+  expect(below(21.04)).toBe("Bedroom: Temperature < 21.04°C");
+});
+
 describe("conditionsText", () => {
   it("joins what must hold, with the hours and days", () => {
     const conditions: Rule["conditions"] = [
@@ -61,14 +71,31 @@ describe("conditionsText", () => {
     expect(conditionsText([{ type: "time_window", start: "06:00", end: "20:30" }], devices)).toBe("06:00–20:30");
     expect(conditionsText([], devices)).toBe("—");
   });
+
+  it("doesn't tell \"not on\" as \"off\", because a device that has reported nothing is neither", () => {
+    const text = (op: "eq" | "ne"): string => conditionsText([{ node: 5, field: "switch", op, value: true }], devices);
+    expect(text("eq")).toBe("Lamp: On");
+    expect(text("ne")).toBe("Lamp: ≠ On");
+  });
+
+  it("shows the raw name of an unknown type", () => {
+    const conditions = [
+      { type: "holiday", calendar: "work" },
+      { type: "state", node: 5, field: "switch", op: "eq", value: false },
+    ] as unknown as Rule["conditions"];
+    expect(conditionsText(conditions, devices)).toBe("holiday · Lamp: Off");
+  });
 });
 
 describe("actionsText", () => {
   const cases: [Rule["actions"][number], string][] = [
     [{ op: "switch", node: 5, on: true }, "Lamp: On"],
     [{ op: "switch", node: 2, on: false, endpoint: 1 }, "Hall, Ceiling: Off"],
+    [{ op: "switch", node: 2, on: false, endpoint: null }, "Hall: Off"], // the whole device
     [{ op: "thermostat_power", node: 7, on: false }, "Bedroom: Off"],
+    [{ op: "thermostat_power", node: 2, on: false, endpoint: 1 }, "Hall: Off"], // only a switch has channels
     [{ op: "thermostat", node: 7, celsius: 21 }, "Bedroom: 21.0°"],
+    [{ op: "thermostat", node: 7, celsius: 21.25 }, "Bedroom: 21.25°C"],
     [{ op: "cover", node: 9, value: 99 }, "node 9: raised"],
     [{ op: "cover", node: 9, value: 0 }, "node 9: lowered"],
     [{ op: "cover", node: 9, value: 64 }, "node 9: 50%"], // the same scale as the slider
@@ -80,6 +107,14 @@ describe("actionsText", () => {
     [{ op: "lights", channels: [[1, 0]] }, "lights"],
     [{ op: "switch", node: 5 }, "switch"], // incomplete: shown raw, never guessed
     [{ op: "thermostat", node: 5 }, "thermostat"],
+    // Saved unchecked: the command reads these in another way, or refuses them.
+    [{ op: "switch", node: 2, on: false, endpoint: "2" }, "switch"],
+    [{ op: "switch", node: 2, on: false, endpoint: 1.5 }, "switch"],
+    [{ op: "switch", node: 256, on: false }, "switch"],
+    [{ op: "cover", node: 9, value: -1 }, "cover"],
+    [{ op: "cover", node: 9, value: 0.5 }, "cover"],
+    [{ op: "level", node: 5, value: 100 }, "level"],
+    [{ op: "thermostat", node: 7, celsius: -5 }, "thermostat"],
   ];
   for (const [action, expected] of cases) {
     it(`${JSON.stringify(action)} → ${expected}`, () => {

@@ -13,6 +13,8 @@ export interface InactiveDeps {
   confirm: (message: string) => boolean;
   /** Refresh the rest of the page after a change. */
   onChanged: () => void;
+  /** A new list has arrived, so `hiddenDevices` knows the names of what is hidden now. */
+  onLoaded: () => void;
 }
 
 export interface InactivePanel {
@@ -209,6 +211,7 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
       if (complete) newest = mine;
       else shown = null; // the next snapshot tries again
       draw(!busy);
+      if (nextHidden !== null) deps.onLoaded();
     }
     return complete;
   }

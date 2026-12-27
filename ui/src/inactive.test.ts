@@ -27,6 +27,7 @@ function mount(over: Partial<InactiveDeps> = {}): { root: HTMLElement; deps: Ina
     fetchRules: () => Promise.resolve(rules),
     confirm: vi.fn(() => true),
     onChanged: vi.fn(),
+    onLoaded: vi.fn(),
     ...over,
   };
   const panel = renderInactive(root, deps);
@@ -111,6 +112,21 @@ describe("renderInactive", () => {
     expect(fetches).toHaveBeenCalledOnce();
     panel.setDevices({ "9": device({ type: "door" }) }, false); // the air conditioning
     expect(fetches).toHaveBeenCalledTimes(2);
+  });
+
+  it("says when a new list has arrived, and not when loading it fails", async () => {
+    const lamp = device({ type: "light", name: "Lamp" });
+    const fetches = vi.fn<InactiveDeps["fetchInactive"]>().mockResolvedValue({ ...none(), devices: { "5": lamp } });
+    const onLoaded = vi.fn(() => { expect(panel.hiddenDevices()).toEqual({ "5": lamp }); });
+    const { panel } = mount({ fetchInactive: fetches, onLoaded });
+    expect(onLoaded).not.toHaveBeenCalled();
+    await panel.refresh();
+    expect(onLoaded).toHaveBeenCalled();
+    expect(onLoaded.mock.results.every(({ type }) => type === "return")).toBe(true);
+    onLoaded.mockClear();
+    fetches.mockResolvedValue(null);
+    await panel.refresh();
+    expect(onLoaded).not.toHaveBeenCalled();
   });
 
   it("tells two devices with the same name apart", () => {

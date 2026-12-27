@@ -241,6 +241,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
           void live.refresh();
           void assistantDevices?.refresh();
         },
+        onLoaded: () => { automationsList?.refreshNames(); }, // a rule can use a hidden device
       })
     : null;
   assistantDevices = isAdmin
