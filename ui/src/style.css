@@ -822,6 +822,11 @@ td.sub-label {
   margin-top: 0.4rem;
 }
 
+/* The translated names of the triggers can be longer than a phone is wide. */
+#rule-form select {
+  max-width: 100%;
+}
+
 #rule-json {
   font: inherit;
   width: 44rem;

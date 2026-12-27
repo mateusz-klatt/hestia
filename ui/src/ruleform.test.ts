@@ -1152,3 +1152,27 @@ describe("renderRuleForm — Edit lossless trim & exponent guards", () => {
     expect(reconstructionBlocker(makeRule({ id: "r1" }), ruleVocab())).toBeNull();
   });
 });
+
+// ---- a phone is narrower than some of the translated trigger names ----
+describe("renderRuleForm — on a phone", () => {
+  it("keeps every list within the form", async () => {
+    const f = mkForm();
+    const fsModule = "node:fs";
+    const { readFileSync } = (await import(/* @vite-ignore */ fsModule)) as {
+      readFileSync: (path: string, encoding: "utf8") => string;
+    };
+    const styleEl = document.createElement("style");
+    styleEl.textContent = readFileSync("src/style.css", "utf8");
+    f.box.id = "rule-form"; // as in index.html
+    document.head.append(styleEl);
+    document.body.append(f.box);
+    try {
+      const lists = [...f.box.querySelectorAll("select")];
+      expect(lists).toContain(f.control("trigger"));
+      expect(lists.map((list) => getComputedStyle(list).maxWidth)).toEqual(lists.map(() => "100%"));
+    } finally {
+      f.box.remove();
+      styleEl.remove();
+    }
+  });
+});
