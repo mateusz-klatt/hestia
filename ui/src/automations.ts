@@ -1,5 +1,6 @@
 import type { Rule, RuleResult, Trigger } from "./api/types";
 import { t as msg } from "./i18n"; // aliased: `trigSummary` already binds `t` to its Trigger argument
+import { householdStateLabel } from "./ruleform";
 
 /** One-line human summary of a rule's trigger (for the list). */
 export function trigSummary(t: Trigger): string {
@@ -26,6 +27,8 @@ export function trigSummary(t: Trigger): string {
       return `${t.mac} ${t.event}`;
     case "cron":
       return msg("auto.trig.cron", { expr: t.expr });
+    case "household":
+      return msg("auto.trig.household", { state: householdStateLabel(t.state) });
     default:
       // The rule is cast from JSON (server-validated, but defensively): an
       // unknown future trigger type shows its raw `type` rather than "undefined".

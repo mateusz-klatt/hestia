@@ -666,7 +666,7 @@ class TimeWindowValidationTests(unittest.TestCase):
         self.assertEqual(rule.conditions[0]["days"], [0])        # stored rule unchanged
 
     def test_vocab_lists_condition_types(self):
-        self.assertEqual(automations.rule_vocab()["condition_types"], ["state", "time_window"])
+        self.assertEqual(automations.rule_vocab()["condition_types"], ["state", "time_window", "household"])
 
 
 class TimeWindowEvalTests(unittest.TestCase):

@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import type { DeviceInfo, Klima, Rule, RuleVocab } from "./api/types";
 import { device, ruleVocab } from "./fixtures";
-import { coerce, num, parseNode, reconstructionBlocker, renderRuleForm } from "./ruleform";
+import { loadLocale } from "./i18n";
+import { coerce, householdStateLabel, num, parseNode, reconstructionBlocker, renderRuleForm } from "./ruleform";
 import type { RuleFormHandle } from "./ruleform";
 
 // ---- pure helpers ---------------------------------------------------------
@@ -172,9 +173,12 @@ describe("renderRuleForm — structure", () => {
       "sun",
       "presence",
       "cron",
+      "household",
     ]);
     const buttonLabels = [...f.box.querySelectorAll("button")].map((b) => b.textContent);
     expect(buttonLabels).toContain("+ condition");
+    expect(buttonLabels).toContain("+ active window");
+    expect(buttonLabels).toContain("+ household");
     expect(buttonLabels).toContain("+ action");
     expect(buttonLabels).toContain("Build JSON");
   });
@@ -851,6 +855,9 @@ describe("renderRuleForm — Edit round-trip (loadRule)", () => {
     { type: "sun", event: "sunset", offset_min: 15, days: [5, 6] },
     { type: "presence", mac: "aa:bb:cc:dd:ee:ff", event: "arrive" },
     { type: "cron", expr: "30 7 * * 1" },
+    { type: "household", state: "occupied" },
+    { type: "household", state: "empty" },
+    { type: "household", state: "any" },
   ];
   for (const trigger of triggers) {
     it(`round-trips the ${String(trigger.type)} trigger (${JSON.stringify(trigger)})`, () => {
@@ -888,6 +895,7 @@ describe("renderRuleForm — Edit round-trip (loadRule)", () => {
         conditions: [
           { node: 1, field: "switch", op: "eq", value: true },
           { type: "time_window", start: "06:00", end: "22:00" },
+          { type: "household", state: "occupied" },
         ],
         actions: [
           { op: "switch", node: 1, on: true },
@@ -895,11 +903,85 @@ describe("renderRuleForm — Edit round-trip (loadRule)", () => {
         ],
       }),
     );
-    expect(f.rows("conditions: ").children).toHaveLength(2);
+    expect(f.rows("conditions: ").children).toHaveLength(3);
     expect(f.rows("actions: ").children).toHaveLength(2);
+    f.build();
+    expect((f.rule() as { conditions: unknown[] }).conditions).toEqual([
+      { node: 1, field: "switch", op: "eq", value: true },
+      { type: "time_window", start: "06:00", end: "22:00" },
+      { type: "household", state: "occupied" },
+    ]);
     f.handle.loadRule(makeRule({ conditions: [], actions: [{ op: "switch", node: 9, on: false }] }));
     expect(f.rows("conditions: ").children).toHaveLength(0);
     expect(f.rows("actions: ").children).toHaveLength(1);
+  });
+
+  it("authors a household trigger and household condition from the guided controls", () => {
+    const f = mkForm();
+    fillBasics(f, "lamp-day");
+    setSelect(f.control("trigger") as HTMLSelectElement, "household");
+    setSelect(firstSelect(f.triggerFields()), "empty");
+    [...f.box.querySelectorAll("button")].find((b) => b.textContent === "+ household")?.click();
+    const condSelect = firstSelect(f.rows("conditions: "));
+    expect([...condSelect.querySelectorAll("option")].map((o) => o.value)).toEqual(["occupied", "empty"]);
+    setSelect(condSelect, "occupied");
+    fillSwitchAction(f, "14");
+    f.build();
+    expect(f.rule().trigger).toEqual({ type: "household", state: "empty" });
+    expect(f.rule().conditions).toEqual([{ type: "household", state: "occupied" }]);
+    expect(householdStateLabel("custom")).toBe("custom");
+  });
+
+  it("localizes household state option labels while keeping wire option values", async () => {
+    await loadLocale("pl");
+    try {
+      const f = mkForm();
+      const trigType = f.control("wyzwalacz") as HTMLSelectElement;
+      setSelect(trigType, "household");
+      const trigFields = trigType.parentElement?.nextElementSibling;
+      if (!(trigFields instanceof HTMLElement)) throw new Error("no trigger fields");
+      const trigSelect = firstSelect(trigFields);
+      expect([...trigSelect.querySelectorAll("option")].map((o) => [o.value, o.textContent])).toEqual([
+        ["occupied", "obecni"],
+        ["empty", "poza domem"],
+        ["any", "dowolny"],
+      ]);
+      [...f.box.querySelectorAll("button")].find((b) => b.textContent === "+ obecność domowników")?.click();
+      const condSelect = firstSelect(f.rows("warunki: "));
+      expect([...condSelect.querySelectorAll("option")].map((o) => [o.value, o.textContent])).toEqual([
+        ["occupied", "obecni"],
+        ["empty", "poza domem"],
+      ]);
+      setSelect(trigSelect, "empty");
+      setSelect(condSelect, "occupied");
+      (f.control("id") as HTMLInputElement).value = "lampa-pl";
+      const actRow = f.rows("akcje: ");
+      setSelect(firstSelect(actRow), "switch");
+      setInput(actRow, "węzeł", "14");
+      [...f.box.querySelectorAll("button")].find((b) => b.textContent === "Zbuduj JSON")?.click();
+      expect(f.rule().trigger).toEqual({ type: "household", state: "empty" });
+      expect(f.rule().conditions).toEqual([{ type: "household", state: "occupied" }]);
+    } finally {
+      await loadLocale("en");
+    }
+  });
+
+  it("hides + household and sends household rules to raw-only when connected to a pre-0.137.0 server vocab", () => {
+    const base = ruleVocab();
+    const legacyVocab: RuleVocab = {
+      trigger_types: base.trigger_types.filter((t) => t !== "household"),
+      state_fields: base.state_fields,
+      cmp_ops: base.cmp_ops,
+      frame_action_ops: base.frame_action_ops,
+      modes: base.modes,
+      sun_events: base.sun_events,
+      presence_events: base.presence_events,
+      condition_types: base.condition_types.filter((c) => c !== "household"),
+    };
+    const f = mkForm({ vocab: legacyVocab });
+    expect([...f.box.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("+ household");
+    expect(f.handle.loadRule(makeRule({ trigger: { type: "household", state: "occupied" } })).mode).toBe("raw-only");
+    expect(f.handle.loadRule(makeRule({ conditions: [{ type: "household", state: "empty" }] })).mode).toBe("raw-only");
   });
 });
 
@@ -912,6 +994,8 @@ describe("renderRuleForm — Edit raw-only fallback", () => {
     ["a state trigger with an out-of-range gang", { trigger: { type: "state", node: 2, endpoint: 3, field: "switch", op: "eq", value: true } }, "state"],
     ["a gang on a non-switch condition", { conditions: [{ node: 7, endpoint: 1, field: "temperature", op: "lt", value: 18 }] }, "#1"],
     ["an unknown trigger type", { trigger: { type: "webhook", url: "x" } }, "webhook"],
+    ["an invalid household trigger state", { trigger: { type: "household", state: "unknown" } }, "household"],
+    ["an invalid household condition state", { conditions: [{ type: "household", state: "any" }] }, "#1"],
     ["a malformed condition", { conditions: [{ foo: "bar" }] }, "#1"],
   ];
   for (const [label, over, needle] of cases) {

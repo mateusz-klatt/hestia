@@ -41,8 +41,8 @@ import time
 from zoneinfo import ZoneInfo
 
 from . import authz, mcp_oauth, store_sql
-from .alarm import QuotaTable, configured_zone
-from .automations import Rule, rule_vocab, spec_version
+from .alarm import PERMISSION_VIEW as ALARM_VIEW, QuotaTable, configured_zone
+from .automations import Rule, rule_uses_household, rule_vocab, spec_uses_household, spec_version
 from .budget import ingress_credential
 from .budget.views import BudgetAccessDenied
 from .registry import KLIMA_KEY
@@ -118,7 +118,7 @@ def _patch_schema() -> dict:
             "trigger": {
                 "type": "object", "additionalProperties": False, "required": ["type"],
                 "description": "What starts it. scene: node, scene_id. state: node, field, op, value. time: at, days. "
-                               "sun: event, offset_min, days. presence: phone, event. cron: expr.",
+                               "sun: event, offset_min, days. presence: phone, event. cron: expr. household: state.",
                 "properties": {
                     "type": {"type": "string", "enum": vocab["trigger_types"]},
                     **test, "at": clock, "days": days,
@@ -130,15 +130,21 @@ def _patch_schema() -> dict:
                                                                "reference that the tools show for it."},
                     "expr": {"type": "string", "description": "Five cron fields in time_zone: minute, hour, day, month "
                                                               "and weekday (0 and 7 are Sunday)."},
+                    "state": {"type": "string", "enum": vocab["household_trigger_states"],
+                              "description": "Whole-household presence from enrolled phones: occupied, empty, or any "
+                                             "(any requires a time_window condition)."},
                 },
             },
             "conditions": {
                 "type": "array", "maxItems": MAX_PARTS,
                 "description": "All must hold when the trigger fires. A state test: node, field, op, value. A time "
-                               "window: type time_window, start, end, days.",
+                               "window: type time_window, start, end, days. Whole-household presence: type household, "
+                               "state (occupied or empty).",
                 "items": {"type": "object", "additionalProperties": False,
                           "properties": {"type": {"type": "string", "enum": vocab["condition_types"]}, **test,
-                                         "start": clock, "end": clock, "days": days}},
+                                         "start": clock, "end": clock, "days": days,
+                                         "state": {"type": "string", "enum": vocab["household_states"],
+                                                   "description": "Whole-household presence required: occupied or empty."}}},
             },
             "actions": {
                 "type": "array", "minItems": 1, "maxItems": MAX_PARTS,
@@ -197,11 +203,11 @@ def tools(tool) -> tuple:
 
 
 class _Refused(Exception):
-    """A refusal with its error code and, where it helps, the path of the field it is about."""
+    """A refusal with its error code and, where it helps, the path of the field or missing OAuth scope."""
 
-    def __init__(self, code, field=None):
+    def __init__(self, code, field=None, *, scope=None):
         super().__init__(code)
-        self.code, self.field = code, field
+        self.code, self.field, self.scope = code, field, scope
 
 
 @dataclass
@@ -319,20 +325,24 @@ def _device(node, entry, *, multi_channel: bool = False) -> dict:
     return {"node": int(node), **{name: _shown(value) for name, value in labels.items() if value}}
 
 
-def _list(rt) -> dict:
+def _list(rt, *, can_household: bool = True) -> dict:
     from .proxy import _known_endpoints, _merged_discovery
 
     rules, listed, reg = _store(rt).rules, [], rt.registry.nodes
-    for rule in filter(_addressable, rules.values()):
+    visible = [rule for rule in rules.values() if can_household or not rule_uses_household(rule)]
+    for rule in filter(_addressable, visible):
         listed.append({"id": rule.id, "enabled": rule.enabled, "trigger": _shown(_public(rule)["trigger"]),
                        "version": version(rule)})
-    return {"automations": listed, "not_listed": len(rules) - len(listed),
+    return {"automations": listed, "not_listed": len(visible) - len(listed),
             "devices": [_device(node, entry, multi_channel=bool(_known_endpoints(rt, int(node), reg.get(node, {}))))
                         for node, entry in _merged_discovery(rt).items()]}
 
 
-def _get(rt, rule_id) -> dict:
-    return {**_details(_find(_store(rt).rules, rule_id)), "time_zone": time_zone()}
+def _get(rt, rule_id, *, can_household: bool = True) -> dict:
+    rule = _find(_store(rt).rules, rule_id)
+    if not can_household and rule_uses_household(rule):
+        raise _Refused("not_found")
+    return {**_details(rule), "time_zone": time_zone()}
 
 
 def _whole_switch_known(entry: dict) -> bool:
@@ -483,19 +493,25 @@ def _merge(known, rule, patch) -> "tuple[Rule, list]":
     return merged, changed
 
 
-def _authorize(access, permission, scope) -> None:
-    """The live checks, in one snapshot: the token, its grant, the client and the user, then the permission."""
+def _authorize(access, permission, scope) -> bool:
+    """The live checks, in one snapshot: the token, its grant, the client and the user, then the permission.
+    Returns whether this connection may also see whole-household presence (``alarm.view`` + ``hestia.home.read``)."""
     with store_sql.authorization_snapshot() as session:
-        _verify(session, access, permission, scope)
+        return _verify(session, access, permission, scope)
 
 
-def _verify(session, access, permission, scope) -> None:
+def _verify(session, access, permission, scope, *, require_household: bool = False) -> bool:
     from . import mcp_tools
 
     credential = mcp_tools._credential(access, scope)
     ingress_credential.verify_ingress_credential(session, credential)
-    if permission not in mcp_tools.permissions_in(session, access.username) & credential.mcp_ceiling:
+    granted = mcp_tools.permissions_in(session, access.username) & credential.mcp_ceiling
+    if permission not in granted:
         raise BudgetAccessDenied(403)
+    can_household = ALARM_VIEW in granted
+    if require_household and not can_household:
+        raise BudgetAccessDenied(403)
+    return can_household
 
 
 def _require_current_accounts() -> None:
@@ -523,7 +539,7 @@ async def _answer(access, tool, work) -> dict:
     try:
         return await work()
     except _Refused as exc:
-        return mcp_tools.error_result(exc.code, field=exc.field)
+        return mcp_tools.error_result(exc.code, scope=exc.scope, field=exc.field)
     except Exception as exc:
         return mcp_tools.error_result(mcp_tools._failure_code(exc))
 
@@ -537,8 +553,10 @@ def _reader(payload):
             arguments = mcp_tools.arguments(tool, args)
             if arguments is None:
                 raise _Refused("invalid_arguments")
-            await asyncio.to_thread(_authorize, access, tool.permission, tool.scope)
-            return mcp_tools.success_result(payload(rt, *(value for _name, value in arguments)))
+            can_household = await asyncio.to_thread(_authorize, access, tool.permission, tool.scope)
+            return mcp_tools.success_result(
+                payload(rt, *(value for _name, value in arguments), can_household=can_household)
+            )
 
         return await _answer(access, tool, work)
 
@@ -640,16 +658,25 @@ async def _save(access, args, rt, attempt) -> dict:
 
     async def guard():
         nonlocal changed, merged, rule
-        await asyncio.to_thread(_authorize, access, CONFIGURE, mcp_oauth.SCOPE_AUTOMATIONS_WRITE)
+        can_household = await asyncio.to_thread(_authorize, access, CONFIGURE, mcp_oauth.SCOPE_AUTOMATIONS_WRITE)
         rule = _find(store.rules, args["id"])
+        if not can_household and rule_uses_household(rule):
+            raise _Refused("not_found")
         attempt.target = rule.id[:_AUDIT_TARGET_MAX]
         if version(rule) != args["expected_version"]:
             raise _Refused("version_conflict")
         merged, changed = _merge(_Known(rt, store.rules), rule, args["patch"])
+        touches_household = rule_uses_household(rule) or rule_uses_household(merged)
+        if touches_household and not can_household:
+            if mcp_oauth.SCOPE_HOME not in access.scopes:
+                raise _Refused("insufficient_scope", scope=mcp_oauth.SCOPE_HOME)
+            raise BudgetAccessDenied(403)
         if not _switching_off(args["patch"], merged, changed):
             await _verify_alarm_allows(rt, _checked_action_targets(rt, merged.actions))
             # again: the access may have ended while the alarm was asked
-            await asyncio.to_thread(_authorize, access, CONFIGURE, mcp_oauth.SCOPE_AUTOMATIONS_WRITE)
+            can_household = await asyncio.to_thread(_authorize, access, CONFIGURE, mcp_oauth.SCOPE_AUTOMATIONS_WRITE)
+            if touches_household and not can_household:
+                raise BudgetAccessDenied(403)
 
     def change(rules):
         nonlocal result
@@ -671,7 +698,10 @@ async def _save(access, args, rt, attempt) -> dict:
 
     def check(session):  # the access may end while the save waits for the database
         authz.require_supported_policy_phase(session)
-        _verify(session, access, CONFIGURE, mcp_oauth.SCOPE_AUTOMATIONS_WRITE)
+        _verify(
+            session, access, CONFIGURE, mcp_oauth.SCOPE_AUTOMATIONS_WRITE,
+            require_household=rule_uses_household(rule) or rule_uses_household(merged),
+        )
 
     try:
         await _commit_automation(rt, change, guard=guard, check=check)
@@ -724,7 +754,16 @@ async def _update(access, tool, args, rt) -> dict:
             outcome = "cancelled"
         else:
             outcome = result["structuredContent"]["error"]["code"] if result["isError"] else "unchanged"
-        detail = f"tool={tool.name}" + (" fields=" + ",".join(attempt.fields) if attempt.fields else "")
+        touches_household = (
+            rule_uses_household(attempt.before)
+            or rule_uses_household(attempt.rule)
+            or (isinstance(args, dict) and spec_uses_household(args.get("patch")))
+        )
+        detail = (
+            f"tool={tool.name}"
+            + (" household=1" if touches_household else "")
+            + (" fields=" + ",".join(attempt.fields) if attempt.fields else "")
+        )
         row = _audit(rt, _client_actor(access.client_id), "automation_set" if saved else store_sql.AUDIT_TOOL_CALL,
                      target=attempt.target, detail=detail + (_values(attempt) if saved else ""), result=outcome)
         if row is not None:

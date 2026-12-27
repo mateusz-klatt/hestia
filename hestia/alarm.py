@@ -869,6 +869,36 @@ def effective_armed(mode: str, household: str) -> bool:
     return household == HOUSEHOLD_EMPTY
 
 
+def household_presence(session, now: float) -> str:
+    """Whole-household presence from stored phone reports, without writing or applying alarm mode/holds.
+
+    - ``occupied``: at least one counted household member has a fresh ``home`` report.
+    - ``empty``: at least one household member is counted, every counted member has a fresh ``away`` report,
+      and no eligible uncounted member has an ``AlarmHouseholdMember`` row with ``left_out_by`` unset.
+    - ``unknown``: otherwise (no counted members, an eligible non-left-out member who previously enrolled lacks
+      a counted phone, or any counted member is unknown).
+    """
+    settings = session.get(AlarmSettings, 1)
+    occ = AlarmEngine._evaluate_occupancy(session, now, settings, lambda _row: None)
+    if any(member["presence"] == STATE_HOME for member in occ["members"]):
+        return HOUSEHOLD_OCCUPIED
+    counted = {member["username"] for member in occ["members"]}
+    if not counted or not all(member["presence"] == STATE_AWAY for member in occ["members"]):
+        return HOUSEHOLD_UNKNOWN
+    phase = authz.require_supported_policy_phase(session)
+    missing_member = session.scalar(
+        select(User.username)
+        .join(AlarmHouseholdMember, AlarmHouseholdMember.username == User.username)
+        .where(
+            household_member_clause(phase),
+            AlarmHouseholdMember.left_out_by.is_(None),
+            User.username.not_in(counted),
+        )
+        .limit(1)
+    )
+    return HOUSEHOLD_UNKNOWN if missing_member is not None else HOUSEHOLD_EMPTY
+
+
 def auto_idle_reason(mode: str, occupancy: Mapping[str, object]) -> "str | None":
     """Why Auto mode cannot arm, or ``None``: another mode, or the household is known to be home or away."""
     if mode != MODE_AUTO or occupancy["household"] != HOUSEHOLD_UNKNOWN:
@@ -1139,6 +1169,22 @@ class AlarmEngine:
         mode = MODE_AUTO if mode_row is None else mode_row.mode
         occ = _apply_member_rule(session, mode, occ, settle=settle)
         return effective_armed(mode, occ["household"]), occ, mode_row
+
+    def household_presence(self) -> str:
+        """Read-only whole-household presence for automations, independent of alarm mode, holds, and left-out."""
+        if self._sessions is None and not self._recovered and not db_path().is_file():
+            return HOUSEHOLD_UNKNOWN
+        now = self._clock()
+        try:
+            with self._factory()() as session:
+                session.execute(text("BEGIN"))
+                try:
+                    return household_presence(session, now)
+                finally:
+                    session.rollback()
+        except Exception:
+            log.warning("automation household presence unavailable", exc_info=True)
+            return HOUSEHOLD_UNKNOWN
 
     def _arming(self, session, now: float):
         settings, _sensors = self.load_settings(session, seed_registry=False)

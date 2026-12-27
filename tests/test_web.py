@@ -1207,7 +1207,17 @@ class DiscoveryTests(_WebTestBase):
 
     def test_discovery_includes_rule_vocab(self):
         _, _, body = _get(self.web.address, "/api/discovery")
-        self.assertEqual(json.loads(body)["rule_vocab"], rule_vocab())
+        self.assertEqual(json.loads(body)["rule_vocab"], rule_vocab(include_household=False))
+        _, _, legacy = _get(
+            self.web.address, "/api/discovery", headers={"X-Hestia-Contract-Version": "0.62.0"},
+        )
+        self.assertEqual(json.loads(legacy)["rule_vocab"], rule_vocab(include_household=False))
+        _, _, modern = _get(
+            self.web.address,
+            "/api/discovery",
+            headers={"X-Hestia-Contract-Version": api_contract.HOUSEHOLD_RULES_VERSION_LABEL},
+        )
+        self.assertEqual(json.loads(modern)["rule_vocab"], rule_vocab(include_household=True))
 
     def test_discovery_includes_mode_fields(self):
         _, _, body = _get(self.web.address, "/api/discovery")
@@ -3245,7 +3255,7 @@ class SessionBridgeWebTests(unittest.IsolatedAsyncioTestCase):
         store = AutomationStore(Path(self._dir.name) / "auto.json")
         self.rt = SimpleNamespace(
             registry=reg,
-            engine=SimpleNamespace(store=store),
+            engine=AutomationEngine(store),
             event_bus=proxy.EventBus(),
             audit_engine=None,
             protocol=None,

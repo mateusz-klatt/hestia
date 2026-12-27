@@ -507,6 +507,12 @@ the automation and sends back only what should be different.
 - **Phones without their address.** An automation can wait for a phone to come or go. The assistant only gets a
   reference such as `phone-3f9c01d2a4b7` for it, never its MAC address. The reference is new after every restart of
   Hestia.
+- **Whole-household presence rules need presence access.** Reading, listing, switching or editing an automation where
+  either the stored rule or the updated rule uses `type: "household"` (trigger `occupied` / `empty` / `any`, or
+  condition `occupied` / `empty`) requires both the user's `alarm.view` permission and the `hestia.home.read` OAuth
+  scope on the connection; otherwise `automations_list` omits it, `automation_get` and edits to an existing household
+  rule answer `not_found`, and turning an ordinary rule into a household rule answers `insufficient_scope` or
+  `forbidden`.
 - **Raw and infrared actions stay yours.** Hestia cannot check what they do, so an assistant cannot add them
   (`action_not_allowed`) or change any other field of an automation that has one (`field_not_editable`). Switching
   such an automation off skips the device check, and switching one on works only when every action is for the air

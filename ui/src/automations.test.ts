@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Rule, RuleResult, Trigger } from "./api/types";
 import { renderAutomations, trigSummary, type AutomationsDeps } from "./automations";
+import { loadLocale } from "./i18n";
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -57,12 +58,26 @@ describe("trigSummary", () => {
     [{ type: "sun", event: "sunrise", offset_min: 0, days: null }, "sunrise"], // same null shape for sun
     [{ type: "presence", mac: "aa:bb", event: "leave" }, "aa:bb leave"],
     [{ type: "cron", expr: "*/5 * * * *" }, "cron */5 * * * *"],
+    [{ type: "household", state: "occupied" }, "household occupied"],
+    [{ type: "household", state: "empty" }, "household empty"],
+    [{ type: "household", state: "any" }, "household any"],
   ];
   for (const [t, expected] of cases) {
     it(`summarises ${t.type} → ${expected}`, () => {
       expect(trigSummary(t)).toBe(expected);
     });
   }
+
+  it("localizes household trigger states in non-English locales", async () => {
+    await loadLocale("pl");
+    try {
+      expect(trigSummary({ type: "household", state: "occupied" })).toBe("domownicy: obecni");
+      expect(trigSummary({ type: "household", state: "empty" })).toBe("domownicy: poza domem");
+      expect(trigSummary({ type: "household", state: "any" })).toBe("domownicy: dowolny");
+    } finally {
+      await loadLocale("en");
+    }
+  });
 });
 
 /** A click; a checkbox outside the document doesn't report its change by itself. */
