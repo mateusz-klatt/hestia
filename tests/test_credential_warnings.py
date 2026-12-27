@@ -54,6 +54,7 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
 
     def _restart(self):
         self.engine = alarm.AlarmEngine(clock=self.clock)
+        self.addAsyncCleanup(self.engine.shutdown)
         self.notifier = alarm_push.PushAlarmNotifier({"fcm": SimpleNamespace(send=self._send)}, self.audit,
                                                      clock=self.clock, sleep=self._sleep)
 
@@ -61,7 +62,7 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self.backoff()
 
     async def _send(self, destination, alert):
-        status = self.replies.get(destination.token, 200)
+        status = self.replies.get((destination.token, alert), self.replies.get(destination.token, 200))
         if status == 200:
             self.sent.append((destination.token, alert))
         return push_providers.ProviderResponse(status, revoke=status == 404)
@@ -818,6 +819,170 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent, [("mgr-1", MANAGERS)])
         self.assertEqual(self._stored()[PHONE]["managers_told"], [3])
 
+    async def test_manager_delivery_continues_after_phone_reports_until_member_is_reached(self):
+        self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
+        self._add_second_manager()
+        self._pair()
+        self._register("member", "first")
+        self._register("manager", "mgr-1", THIRD)
+        self._register("manager2", "mgr-2", FOURTH)
+        self.replies["mgr-2"] = 503
+        await self._left(20 * DAY, report=False)
+        self.assertEqual(self.sent, [("mgr-1", MANAGERS)])
+        self.sent.clear()
+
+        # The phone reports again, while the member's own alert fails: mgr-2 is still retried and mgr-1 is spared.
+        self.replies["first"] = 503
+        self.replies["mgr-2"] = 200
+        self.engine.report_presence(PHONE, "member", "home")
+        self.clock.advance(60)
+        await self._pass()
+        self.assertEqual(self.sent, [("mgr-2", MANAGERS)])
+        self.assertEqual(self._stored()[PHONE]["managers_told"], [21])
+
+        # If the member is reached on at least one own phone when reporting resumes, unfinished manager retries stop.
+        self.sent.clear()
+        self._register("member", "second", SECOND)
+        self.replies["first"] = 200
+        self.replies["second"] = 503
+        self.replies["mgr-2"] = 503
+        await self._left(2 * DAY, report=False)
+        self.assertEqual(self.sent, [("mgr-1", MANAGERS)])
+        self.sent.clear()
+        self.replies["mgr-2"] = 200
+        self.engine.report_presence(PHONE, "member", "home")
+        self.clock.advance(60)
+        await self._pass()
+        self.assertEqual(self.sent, [("first", OWN)])
+        self.assertNotIn(3, self._stored()[PHONE].get("managers_told", ()))
+        # Once the member's second phone succeeds, the member stage is marked told.
+        self.sent.clear()
+        self.replies["second"] = 200
+        self.clock.advance(60)
+        await self._pass()
+        self.assertEqual(self.sent, [("second", OWN)])
+        self.assertEqual(self._stored()[PHONE]["told"], [3])
+
+    async def test_silent_phone_without_manager_push_keeps_daily_retry_limit_and_in_memory_receipt(self):
+        self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
+        attempts = []
+
+        async def track_send(destination, alert):
+            attempts.append((destination.token, alert))
+            return await self._send(destination, alert)
+
+        self.notifier.providers["fcm"].send = track_send
+        self._pair()
+        self._register("member", "member-phone")
+        self.replies["member-phone"] = 503
+        self.clock.value = self.start + LIFE - 20 * DAY
+        await self._pass()
+        first_try_count = len(attempts)
+        self.assertGreater(first_try_count, 0)
+        # Two days later, one pass a minute for 10 minutes retries only on the first pass, not every pass.
+        attempts.clear()
+        self.clock.advance(2 * DAY)
+        for _ in range(10):
+            await self._pass()
+            self.clock.advance(60)
+        self.assertEqual(len(attempts), first_try_count)
+
+        # If the own push succeeds while both persistence writes fail, the next scan keeps the in-memory receipt.
+        self.sent.clear()
+        self.replies["member-phone"] = 200
+        self.clock.advance(DAY)
+        with (
+            mock.patch.object(
+                credential_warnings.CredentialWarning, "store_notice_progress", side_effect=RuntimeError("busy"),
+            ),
+            mock.patch.object(
+                credential_warnings.CredentialWarning, "idle_notice_sent", side_effect=RuntimeError("busy"),
+            ),
+            self.assertLogs("hestia.alarm_push", level="WARNING"),
+        ):
+            await self._pass()
+        self.assertEqual(self.sent, [("member-phone", OWN)])
+        self.sent.clear()
+        self.clock.advance(60)
+        await self._pass()
+        self.assertEqual(self.sent, [])
+        self.clock.advance(DAY)
+        await self._pass()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self._stored()[PHONE]["told"], [21])
+
+    async def test_manager_who_is_also_the_member_receives_each_stage_once(self):
+        self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
+        self._pair(SECOND, "manager")
+        self._register("manager", "mgr-phone", SECOND)
+        self.replies["mgr-phone"] = 503
+        # Cache an in-memory member attempt first while the phone is active.
+        await self._left(20 * DAY)
+        self.assertEqual(self.sent, [])
+        # The phone then goes silent while a second device of the same manager/member works.
+        self._register("manager", "mgr-tablet", THIRD)
+        self.clock.advance(8 * DAY)
+        await self._pass()
+        self.assertEqual(self.sent, [("mgr-tablet", MANAGERS)])
+        # Extending a silent phone before the member stage finishes also prunes the stored stage-reached record.
+        with self.sessions.begin() as session:
+            saved_stored = session.get(db.AppMeta, credential_warnings._KEY).value
+            tok = session.get(db.BudgetReceiptDeviceToken, SECOND)
+            saved_exp = tok.expires_at
+            tok.expires_at = tok.hard_expires_at = self.clock() + LIFE
+        self.assertEqual(self.engine.credential_warnings(), [])
+        self.assertNotIn("reached", self._stored()[SECOND])
+        with self.sessions.begin() as session:
+            tok = session.get(db.BudgetReceiptDeviceToken, SECOND)
+            tok.expires_at = tok.hard_expires_at = saved_exp
+            session.merge(db.AppMeta(key=credential_warnings._KEY, value=saved_stored))
+        # Now the phone reports again and recovers push: mgr-tablet is spared, only mgr-phone gets OWN.
+        self.sent.clear()
+        self.replies["mgr-phone"] = 200
+        self.engine.report_presence(SECOND, "manager", "home")
+        self.clock.advance(60)
+        await self._pass()
+        self.assertEqual(self.sent, [("mgr-phone", OWN)])
+        self.assertNotIn("reached", self._stored()[SECOND])
+
+        # Stage 3: when a failing manager/member registers a working device after 24h, managers are not also sent.
+        self.sent.clear()
+        self.start = self.clock()
+        self._pair(FOURTH, "manager")
+        self.engine.unenroll(SECOND)
+        with self.sessions.begin() as session:
+            session.execute(delete(db.PushToken))
+        self._register("manager", "mgr-only-phone", FOURTH)
+        self.replies["mgr-only-phone"] = 503
+        await self._left(3 * DAY)
+        self.clock.advance(25 * 3600)
+        self._register("manager", "mgr-new-tablet", THIRD)
+        await self._pass()
+        self.assertEqual(self.sent, [("mgr-new-tablet", OWN)])
+
+        # Stage 3 opposite order: member send fails, manager escalation reaches the dual-role phone, and the
+        # cached member attempt does not warn that phone a second time on the next daily retry.
+        self.sent.clear()
+        self.replies.clear()
+        self.start = self.clock()
+        self.engine.unenroll(FOURTH)
+        with self.sessions.begin() as session:
+            session.execute(delete(db.PushToken))
+        self._pair(SECOND, "manager")
+        self._register("manager", "mgr-dual-phone", SECOND)
+        self.replies[("mgr-dual-phone", OWN)] = 503
+        await self._left(3 * DAY)
+        self.assertEqual(self.sent, [])
+        self.clock.advance(25 * 3600)
+        await self._pass()
+        self.assertEqual(self.sent, [("mgr-dual-phone", MANAGERS)])
+        self.sent.clear()
+        self.replies.clear()
+        self.clock.advance(25 * 3600)
+        await self._pass()
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self._stored()[SECOND]["told"], [3])
+
 
 class CredentialApiTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = test_alarm_api.AlarmApiTests.asyncSetUp
@@ -860,6 +1025,7 @@ class CredentialApiTests(unittest.IsolatedAsyncioTestCase):
         clock = _Clock(web._now())
         store = device_token.DeviceTokenStore(self.sessions, clock=clock, session_secret=test_alarm_api.SECRET)
         engine = alarm.AlarmEngine(sessions=self.sessions, clock=clock)
+        self.addAsyncCleanup(engine.shutdown)
 
         def rotate():
             rotated = store.exchange("admin", "Vesta", device["token"], generation=0, presence_opt_in=True)

@@ -680,14 +680,20 @@ class PushAlarmNotifier:
                 manager_warning.notice, key=f"{warning.device_id}.managers",
             )
             return
-        has_own = bool(await self._run(_destinations, tuple(providers), *own))
-        if has_own:
-            member_warning = replace(warning, to_managers=False)
+        own_destinations = await self._run(_destinations, tuple(providers), *own)
+        if own_destinations:
+            own_keys = frozenset(_phone_key(destination) for destination in own_destinations)
+            member_warning = replace(warning, to_managers=False, allowed_reached=own_keys)
             delivered = await self._try_notice(
                 member_warning, push_providers.CREDENTIAL_ENDING, providers,
                 member_warning.notice, key=warning.device_id, recipients=own,
             )
-            if not delivered and warning.member_unreached and has_managers:
+            if (
+                not delivered
+                and not self._notice_tries[warning.device_id].reached
+                and (warning.member_unreached or warning.managers_started)
+                and has_managers
+            ):
                 manager_warning = replace(warning, to_managers=True)
                 await self._try_notice(
                     manager_warning, push_providers.MEMBER_CREDENTIAL_ENDING, providers,
@@ -704,13 +710,18 @@ class PushAlarmNotifier:
         """Send a notice to each phone that doesn't have it yet. It stays stored until none is left."""
         key = key or alert.kind
         state = self._notice_tries.get(key)
-        if state is None or state.notice != notice:
+        already_cached = state is not None and state.notice == notice
+        if not already_cached:
             state = await self._load_notice_progress(engine, key, notice)
             self._notice_tries[key] = state
         now, moment = self._clock(), _monotonic()
         due = state.due(now)
         if not due and moment >= state.day_ends:
             return False
+        if already_cached and key != alert.kind:
+            stored = await asyncio.to_thread(engine.notice_progress, key)
+            if stored is not None and alarm.notice_base(stored[0]) == alarm.notice_base(notice):
+                state.reached.update(stored[2])
         retry = state.since is not None
         if not retry:
             state.since = now
