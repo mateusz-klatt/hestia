@@ -198,6 +198,24 @@ presence devices also requires `system.manage_users`. The user grant editor can 
 on their own. Before upgrading, review the accounts with an effective `alarm.view` grant and without
 `system.manage_users`, since their existing grant will now open the alarm.
 
+## Household presence automations (contract `0.137.0`, #747)
+
+No database migration is required: rule levels (`[timing_hash, level]`) are stored in `app_meta` under
+`automation_household_levels` and pruned atomically whenever automation rules are written.
+
+**Rollback to `v2.5.0`:** `v2.5.0` rejects unknown `household` triggers and conditions when loading rules and skips
+those rules, so a subsequent rule save on `v2.5.0` would drop them from storage. Follow this order before rolling back
+the container image:
+
+1. Export or back up the saved automation rules.
+2. Replace or delete every rule that uses a `household` trigger or condition (restoring any prior `time`/`cron`
+   schedule rules).
+3. Roll back the container image to `v2.5.0`.
+
+`v2.5.0` ignores `automation_household_levels` in `app_meta`. If you roll back to `v2.5.0` and later upgrade again with
+the same rules, the retained `automation_household_levels` entries count as if Hestia had been down in between, so
+compare the controlled device (for example, a lamp) once by hand after upgrading again.
+
 ## Persistent Budget rule and receipt-device HMAC key
 
 Before deploying counterparty-account rules or pairing receipt devices, configure the dedicated key on the operator host as the user that runs Hestia. The existing `HESTIA_BUDGET_RULE_KEY_FILE` also roots the separate receipt device-token and pairing-code keys. Rotating `HESTIA_SESSION_SECRET` leaves stored rule matching, device tokens, and pending pairing codes valid.

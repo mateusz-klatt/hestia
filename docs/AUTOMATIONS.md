@@ -96,6 +96,69 @@ runtime.
   Wi-Fi MACs** — turn that off for the home SSID, or pin a router static lease, so the MAC is
   stable. Deployment: hestia must be able to **read** the lease file — see *Deployment* below.
 
+- **Household** — whole-household presence derived from enrolled phone reports (`alarm_presence`, not Wi-Fi / DHCP):
+  ```json
+  { "type": "household", "state": "occupied" }
+  { "type": "household", "state": "empty" }
+  { "type": "household", "state": "any" }
+  ```
+  Reacts to whether the household as a whole is home (`"occupied"` — at least one counted household member has a fresh
+  `home` report) or away (`"empty"` — at least one household member is counted, every counted member has a fresh `away`
+  report, and no eligible uncounted member has an `AlarmHouseholdMember` row with `left_out_by` unset; accounts that
+  never enrolled a phone or were left out by a manager do not block `"empty"`), independent of alarm mode (`auto`,
+  `armed`, `disarmed`) and `held`. `"any"`
+  requires at least one `time_window` condition on the rule (`Rule.from_dict` rejects `"any"` without one) and lets an
+  end-of-day catch-up rule fire when its window opens even while phone presence is `"unknown"`.
+
+  **Level + `time_window` state machine:** a `household`-triggered rule evaluates one combined boolean **level** on
+  each scheduler tick while a gateway session is connected:
+  - outside any of its `time_window` conditions, the level is **`false`** (even while presence is `"unknown"`);
+  - inside all of its `time_window` conditions: **`true`** when `state == "any"`, unchanged while presence is
+    `"unknown"` (nothing fires), and `(presence == state)` otherwise.
+  - A new or re-authored rule records its first known level as its **baseline** without firing; thereafter it fires
+    **only** on the `false → true` rising edge (checking any remaining `state` or `household` conditions and `debounce`
+    at that crossing), and stores `true` only after the gateway accepts every command frame (retrying on the next tick
+    without consuming `debounce` if no gateway is connected or sending fails).
+  - Under SQLite persistence (`HESTIA_PERSIST=sqlite`), each rule's `[timing_hash, level]` boolean is kept in
+    `app_meta` (`automation_household_levels` — no usernames, no timestamps, no history) so a restart neither misses a
+    change that happened during downtime nor repeats an action whose level was already `true`.
+  - **Three-rule lamp pattern (daytime presence + night off without double-off collisions):**
+    ```json
+    [
+      {
+        "id": "hall-lamp-day-on",
+        "trigger": { "type": "household", "state": "occupied" },
+        "conditions": [{ "type": "time_window", "start": "08:00", "end": "20:00" }],
+        "actions": [{ "op": "switch", "node": 14, "on": true }]
+      },
+      {
+        "id": "hall-lamp-day-away",
+        "trigger": { "type": "household", "state": "empty" },
+        "conditions": [{ "type": "time_window", "start": "08:00", "end": "20:00" }],
+        "actions": [{ "op": "switch", "node": 14, "on": false }]
+      },
+      {
+        "id": "hall-lamp-night-off",
+        "trigger": { "type": "household", "state": "any" },
+        "conditions": [{ "type": "time_window", "start": "20:00", "end": "08:00" }],
+        "actions": [{ "op": "switch", "node": 14, "on": false }]
+      }
+    ]
+    ```
+  - **Known limit:** a `"occupied"` or `"empty"` rule waits while household presence is `"unknown"` (for example, an
+    eligible member has no counted phone or all phones are stale when everyone is away) and fires once reports resolve
+    the state; `"any"` + `time_window` fires regardless of `"unknown"`.
+  - **Permissions & privacy:** household state stays inside `AutomationEngine` (never on `State`, `globals`,
+    `/api/discovery`, SSE, or MCP outputs). Creating, editing, switching, deleting, or reading a rule that uses
+    `household` (in its old or new version) — as well as seeing its audit rows in `/api/audit` — requires `alarm.view`
+    (and `hestia.home.read` on MCP connections).
+  - **Rollback to pre-0.137.0 (`v2.5.0`):** older builds skip unknown `household` rule types on load with a warning, and
+    the next rule save on `v2.5.0` drops skipped rules from storage. Before rolling the image back: export/back up the
+    current rules, replace or remove `household` rules to restore the prior schedule/rules, and then roll back the
+    container image. `v2.5.0` leaves `automation_household_levels` untouched in `app_meta`; if you roll back and later
+    upgrade again with the same rules, those stored levels count as if Hestia had been offline across the interval, so
+    check the controlled device once by hand.
+
 - **Global state field** — a *node-less* sensor crossing a threshold:
   ```json
   { "type": "state", "field": "crib_temp", "op": "gt", "value": 24 }
@@ -137,6 +200,14 @@ Two kinds, freely mixed:
   Because it is a condition, it applies uniformly to **every** trigger type — including
   edge triggers (a flaky PIR can't switch a light on at night; a no-motion→OFF rule won't
   fire mid-bath).
+
+- **Household presence** — `{type:"household", state:"occupied"|"empty"}` — requires the whole
+  household (from enrolled phone reports) to be `"occupied"` or `"empty"` when the trigger fires
+  (`"any"` is not valid in a condition, and `"unknown"` evaluates to false).
+
+  ```json
+  [ { "type": "household", "state": "occupied" } ]
+  ```
 
 A condition becoming true does **not** retro-fire the rule — only a trigger edge fires;
 conditions are an instantaneous gate sampled at that moment.

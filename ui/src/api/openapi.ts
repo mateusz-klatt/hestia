@@ -313,7 +313,7 @@ export interface paths {
         };
         /**
          * Recent audit-log rows (newest first, capped 200)
-         * @description Alarm audit rows require alarm.view and system.manage_users. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later. The alarm_member_uncounted, alarm_member_left_out and alarm_member_restored actions, and an alarm_push action with the target member_missing, auto_blocked or auto_stale, are sent only from 0.104.0. The result of alarm_device_unenrolled is withdrawn (by the phone itself), removed (by a manager) or revoked (its credential or its member's access ended); it is null in older rows. An alarm_push action with the target credential_ending is sent only from 0.107.0.
+         * @description Alarm audit rows require alarm.view and system.manage_users. The alarm_auto_idle action, and an alarm_push action with the target auto_idle, are sent only when X-Hestia-Contract-Version is 0.96.0 or later. The alarm_member_uncounted, alarm_member_left_out and alarm_member_restored actions, and an alarm_push action with the target member_missing, auto_blocked or auto_stale, are sent only from 0.104.0. The result of alarm_device_unenrolled is withdrawn (by the phone itself), removed (by a manager) or revoked (its credential or its member's access ended); it is null in older rows. An alarm_push action with the target credential_ending is sent only from 0.107.0. From 0.137.0, audit rows of household-presence automations require alarm.view.
          */
         get: operations["audit"];
         put?: never;
@@ -413,13 +413,13 @@ export interface paths {
         };
         /**
          * List every saved automation rule
-         * @description Requires the admin role (rules can carry presence-trigger MACs).
+         * @description Requires the admin role (rules can carry presence-trigger MACs). From 0.137.0, rules that read whole-household presence (trigger or condition type household) also require alarm.view.
          */
         get: operations["listAutomations"];
         put?: never;
         /**
          * Create or replace a rule (the body IS the rule; id is client-supplied)
-         * @description Requires the admin role. Authoritative validation is Rule.from_dict.
+         * @description Requires the admin role. Authoritative validation is Rule.from_dict. From 0.137.0, rules that read whole-household presence (trigger or condition type household) also require alarm.view.
          */
         post: operations["saveAutomation"];
         delete?: never;
@@ -439,7 +439,7 @@ export interface paths {
         put?: never;
         /**
          * Delete a rule by id (deleted=false, still 200, for an absent id)
-         * @description Requires the admin role.
+         * @description Requires the admin role. From 0.137.0, rules that read whole-household presence (trigger or condition type household) also require alarm.view.
          */
         post: operations["deleteAutomation"];
         delete?: never;
@@ -11247,6 +11247,22 @@ export interface components {
             target_owner: string | null;
         };
         /**
+         * HouseholdCondition
+         * @description Whole-household presence guard condition (`occupied` or `empty`; `unknown` evaluates false).
+         */
+        HouseholdCondition: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "occupied" | "empty";
+            /**
+             * Type
+             * @constant
+             */
+            type: "household";
+        };
+        /**
          * InactiveDevices
          * @description GET /api/inactive-devices — what /api/discovery leaves out because an admin marked it as inactive.
          */
@@ -11678,7 +11694,7 @@ export interface components {
             /** Actions */
             actions: components["schemas"]["RuleAction"][];
             /** Conditions */
-            conditions: (components["schemas"]["TimeWindowCondition"] | components["schemas"]["StatePredicate"])[];
+            conditions: (components["schemas"]["TimeWindowCondition"] | components["schemas"]["HouseholdCondition"] | components["schemas"]["StatePredicate"])[];
             /** Debounce */
             debounce: number;
             /** Enabled */
@@ -11688,7 +11704,7 @@ export interface components {
             /** Modes */
             modes: string[];
             /** Trigger */
-            trigger: components["schemas"]["TriggerScene"] | components["schemas"]["TriggerState"] | components["schemas"]["TriggerTime"] | components["schemas"]["TriggerSun"] | components["schemas"]["TriggerPresence"] | components["schemas"]["TriggerCron"];
+            trigger: components["schemas"]["TriggerScene"] | components["schemas"]["TriggerState"] | components["schemas"]["TriggerTime"] | components["schemas"]["TriggerSun"] | components["schemas"]["TriggerPresence"] | components["schemas"]["TriggerCron"] | components["schemas"]["TriggerHousehold"];
             /**
              * Version
              * @description An opaque digest of the rule, for expected_version. Omitted before 0.123.0 in X-Hestia-Contract-Version.
@@ -11719,7 +11735,7 @@ export interface components {
             /** Actions */
             actions: components["schemas"]["RuleAction"][];
             /** Conditions */
-            conditions?: (components["schemas"]["TimeWindowCondition"] | components["schemas"]["StatePredicate"])[];
+            conditions?: (components["schemas"]["TimeWindowCondition"] | components["schemas"]["HouseholdCondition"] | components["schemas"]["StatePredicate"])[];
             /** Debounce */
             debounce?: number;
             /** Enabled */
@@ -11734,7 +11750,7 @@ export interface components {
             /** Modes */
             modes?: string[];
             /** Trigger */
-            trigger: components["schemas"]["TriggerScene"] | components["schemas"]["TriggerState"] | components["schemas"]["TriggerTime"] | components["schemas"]["TriggerSun"] | components["schemas"]["TriggerPresence"] | components["schemas"]["TriggerCron"];
+            trigger: components["schemas"]["TriggerScene"] | components["schemas"]["TriggerState"] | components["schemas"]["TriggerTime"] | components["schemas"]["TriggerSun"] | components["schemas"]["TriggerPresence"] | components["schemas"]["TriggerCron"] | components["schemas"]["TriggerHousehold"];
         };
         /**
          * RuleVocab
@@ -11747,6 +11763,16 @@ export interface components {
             condition_types: string[];
             /** Frame Action Ops */
             frame_action_ops: string[];
+            /**
+             * Household States
+             * @description Whole-household condition states (occupied, empty). Added in 0.137.0.
+             */
+            household_states?: string[];
+            /**
+             * Household Trigger States
+             * @description Whole-household trigger states (occupied, empty, any). Added in 0.137.0.
+             */
+            household_trigger_states?: string[];
             /** Modes */
             modes: string[];
             /** Presence Events */
@@ -11864,7 +11890,7 @@ export interface components {
         };
         /**
          * StatePredicate
-         * @description A condition with NO `type` key (the absence IS the discriminant vs time_window).
+         * @description A condition with NO `type` key (the absence IS the discriminant vs time_window/household).
          */
         StatePredicate: {
             /** Endpoint */
@@ -11922,6 +11948,22 @@ export interface components {
              * @enum {string}
              */
             type: "cron";
+        };
+        /**
+         * TriggerHousehold
+         * @description Whole-household presence trigger from stored phone reports (#747).
+         */
+        TriggerHousehold: {
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "occupied" | "empty" | "any";
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "household";
         };
         /** TriggerPresence */
         TriggerPresence: {
@@ -13694,6 +13736,15 @@ export interface operations {
                     "application/json": components["schemas"]["ControlError"];
                 };
             };
+            /** @description auth_forbidden: household rule requires alarm.view (from 0.137.0) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
             /** @description automation_version_conflict: the rule isn't the expected_version any more, nothing was saved */
             409: {
                 headers: {
@@ -13742,6 +13793,15 @@ export interface operations {
             };
             /** @description invalid id */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlError"];
+                };
+            };
+            /** @description auth_forbidden: household rule requires alarm.view (from 0.137.0) */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -25128,7 +25188,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description Negotiate crib_humidity and opt-in crib_battery_ok (present only when HESTIA_RTL433_BATTERY_WARN is enabled) on Globals / GlobalsPatch starting at 0.62.0. Earlier versions or an omitted version omit those keys entirely. */
+                /** @description Negotiate crib_humidity and opt-in crib_battery_ok (present only when HESTIA_RTL433_BATTERY_WARN is enabled) on Globals / GlobalsPatch starting at 0.62.0. Earlier versions or an omitted version omit those keys entirely. From 0.137.0, rule_vocab also includes the household trigger and condition types and their state lists. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

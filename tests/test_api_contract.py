@@ -62,6 +62,34 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.137.0 (#747): whole-household presence automation trigger, condition, vocab lists, and alarm.view gating.
+        household_label = api_contract.HOUSEHOLD_RULES_VERSION_LABEL
+        del schemas["TriggerHousehold"], schemas["HouseholdCondition"]
+        for rule_model in ("Rule", "RuleInput"):
+            trig = schemas[rule_model]["properties"]["trigger"]
+            self.assertEqual(trig["discriminator"]["mapping"].pop("household"), "#/components/schemas/TriggerHousehold")
+            trig["oneOf"].remove({"$ref": "#/components/schemas/TriggerHousehold"})
+            cond_any = schemas[rule_model]["properties"]["conditions"]["items"]["anyOf"]
+            cond_any.remove({"$ref": "#/components/schemas/HouseholdCondition"})
+        vocab_schema = schemas["RuleVocab"]
+        for field in ("household_states", "household_trigger_states"):
+            self.assertNotIn(field, vocab_schema["required"])
+            added = vocab_schema["properties"].pop(field)
+            self.assertNotIn("default", added)
+            self.assertIn(household_label, added["description"])
+        schemas["StatePredicate"]["description"] = "A condition with NO `type` key (the absence IS the discriminant vs time_window)."
+        discovery_hdr, = paths["/api/discovery"]["get"]["parameters"]
+        self.assertTrue(discovery_hdr["description"].endswith(api_contract._DISCOVERY_HOUSEHOLD_VOCAB_NOTE))
+        discovery_hdr["description"] = discovery_hdr["description"].removesuffix(api_contract._DISCOVERY_HOUSEHOLD_VOCAB_NOTE)
+        audit_get = paths["/api/audit"]["get"]
+        self.assertTrue(audit_get["description"].endswith(api_contract._AUDIT_HOUSEHOLD_NOTE))
+        audit_get["description"] = audit_get["description"].removesuffix(api_contract._AUDIT_HOUSEHOLD_NOTE)
+        for path, method in (("/api/automations", "get"), ("/api/automations", "post"), ("/api/automations/delete", "post")):
+            operation = paths[path][method]
+            self.assertTrue(operation["description"].endswith(api_contract._HOUSEHOLD_RULES_NOTE))
+            operation["description"] = operation["description"].removesuffix(api_contract._HOUSEHOLD_RULES_NOTE)
+            if method == "post":
+                self.assertIn(household_label, operation["responses"].pop("403")["description"])
         # 0.136.0 (#736): the device list marks ended tokens.
         device = schemas["BudgetReceiptDeviceToken"]
         self.assertNotIn("ended", device["required"])
@@ -1818,8 +1846,27 @@ class ReadShapeContractTests(unittest.TestCase):
         self.assertEqual((m.total, m.confirmed, m.unknown), (2, 1, 1))
 
     def test_rule_vocab_matches_real_output(self):
-        rv = _wire(api_contract.RuleVocab, rule_vocab())
+        raw = rule_vocab()
+        # Pin all 8 keys and types strictly decoded by released native clients (APIClient.swift).
+        required_native_types = {
+            "trigger_types": list,
+            "state_fields": dict,
+            "cmp_ops": list,
+            "frame_action_ops": list,
+            "modes": list,
+            "sun_events": list,
+            "presence_events": list,
+            "condition_types": list,
+        }
+        for key, expected_type in required_native_types.items():
+            self.assertIn(key, raw)
+            self.assertIsInstance(raw[key], expected_type)
+        rv = _wire(api_contract.RuleVocab, raw)
         self.assertIn("time_window", rv.condition_types)
+        self.assertIn("household", rv.condition_types)
+        self.assertIn("household", rv.trigger_types)
+        self.assertEqual(rv.household_states, ["occupied", "empty"])
+        self.assertEqual(rv.household_trigger_states, ["occupied", "empty", "any"])
 
     def test_device_info_matches_real_discovery_entry(self):
         # minimal: an unseen node with no registry labels — every live field null, no name/room
@@ -1885,6 +1932,11 @@ class ReadShapeContractTests(unittest.TestCase):
         }
         d = _wire(api_contract.Discovery, payload)
         self.assertEqual(list(d.devices), ["5"])
+        legacy_vocab = rule_vocab(include_household=False)
+        self.assertEqual(len(legacy_vocab), 8)
+        self.assertNotIn("household", legacy_vocab["trigger_types"])
+        self.assertNotIn("household", legacy_vocab["condition_types"])
+        _wire(api_contract.RuleVocab, legacy_vocab)
         # a missing envelope key is drift → must fail (every key is required)
         missing_mode = {k: v for k, v in payload.items() if k != "mode"}
         with self.assertRaises(ValueError):
@@ -2246,6 +2298,8 @@ class AutomationsContractTests(unittest.TestCase):
         "sun": {"type": "sun", "event": "sunset", "offset_min": 15, "days": [5, 6]},
         "presence": {"type": "presence", "mac": "AA:BB:CC:DD:EE:FF", "event": "arrive"},
         "cron": {"type": "cron", "expr": "30 7 * * 1"},
+        "household-occupied": {"type": "household", "state": "occupied"},
+        "household-empty": {"type": "household", "state": "empty"},
     }
 
     def _real_rule(self, **spec):
@@ -2256,15 +2310,22 @@ class AutomationsContractTests(unittest.TestCase):
         for name, tg in self.TRIGGERS.items():
             api_contract.Rule.model_validate(self._real_rule(trigger=tg))  # raises → fails with the variant name
             self.assertTrue(name)
+        any_rule = self._real_rule(
+            trigger={"type": "household", "state": "any"},
+            conditions=[{"type": "time_window", "start": "20:00", "end": "08:00"}],
+        )
+        api_contract.Rule.model_validate(any_rule)
 
     def test_condition_variants_round_trip(self):
         rule = self._real_rule(trigger=self.TRIGGERS["scene"], conditions=[
             {"node": 9, "field": "switch", "op": "eq", "value": True},          # state predicate (no type)
             {"type": "time_window", "start": "06:00", "end": "22:00", "days": [0, 1]},
             {"type": "time_window", "start": "22:00", "end": "06:00"},           # wrap, no days
+            {"type": "household", "state": "occupied"},
+            {"type": "household", "state": "empty"},
         ])
         m = api_contract.Rule.model_validate(rule)
-        self.assertEqual(len(m.conditions), 3)
+        self.assertEqual(len(m.conditions), 5)
 
     def test_all_action_ops_round_trip(self):
         acts = [{"op": "switch", "node": 14, "on": True, "endpoint": 2}, {"op": "ir", "file": "/x.ir", "button": "p"},

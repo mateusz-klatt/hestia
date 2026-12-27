@@ -33,7 +33,8 @@ export type Trigger =
   | Schemas["TriggerTime"]
   | Schemas["TriggerSun"]
   | Schemas["TriggerPresence"]
-  | Schemas["TriggerCron"];
+  | Schemas["TriggerCron"]
+  | Schemas["TriggerHousehold"];
 export type RuleAction = Schemas["RuleAction"];
 export type RuleVocab = Schemas["RuleVocab"];
 export type Rule = Schemas["Rule"];

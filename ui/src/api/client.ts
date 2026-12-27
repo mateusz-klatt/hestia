@@ -52,7 +52,7 @@ export function apiBase(pageHref: string): URL {
 }
 
 const CONTRACT_HEADER = "X-Hestia-Contract-Version";
-export const DISCOVERY_CONTRACT_VERSION = "0.62.0";
+export const DISCOVERY_CONTRACT_VERSION = "0.137.0";
 /** SSE + alarm HTTP opt-in. Alarm frames are omitted below this version. */
 export const ALARM_CONTRACT_VERSION = "0.90.0";
 /** Alarm settings with silent_device_threshold_s, plus the presence-device list and unenroll. */
