@@ -146,7 +146,7 @@ describe("the automations table", () => {
       onEdit: () => undefined,
       postRule: () => Promise.resolve({ ok: true, status: 200, body: { ok: true } }),
       deleteRule: () => Promise.resolve({ ok: true, status: 200, body: { ok: true } }),
-      confirm: () => true,
+      confirm: () => true, devices: () => ({}),
     });
     expect(unnamedControls(root)).toEqual([]);
     expect(names(".auto-en")).toEqual(["sample-rule — enabled", `${HOSTILE} — enabled`]);
@@ -229,7 +229,16 @@ describe("the rule wizard", () => {
 
   it.each(TRIGGERS)("names every control of a %s trigger", (type) => {
     const box = wizard();
-    choose(selectOffering(box, "cron"), type);
+    if (type === "presence") { // not offered for a new rule
+      renderRuleForm(box, document.createElement("textarea"), ruleVocab(), KLIMA, {}).loadRule({
+        id: "saved", enabled: true, modes: ["proxy"], debounce: 0, conditions: [],
+        trigger: { type: "presence", mac: "aa:bb:cc:dd:ee:ff", event: "arrive" },
+        actions: [{ op: "switch", node: 3, on: true }],
+      });
+      expect(selectOffering(box, "cron").value).toBe("presence");
+    } else {
+      choose(selectOffering(box, "cron"), type);
+    }
     expect(unnamedControls(box)).toEqual([]);
   });
 

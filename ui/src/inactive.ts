@@ -18,8 +18,6 @@ export interface InactiveDeps {
 export interface InactivePanel {
   /** The active devices, and whether the air conditioning is active, from each discovery snapshot. */
   setDevices: (devices: Record<string, DeviceInfo>, klimaActive: boolean) => void;
-  /** For the activity log, whose older entries name devices that are hidden now. */
-  hiddenDevices: () => Record<string, DeviceInfo>;
   refresh: () => Promise<void>;
 }
 
@@ -299,7 +297,6 @@ export function renderInactive(container: HTMLElement, deps: InactiveDeps): Inac
       shown = now;
       drawChoice(true);
     },
-    hiddenDevices: () => hidden?.devices ?? {},
     refresh,
   };
 }

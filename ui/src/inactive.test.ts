@@ -106,7 +106,6 @@ describe("renderInactive", () => {
     fetches.mockResolvedValue({ ...none(), devices: { "5": lamp } });
     panel.setDevices({ "9": device({ type: "door" }) }, true);
     await vi.waitFor(() => { expect(q(root, ".inactive-list").textContent).toContain("Lamp"); });
-    expect(panel.hiddenDevices()).toEqual({ "5": lamp });
     panel.setDevices({ "9": device({ type: "door", name: "Front" }) }, true); // only a new name
     expect(fetches).toHaveBeenCalledOnce();
     panel.setDevices({ "9": device({ type: "door" }) }, false); // the air conditioning

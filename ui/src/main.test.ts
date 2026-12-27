@@ -1,6 +1,9 @@
 import { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 
+import type { DeviceInfo } from "./api/types";
+import { device, discovery } from "./fixtures";
+
 const fsModule = "node:fs";
 const { readFileSync } = (await import(/* @vite-ignore */ fsModule)) as {
   readFileSync: (path: string, encoding: "utf8") => string;
@@ -389,4 +392,56 @@ it("does not show the alarm UI when auth is off", async () => {
   });
   expect(document.querySelector("#alarm-home .alarm-chip")).toBeNull();
   expect(document.querySelector<HTMLElement>("#alarm-home")?.hidden).toBe(true);
+});
+
+it("names the hidden devices in a rule as soon as their list arrives, and forgets none", async () => {
+  vi.resetModules();
+  document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
+  vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "hestia.locale" ? "en" : null), setItem: () => undefined });
+  vi.spyOn(window, "setInterval").mockReturnValue(0); // so no second snapshot comes by itself
+  vi.stubGlobal("EventSource", EventTarget);
+  let active: Record<string, DeviceInfo> = { "5": device({ name: "Desk" }) };
+  const answers: ((devices: Record<string, DeviceInfo>) => void)[] = []; // to the requests for the hidden devices
+  let ruleRequests = 0;
+  vi.stubGlobal("fetch", (url: URL) => {
+    if (url.pathname.endsWith("/whoami")) return Promise.resolve(Response.json({ user: null, role: null }));
+    if (url.pathname.endsWith("/discovery")) return Promise.resolve(Response.json(discovery(active)));
+    if (url.pathname.endsWith("/automations")) {
+      ruleRequests += 1;
+      if (ruleRequests > 1) return new Promise(() => undefined); // the panel of hidden devices asks too, and waits for ever
+      return Promise.resolve(Response.json({ automations: [{
+        id: "evening", enabled: true, modes: ["standalone"], debounce: 0, conditions: [],
+        trigger: { type: "time", at: "20:30", days: null },
+        actions: [5, 9, 11].map((node) => ({ op: "switch", node, on: true })),
+      }] }));
+    }
+    if (url.pathname.endsWith("/inactive-devices")) {
+      return new Promise((resolve) => {
+        answers.push((devices) => { resolve(Response.json({ devices, klima: { available: false, inactive: false, file: null } })); });
+      });
+    }
+    return Promise.resolve(new Response(null, { status: 404 }));
+  });
+  const shows = (text: string): Promise<void> => vi.waitFor(() => {
+    expect(document.querySelectorAll("#auto-rows td")[4]?.textContent).toBe(text);
+  });
+
+  await act(async () => {
+    await import("./main");
+    await shows("Desk: On · node 9: On · node 11: On"); // the rules and the snapshot are here
+    await vi.waitFor(() => { expect(answers).toHaveLength(1); });
+    answers[0]?.({ "9": device({ name: "Lamp" }) });
+    await shows("Desk: On · Lamp: On · node 11: On");
+    [...document.querySelectorAll<HTMLButtonElement>("#view-switch button")]
+      .find((button) => button.textContent.includes("Advanced"))?.click(); // asks again
+    await vi.waitFor(() => { expect(answers).toHaveLength(2); });
+    answers[1]?.({ "11": device({ name: "Fan" }) });
+    await shows("Desk: On · Lamp: On · Fan: On");
+    expect(document.querySelector('#rows tr[data-node="5"]')).not.toBeNull();
+    active = {}; // the desk lamp is hidden from now on, and the list that says so is still on its way
+    document.querySelector<HTMLButtonElement>("#refresh")?.click();
+    await vi.waitFor(() => { expect(document.querySelector('#rows tr[data-node="5"]')).toBeNull(); });
+    await shows("Desk: On · Lamp: On · Fan: On");
+  });
+  expect(ruleRequests).toBeGreaterThan(1);
 });
