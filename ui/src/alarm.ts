@@ -357,6 +357,36 @@ function ownDeviceRow(device: AlarmOwnPresenceDevice): HTMLLIElement {
   return row;
 }
 
+function presenceDeviceRow(device: AlarmPresenceDevice): HTMLLIElement {
+  const row = el("li", "alarm-device");
+  row.dataset.id = device.device_id;
+  row.dataset.silent = device.silent ? "true" : "false";
+  const name = el("bdi", "alarm-device-name");
+  name.textContent = device.device_name;
+  const user = el("bdi", "alarm-device-user");
+  user.textContent = device.username;
+  const meta = el("span", "alarm-device-meta");
+  meta.textContent = device.platform === null ? "—" : device.platform === "ios" ? "iOS" : "Android";
+  const seen = device.last_seen_at === null
+    ? Object.assign(el("span", "alarm-device-seen"), { textContent: t("alarm.devices.neverSeen") })
+    : deviceTime("alarm-device-seen", "alarm.devices.lastSeen", device.last_seen_at);
+  row.append(name, user, meta, seen);
+  if (device.credential_ends_at !== undefined) {
+    row.appendChild(deviceTime("alarm-device-ends", "alarm.devices.endsAt", device.credential_ends_at));
+  }
+  if (device.credential_ending === true) {
+    const badge = el("span", "alarm-device-ending");
+    badge.textContent = t("alarm.devices.pairAgain");
+    row.appendChild(badge);
+  }
+  if (device.silent) {
+    const badge = el("span", "alarm-device-silent");
+    badge.textContent = t("alarm.devices.silent");
+    row.appendChild(badge);
+  }
+  return row;
+}
+
 /** What an answer lets the person see: nothing, their own phones, or everybody's. */
 const DEVICE_ACCESS = { none: 0, own: 1, all: 2 } as const;
 type DeviceAccess = keyof typeof DEVICE_ACCESS;
@@ -380,8 +410,12 @@ async function askDevices(
 class DeviceAnswers {
   private asked = 0;
   private answered = 0;
-  private access: number = DEVICE_ACCESS.all;
+  private access: number;
   private loweredAt = 0;
+
+  constructor(initial: DeviceAccess = "all") {
+    this.access = DEVICE_ACCESS[initial];
+  }
 
   next(): number {
     return ++this.asked;
@@ -403,7 +437,7 @@ class DeviceAnswers {
 /** The own phones of a member who reports presence but may not see the alarm: read-only, without the rest of the page. */
 export function mountOwnAlarmDevices(
   panel: HTMLElement, fetchDevices: NonNullable<AlarmApi["fetchDevices"]>,
-): { refresh: () => Promise<void> } {
+): { refresh: () => Promise<void>; dispose: () => void } {
   const section = el("section", "alarm-devices");
   const title = el("h2");
   title.textContent = t("alarm.devices.title");
@@ -419,21 +453,57 @@ export function mountOwnAlarmDevices(
   section.append(title, list, empty, status, reload);
   panel.replaceChildren(section);
   panel.hidden = false;
-  const answers = new DeviceAnswers();
+  const answers = new DeviceAnswers("own");
+  let active = false;
+  let stopped = false;
 
-  async function refresh(): Promise<void> {
-    const request = answers.next();
-    const { page, access } = await askDevices(fetchDevices);
-    if (!answers.accept(request, access)) return;
-    // Show only what the last answer allows: after a refusal or a failure the right may be gone.
-    const phones = page !== null && "own_only" in page ? page.devices : null;
-    list.replaceChildren(...(phones ?? []).map(ownDeviceRow));
-    empty.hidden = phones?.length !== 0;
-    status.textContent = phones === null ? t("alarm.devices.loadError") : "";
-    status.className = phones === null ? "status err" : "status";
+  function isStopped(): boolean {
+    return stopped;
   }
 
-  return { refresh };
+  async function refresh(): Promise<void> {
+    if (isStopped()) return;
+    active = true;
+    const request = answers.next();
+    const { page, access } = await askDevices(fetchDevices);
+    if (isStopped() || !answers.accept(request, access)) return;
+    // Show only what the last answer allows; after a promotion the server sends the full list.
+    const rows = page === null
+      ? []
+      : "own_only" in page
+        ? page.devices.map(ownDeviceRow)
+        : page.devices.map(presenceDeviceRow);
+    list.replaceChildren(...rows);
+    empty.hidden = page === null || rows.length !== 0;
+    status.textContent = page === null ? t("alarm.devices.loadError") : "";
+    status.className = page === null ? "status err" : "status";
+  }
+
+  function refreshIfVisible(): void {
+    if (!panel.isConnected) {
+      dispose();
+      return;
+    }
+    if (active && panel.parentElement?.hidden !== true) void refresh();
+  }
+
+  function onVisible(): void {
+    if (document.visibilityState === "visible") refreshIfVisible();
+  }
+
+  const timer = setInterval(refreshIfVisible, ALARM_POLL_SLOW_MS);
+  window.addEventListener("focus", refreshIfVisible);
+  document.addEventListener("visibilitychange", onVisible);
+
+  function dispose(): void {
+    if (stopped) return;
+    stopped = true;
+    clearInterval(timer);
+    window.removeEventListener("focus", refreshIfVisible);
+    document.removeEventListener("visibilitychange", onVisible);
+  }
+
+  return { refresh, dispose };
 }
 
 export function mountAlarm(
@@ -626,7 +696,8 @@ export function mountAlarm(
   devicesRefresh.addEventListener("click", () => { void refreshDevices(); });
   devicesSection.append(devicesTitle, devicesList, devicesEmpty, devicesStatus, removalStatus, devicesRefresh);
   devicesSection.hidden = true;
-  const deviceAnswers = new DeviceAnswers();
+  const deviceAnswers = new DeviceAnswers(canManage ? "all" : "own");
+  let devicesTimer: ReturnType<typeof setInterval> | null = null;
   let devicesPaintKey: string | null = null;
   let shownDevices: AlarmPresenceDevice[] = [];
   let removing = false;
@@ -669,6 +740,10 @@ export function mountAlarm(
     if (pollTimer !== null) {
       clearTimeout(pollTimer);
       pollTimer = null;
+    }
+    if (devicesTimer !== null) {
+      clearInterval(devicesTimer);
+      devicesTimer = null;
     }
     hideBanner();
     els.home.hidden = true;
@@ -1202,36 +1277,7 @@ export function mountAlarm(
   }
 
   function deviceRow(device: AlarmPresenceDevice): HTMLLIElement {
-    const row = el("li", "alarm-device");
-    row.dataset.id = device.device_id;
-    row.dataset.silent = device.silent ? "true" : "false";
-    const name = el("bdi", "alarm-device-name");
-    name.textContent = device.device_name;
-    const user = el("bdi", "alarm-device-user");
-    user.textContent = device.username;
-    const meta = el("span", "alarm-device-meta");
-    meta.textContent = device.platform === null ? "—" : device.platform === "ios" ? "iOS" : "Android";
-    let seen: HTMLElement;
-    if (device.last_seen_at === null) {
-      seen = el("span", "alarm-device-seen");
-      seen.textContent = t("alarm.devices.neverSeen");
-    } else {
-      seen = deviceTime("alarm-device-seen", "alarm.devices.lastSeen", device.last_seen_at);
-    }
-    row.append(name, user, meta, seen);
-    if (device.credential_ends_at !== undefined) {
-      row.appendChild(deviceTime("alarm-device-ends", "alarm.devices.endsAt", device.credential_ends_at));
-    }
-    if (device.credential_ending === true) {
-      const badge = el("span", "alarm-device-ending");
-      badge.textContent = t("alarm.devices.pairAgain");
-      row.appendChild(badge);
-    }
-    if (device.silent) {
-      const badge = el("span", "alarm-device-silent");
-      badge.textContent = t("alarm.devices.silent");
-      row.appendChild(badge);
-    }
+    const row = presenceDeviceRow(device);
     const remove = el("button", "alarm-device-remove");
     remove.type = "button";
     remove.textContent = t("alarm.devices.unenroll");
@@ -1293,6 +1339,10 @@ export function mountAlarm(
     // Losing device management must not hide the rest of the alarm panel.
     const { page, access } = await askDevices(devicesApi.fetch);
     if (isStopped() || !deviceAnswers.accept(request, access)) return;
+    if (access === "none" || access === "own") {
+      removalStatus.textContent = "";
+      removalStatus.className = "status";
+    }
     devicesSection.hidden = false;
     if (page === null) {
       // The rights may have changed meanwhile, so nothing stays that no answer has confirmed.
@@ -1432,6 +1482,11 @@ export function mountAlarm(
 
   window.addEventListener("focus", refreshOnFocus);
   document.addEventListener("visibilitychange", refreshOnVisible);
+  if (devicesApi !== null) {
+    devicesTimer = setInterval(() => {
+      void refreshDevices();
+    }, ALARM_POLL_SLOW_MS);
+  }
   armPoll();
   void refresh(true);
 

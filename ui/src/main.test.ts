@@ -180,6 +180,7 @@ it.each([
 
 it.each([
   { permissions: ["alarm.view"], panelOnly: false },
+  { permissions: ["alarm.view", "presence.report"], panelOnly: false },
   { permissions: ["presence.report"], panelOnly: true },
 ])("shows a member with $permissions their own phones, and no alarm without alarm.view", async ({ permissions, panelOnly }) => {
   vi.resetModules();
