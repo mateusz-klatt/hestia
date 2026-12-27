@@ -10,7 +10,8 @@
 // strings can never inject markup. The form is built once.
 
 import type { DeviceInfo, Klima, Rule, RuleAction, RuleVocab } from "./api/types";
-import { currentLocale, t } from "./i18n";
+import { t } from "./i18n";
+import { dayNames, householdStateLabel, sunEventLabel, triggerTypeLabel } from "./rule-text";
 
 // ---- pure helpers (exported for unit testing) -----------------------------
 
@@ -71,20 +72,6 @@ function sel(values: readonly string[], labelOf?: (value: string) => string): HT
   s.style.marginRight = "0.25rem";
   for (const v of values) opt(s, v, labelOf?.(v));
   return s;
-}
-
-/** Localized label for a household trigger/condition state (`occupied` | `empty` | `any`), while `<option value>` stays on the wire token. */
-export function householdStateLabel(state: string): string {
-  switch (state) {
-    case "occupied":
-      return t("rule.householdState.occupied");
-    case "empty":
-      return t("rule.householdState.empty");
-    case "any":
-      return t("rule.householdState.any");
-    default:
-      return state;
-  }
 }
 
 function finp(placeholder: string, size = 7): HTMLInputElement {
@@ -168,15 +155,6 @@ function nodeDatalist(devices: Record<string, DeviceInfo>): HTMLDataListElement 
     dl.appendChild(o);
   }
   return dl;
-}
-
-/** Localized Mon..Sun short weekday names for the day picker (backend order: Mon=0..Sun=6).
- *  2024-01-01 is a Monday; format it + the next 6 days in the app's locale. */
-function dayNames(): string[] {
-  // timeZone:"UTC" so a UTC-midnight date formats on its OWN day — without it a west-of-UTC browser
-  // would render the previous weekday, shifting every label off-by-one against the Mon=0..Sun=6 index.
-  const fmt = new Intl.DateTimeFormat(currentLocale(), { weekday: "short", timeZone: "UTC" });
-  return Array.from({ length: 7 }, (_, i) => fmt.format(new Date(Date.UTC(2024, 0, 1 + i))));
 }
 
 /** Coerce a seed scalar (from a saved rule) back into the text an input expects; `coerce`/`num`
@@ -577,7 +555,14 @@ export function renderRuleForm(
   line();
 
   // trigger — the field set is rebuilt whenever the type changes
-  const tType = mk(t("rule.trigger"), sel(vocab.trigger_types));
+  // A phone's MAC address is no reliable sign of who is home, so it isn't offered for a new rule. A saved rule keeps it.
+  const offered = vocab.trigger_types.filter((type) => type !== "presence");
+  const tType = mk(t("rule.trigger"), sel(offered, triggerTypeLabel));
+  const showTrigger = (type: string): void => {
+    tType.replaceChildren();
+    for (const value of offered.includes(type) ? offered : [...offered, type]) opt(tType, value, triggerTypeLabel(value));
+    tType.value = type;
+  };
   const tFields = document.createElement("span");
   box.appendChild(tFields);
   let tRead: () => ReadObj = () => ({});
@@ -624,7 +609,7 @@ export function renderRuleForm(
         return o;
       };
     } else if (tt === "sun") {
-      const ev = named(sel(vocab.sun_events), part, t("rule.event"));
+      const ev = named(sel(vocab.sun_events, sunEventLabel), part, t("rule.event"));
       const off = named(finp(t("rule.phOffset"), 6), part, t("rule.phOffset"));
       off.value = "0";
       const days = daysPicker(part, seed?.days as number[] | null | undefined);
@@ -934,7 +919,7 @@ export function renderRuleForm(
     enIn.checked = true;
     dbIn.value = "0";
     setModes(undefined);
-    tType.value = vocab.trigger_types[0] ?? "scene";
+    showTrigger(offered[0] ?? "scene");
     buildTrigger();
     clearConds();
     clearActs();
@@ -964,7 +949,7 @@ export function renderRuleForm(
     enIn.checked = rule.enabled;
     dbIn.value = String(rule.debounce);
     setModes(rule.modes);
-    tType.value = rule.trigger.type;
+    showTrigger(rule.trigger.type);
     buildTrigger(rule.trigger);
     clearConds();
     for (const c of Array.isArray(rule.conditions) ? rule.conditions : []) {

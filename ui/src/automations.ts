@@ -1,40 +1,6 @@
-import type { Rule, RuleResult, Trigger } from "./api/types";
-import { t as msg } from "./i18n"; // aliased: `trigSummary` already binds `t` to its Trigger argument
-import { householdStateLabel } from "./ruleform";
-
-/** One-line human summary of a rule's trigger (for the list). */
-export function trigSummary(t: Trigger): string {
-  switch (t.type) {
-    case "scene":
-      return msg("auto.trig.scene", { id: t.scene_id, node: t.node });
-    case "state": {
-      // global (node-less) field
-      if (t.node === undefined) return msg("auto.trig.stateGlobal", { field: t.field, op: t.op, value: String(t.value) });
-      const gang = t.endpoint !== undefined ? msg("auto.trig.gang", { ep: t.endpoint }) : ""; // one gang of a multi-gang switch
-      return msg("auto.trig.state", { node: t.node, gang, field: t.field, op: t.op, value: String(t.value) });
-    }
-    case "time":
-      // The server serialises an unscheduled-days trigger as `days: null` (not omitted), so guard with
-      // Array.isArray — a bare `=== undefined` check let `null.join()` throw and killed the row loop.
-      return msg("auto.trig.time", { time: t.at, days: Array.isArray(t.days) ? ` [${t.days.join(",")}]` : "" });
-    case "sun": {
-      // offset_min is always present in the contract (0 when unset), so no undefined guard needed.
-      const off =
-        t.offset_min !== 0 ? `${t.offset_min > 0 ? "+" : ""}${String(t.offset_min)}m` : "";
-      return `${t.event}${off}${Array.isArray(t.days) ? ` [${t.days.join(",")}]` : ""}`;
-    }
-    case "presence":
-      return `${t.mac} ${t.event}`;
-    case "cron":
-      return msg("auto.trig.cron", { expr: t.expr });
-    case "household":
-      return msg("auto.trig.household", { state: householdStateLabel(t.state) });
-    default:
-      // The rule is cast from JSON (server-validated, but defensively): an
-      // unknown future trigger type shows its raw `type` rather than "undefined".
-      return (t as { type: string }).type;
-  }
-}
+import type { Rule, RuleResult } from "./api/types";
+import { t as msg } from "./i18n";
+import { actionsText, conditionsText, type Devices, triggerText } from "./rule-text";
 
 /** Wiring a row's mutations needs the API + a reload + the JSON editor's load hook. */
 export interface AutomationsDeps {
@@ -43,6 +9,13 @@ export interface AutomationsDeps {
   postRule: (payload: unknown) => Promise<RuleResult>;
   deleteRule: (id: string, version?: string) => Promise<RuleResult>;
   confirm: (message: string) => boolean;
+  /** The devices known so far, for their names. */
+  devices: () => Devices;
+}
+
+export interface AutomationsList {
+  /** Shows the current device names; the rows, their buttons and messages stay. */
+  refreshNames: () => void;
 }
 
 function ruleError(result: RuleResult): string {
@@ -85,7 +58,7 @@ function rowButton(label: string, cls: string): HTMLButtonElement {
   return b;
 }
 
-function automationRow(rule: Rule, deps: AutomationsDeps): HTMLTableRowElement {
+function automationRow(rule: Rule, deps: AutomationsDeps): { row: HTMLTableRowElement; refreshNames: () => void } {
   const tr = document.createElement("tr");
   tr.dataset.id = rule.id;
   tr.appendChild(cell(rule.id, msg("auto.id")));
@@ -100,9 +73,17 @@ function automationRow(rule: Rule, deps: AutomationsDeps): HTMLTableRowElement {
   enTd.appendChild(en);
   tr.appendChild(enTd);
 
-  tr.appendChild(cell(trigSummary(rule.trigger), msg("auto.trigger")));
-  tr.appendChild(cell(String(rule.conditions.length), msg("auto.conditions")));
-  tr.appendChild(cell(rule.actions.map((a) => a.op).join(", "), msg("auto.actions")));
+  const trigger = cell("", msg("auto.trigger"));
+  const conditions = cell("", msg("auto.conditions"));
+  const actions = cell("", msg("auto.actions"));
+  const refreshNames = (): void => {
+    const devices = deps.devices();
+    trigger.textContent = triggerText(rule.trigger, devices);
+    conditions.textContent = conditionsText(rule.conditions, devices);
+    actions.textContent = actionsText(rule.actions, devices);
+  };
+  refreshNames();
+  tr.append(trigger, conditions, actions);
 
   const actTd = document.createElement("td");
   const edit = rowButton(msg("auto.edit"), "auto-edit");
@@ -173,11 +154,16 @@ function automationRow(rule: Rule, deps: AutomationsDeps): HTMLTableRowElement {
     })();
   });
 
-  return tr;
+  return { row: tr, refreshNames };
 }
 
 /** Replace the automations table body with one row per rule. */
-export function renderAutomations(tbody: HTMLElement, rules: Rule[], deps: AutomationsDeps): void {
-  tbody.replaceChildren();
-  for (const rule of rules) tbody.appendChild(automationRow(rule, deps));
+export function renderAutomations(tbody: HTMLElement, rules: Rule[], deps: AutomationsDeps): AutomationsList {
+  const rows = rules.map((rule) => automationRow(rule, deps));
+  tbody.replaceChildren(...rows.map(({ row }) => row));
+  return {
+    refreshNames: () => {
+      for (const { refreshNames } of rows) refreshNames();
+    },
+  };
 }

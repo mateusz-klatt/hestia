@@ -95,6 +95,8 @@ runtime.
   it expires) — use a short lease for responsiveness; and modern phones use **random/private
   Wi-Fi MACs** — turn that off for the home SSID, or pin a router static lease, so the MAC is
   stable. Deployment: hestia must be able to **read** the lease file — see *Deployment* below.
+  The web form doesn't offer this trigger for a new rule; a saved one can still be edited there. Use **Household** below,
+  which doesn't depend on Wi-Fi.
 
 - **Household** — whole-household presence derived from enrolled phone reports (`alarm_presence`, not Wi-Fi / DHCP):
   ```json

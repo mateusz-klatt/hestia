@@ -410,16 +410,12 @@ const en = {
   "auto.loadNew": "Load the new version",
   "auto.gone": "This automation was deleted in the meantime. If you save it, it will be added again.",
   "auto.unavailable": "(automations unavailable)",
-  // One-line trigger summaries in the rules table. Terse + technical: only the connective WORDS are
-  // localised — field names, ops (eq/lt/…), cron exprs, MACs, node ids + sun events stay verbatim.
+  // One-line rule texts in the rules table (rule-text.ts): devices and states are named in words, while
+  // cron expressions, MACs and unknown fields stay verbatim.
   "auto.error": "error {status}",
-  "auto.trig.scene": "scene {id} @node {node}",
-  "auto.trig.state": "node {node}{gang} {field} {op} {value}",
-  "auto.trig.stateGlobal": "{field} {op} {value}",
   "auto.trig.gang": " gang {ep}",
   "auto.trig.time": "at {time}{days}",
   "auto.trig.cron": "cron {expr}",
-  "auto.trig.household": "household {state}",
   "rule.newTemplate": "New rule template",
   "rule.save": "Save rule",
   "rule.jsonLabel": "rule JSON",
@@ -453,9 +449,12 @@ const en = {
   "rule.rcAction": "action \"{op}\"",
   "rule.windowFrom": "active",
   "rule.householdFrom": "household",
-  "rule.householdState.occupied": "occupied",
-  "rule.householdState.empty": "empty",
-  "rule.householdState.any": "any",
+  "rule.householdState.occupied": "somebody is home",
+  "rule.householdState.empty": "nobody is home",
+  "rule.householdState.any": "whether or not anybody is home",
+  "rule.trig.state": "device state",
+  "rule.sun.sunrise": "sunrise",
+  "rule.sun.sunset": "sunset",
   "rule.phNode": "node",
   "rule.phValue": "value",
   "rule.gang": "gang", // a11y name for the per-gang selector on a `switch` predicate (— / 1 / 2)

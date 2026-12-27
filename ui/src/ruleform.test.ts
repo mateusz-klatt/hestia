@@ -3,7 +3,8 @@ import { describe, expect, it } from "vitest";
 import type { DeviceInfo, Klima, Rule, RuleVocab } from "./api/types";
 import { device, ruleVocab } from "./fixtures";
 import { loadLocale } from "./i18n";
-import { coerce, householdStateLabel, num, parseNode, reconstructionBlocker, renderRuleForm } from "./ruleform";
+import { householdStateLabel } from "./rule-text";
+import { coerce, num, parseNode, reconstructionBlocker, renderRuleForm } from "./ruleform";
 import type { RuleFormHandle } from "./ruleform";
 
 // ---- pure helpers ---------------------------------------------------------
@@ -171,9 +172,16 @@ describe("renderRuleForm — structure", () => {
       "state",
       "time",
       "sun",
-      "presence",
       "cron",
       "household",
+    ]);
+    expect([...trig.querySelectorAll("option")].map((o) => o.textContent)).toEqual([
+      "Scene",
+      "Device state",
+      "Time",
+      "Sunrise / sunset",
+      "Cron",
+      "Somebody is home / nobody is home",
     ]);
     const buttonLabels = [...f.box.querySelectorAll("button")].map((b) => b.textContent);
     expect(buttonLabels).toContain("+ condition");
@@ -344,15 +352,23 @@ describe("renderRuleForm — triggers", () => {
     expect(f.rule().trigger).toEqual({ type: "sun", event: "sunrise", offset_min: 0 });
   });
 
-  it("presence → {type, mac, event}", () => {
+  it("presence → {type, mac, event}, for a saved rule only", () => {
     const f = mkForm();
-    fillBasics(f);
-    setSelect(f.control("trigger") as HTMLSelectElement, "presence");
+    const trig = f.control("trigger") as HTMLSelectElement;
+    const offered = (): string[] => [...trig.querySelectorAll("option")].map((o) => o.value);
+    f.handle.loadRule(makeRule({ trigger: { type: "presence", mac: "aa:bb:cc:dd:ee:ff", event: "arrive" } }));
+    expect(trig.value).toBe("presence");
+    expect(trig.selectedOptions[0]?.textContent).toBe("MAC (Wi-Fi)");
     setInput(f.triggerFields(), "aa:bb:cc:dd:ee:ff", "de:ad:be:ef:00:01");
     setSelect(firstSelect(f.triggerFields()), "leave");
-    fillSwitchAction(f);
     f.build();
     expect(f.rule().trigger).toEqual({ type: "presence", mac: "de:ad:be:ef:00:01", event: "leave" });
+    f.handle.loadRule(makeRule({}));
+    expect(offered()).not.toContain("presence");
+    f.handle.loadRule(makeRule({ trigger: { type: "presence", mac: "aa:bb:cc:dd:ee:ff", event: "arrive" } }));
+    f.handle.reset();
+    expect(offered()).not.toContain("presence");
+    expect(trig.value).toBe("scene");
   });
 
   it("cron → {type, expr}", () => {
@@ -766,8 +782,8 @@ describe("renderRuleForm — validation errors", () => {
 
   it("presence without mac", () => {
     expectErr((f) => {
-      fillBasics(f);
-      setSelect(f.control("trigger") as HTMLSelectElement, "presence");
+      f.handle.loadRule(makeRule({ trigger: { type: "presence", mac: "aa:bb:cc:dd:ee:ff", event: "arrive" } }));
+      setInput(f.triggerFields(), "aa:bb:cc:dd:ee:ff", "");
     }, "mac: required");
   });
 
@@ -942,15 +958,15 @@ describe("renderRuleForm — Edit round-trip (loadRule)", () => {
       if (!(trigFields instanceof HTMLElement)) throw new Error("no trigger fields");
       const trigSelect = firstSelect(trigFields);
       expect([...trigSelect.querySelectorAll("option")].map((o) => [o.value, o.textContent])).toEqual([
-        ["occupied", "obecni"],
-        ["empty", "poza domem"],
-        ["any", "dowolny"],
+        ["occupied", "ktoś jest w domu"],
+        ["empty", "nikogo nie ma w domu"],
+        ["any", "obojętnie, czy ktoś jest w domu"],
       ]);
       [...f.box.querySelectorAll("button")].find((b) => b.textContent === "+ obecność domowników")?.click();
       const condSelect = firstSelect(f.rows("warunki: "));
       expect([...condSelect.querySelectorAll("option")].map((o) => [o.value, o.textContent])).toEqual([
-        ["occupied", "obecni"],
-        ["empty", "poza domem"],
+        ["occupied", "ktoś jest w domu"],
+        ["empty", "nikogo nie ma w domu"],
       ]);
       setSelect(trigSelect, "empty");
       setSelect(condSelect, "occupied");

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 
-import type { Rule, RuleResult, Trigger } from "./api/types";
-import { renderAutomations, trigSummary, type AutomationsDeps } from "./automations";
-import { loadLocale } from "./i18n";
+import type { Rule, RuleResult } from "./api/types";
+import { renderAutomations, type AutomationsDeps } from "./automations";
+import { device } from "./fixtures";
 
 const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -34,51 +34,10 @@ function deps(overrides: Partial<AutomationsDeps> = {}): AutomationsDeps {
     postRule: () => Promise.resolve(okRule),
     deleteRule: () => Promise.resolve(okRule),
     confirm: () => true,
+    devices: () => ({}),
     ...overrides,
   };
 }
-
-describe("trigSummary", () => {
-  // op codes are the backend's CmpOp ("gt"/"lt"/…), echoed verbatim by trigSummary; time/sun triggers
-  // always carry `days` (null when unscheduled) and `offset_min` per the contract.
-  const cases: [Trigger, string][] = [
-    [{ type: "scene", node: 5, scene_id: 2 }, "scene 2 @node 5"],
-    [{ type: "state", node: 7, field: "temperature", op: "gt", value: 22 }, "node 7 temperature gt 22"],
-    [{ type: "state", node: 16, field: "motion", op: "eq", value: true }, "node 16 motion eq true"], // PIR
-    [{ type: "state", node: 2, endpoint: 1, field: "switch", op: "eq", value: false }, "node 2 gang 1 switch eq false"],
-    [{ type: "state", field: "crib_temp", op: "lt", value: 18 }, "crib_temp lt 18"], // global, no node
-    [{ type: "time", at: "07:30", days: null }, "at 07:30"],
-    [{ type: "time", at: "07:30", days: [0, 4] }, "at 07:30 [0,4]"],
-    [{ type: "sun", event: "sunset", offset_min: 0, days: null }, "sunset"],
-    [{ type: "sun", event: "sunset", offset_min: 0, days: null }, "sunset"], // 0 → no suffix
-    [{ type: "sun", event: "sunset", offset_min: -15, days: null }, "sunset-15m"],
-    [{ type: "sun", event: "sunrise", offset_min: 30, days: [5, 6] }, "sunrise+30m [5,6]"],
-    [{ type: "time", at: "07:30", days: [] }, "at 07:30 []"], // empty days ≠ null
-    [{ type: "time", at: "01:00", days: null }, "at 01:00"], // server sends days:null (NOT undefined) — must not throw
-    [{ type: "sun", event: "sunrise", offset_min: 0, days: null }, "sunrise"], // same null shape for sun
-    [{ type: "presence", mac: "aa:bb", event: "leave" }, "aa:bb leave"],
-    [{ type: "cron", expr: "*/5 * * * *" }, "cron */5 * * * *"],
-    [{ type: "household", state: "occupied" }, "household occupied"],
-    [{ type: "household", state: "empty" }, "household empty"],
-    [{ type: "household", state: "any" }, "household any"],
-  ];
-  for (const [t, expected] of cases) {
-    it(`summarises ${t.type} → ${expected}`, () => {
-      expect(trigSummary(t)).toBe(expected);
-    });
-  }
-
-  it("localizes household trigger states in non-English locales", async () => {
-    await loadLocale("pl");
-    try {
-      expect(trigSummary({ type: "household", state: "occupied" })).toBe("domownicy: obecni");
-      expect(trigSummary({ type: "household", state: "empty" })).toBe("domownicy: poza domem");
-      expect(trigSummary({ type: "household", state: "any" })).toBe("domownicy: dowolny");
-    } finally {
-      await loadLocale("en");
-    }
-  });
-});
 
 /** A click; a checkbox outside the document doesn't report its change by itself. */
 function press(tbody: HTMLElement, selector: string): void {
@@ -88,7 +47,7 @@ function press(tbody: HTMLElement, selector: string): void {
 }
 
 describe("renderAutomations", () => {
-  it("renders a row per rule: id / enabled / trigger / cond count / action ops", () => {
+  it("renders a row per rule: id / enabled / trigger / conditions / actions in words", () => {
     const tbody = document.createElement("tbody");
     renderAutomations(
       tbody,
@@ -96,20 +55,32 @@ describe("renderAutomations", () => {
         rule({
           id: "eco",
           conditions: [
-            { field: "switch", op: "eq", value: true },
-            { field: "door", op: "eq", value: "open" },
+            { node: 2, field: "door", op: "eq", value: "open" },
+            { type: "time_window", start: "06:00", end: "20:30" },
           ],
-          actions: [{ op: "ir" }, { op: "switch" }],
+          actions: [{ op: "switch", node: 5, on: true }],
         }),
       ],
-      deps(),
+      deps({ devices: () => ({ "5": device({ name: "Lamp" }) }) }),
     );
     const tds = tbody.querySelectorAll("td");
     expect(tds[0]?.textContent).toBe("eco");
     expect(tds[1]?.querySelector("input")?.checked).toBe(true);
-    expect(tds[2]?.textContent).toBe("scene 2 @node 5");
-    expect(tds[3]?.textContent).toBe("2");
-    expect(tds[4]?.textContent).toBe("ir, switch");
+    expect(tds[2]?.textContent).toBe("Lamp: Scene 2");
+    expect(tds[3]?.textContent).toBe("node 2: open · 06:00–20:30");
+    expect(tds[4]?.textContent).toBe("Lamp: On");
+  });
+
+  it("shows the names of devices that arrive later, and keeps the rows", () => {
+    const tbody = document.createElement("tbody");
+    let devices = {};
+    const list = renderAutomations(tbody, [rule()], deps({ devices: () => devices }));
+    const row = tbody.querySelector("tr");
+    expect(row?.querySelectorAll("td")[4]?.textContent).toBe("node 5: On");
+    devices = { "5": device({ name: "Lamp" }) };
+    list.refreshNames();
+    expect(tbody.querySelector("tr")).toBe(row);
+    expect(row?.querySelectorAll("td")[4]?.textContent).toBe("Lamp: On");
   });
 
   it("renders ALL rules even when a later one has a time trigger with days:null", () => {

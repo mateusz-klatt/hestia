@@ -2,10 +2,31 @@
 // responsive-layout check). Activated by `?mock` on the dev server. This module is imported ONLY from
 // the `import.meta.env.DEV` branch in main.ts, so a production `vite build` (DEV === false) dead-eliminates
 // that branch and never bundles this file — it can never affect the shipped app.
-import type { AlarmEventRecord, Discovery } from "../api/types";
+import type { AlarmEventRecord, Discovery, Rule } from "../api/types";
 import { dateKey, shiftDay } from "../calendar-model";
 import type { CalendarEvent, CalendarPayload } from "../calendar-model";
 import { device, discovery } from "../fixtures";
+
+const rule = (id: string, parts: Pick<Rule, "trigger" | "conditions" | "actions">): Rule =>
+  ({ id, enabled: true, modes: ["proxy", "standalone"], debounce: 0, ...parts });
+
+const RULES: Rule[] = [
+  rule("lampa-dzien", {
+    trigger: { type: "household", state: "occupied" },
+    conditions: [{ type: "time_window", start: "07:00", end: "21:00" }],
+    actions: [{ op: "switch", node: 6, on: true }],
+  }),
+  rule("roleta-zachod", {
+    trigger: { type: "sun", event: "sunset", offset_min: -15, days: [0, 4] },
+    conditions: [],
+    actions: [{ op: "cover", node: 8, value: 0 }, { op: "switch", node: 12, endpoint: 2, on: false }],
+  }),
+  rule("stary-telefon", {
+    trigger: { type: "presence", mac: "aa:bb:cc:dd:ee:ff", event: "arrive" },
+    conditions: [{ node: 11, field: "door", op: "eq", value: "closed" }],
+    actions: [{ op: "thermostat", node: 9, celsius: 21 }],
+  }),
+];
 
 // Deliberately long, multi-word room + device names (the registry, not i18n) to stress the room cards and
 // device rows the way real Polish names do; the locale switch stresses the UI chrome (tabs, mode names…).
@@ -138,7 +159,7 @@ const ROUTES: Record<string, () => Response> = {
   settings: () => jsonResponse({ locale: null, temp_scale: null, theme: null }),
   "rooms/icons": () => jsonResponse({ "Salon z aneksem kuchennym": "🛋️", "Łazienka": "🛁" }),
   audit: () => jsonResponse(AUDIT),
-  automations: () => jsonResponse({ automations: [] }),
+  automations: () => jsonResponse({ automations: RULES }),
   rf433: () => jsonResponse({ devices: [] }),
   "db/stats": () => jsonResponse({ file_bytes: 196608, tables: { nodes: 8, automations: 0, users: 3, audit: 8 } }),
   "alarm/status": () => jsonResponse(alarmStatus),

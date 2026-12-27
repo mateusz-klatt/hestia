@@ -54,7 +54,7 @@ import { canControlAlarmUi, canShowAlarmUi, mountAlarm, mountOwnAlarmDevices, ty
 import { mountPresenceHistory } from "./presence-history";
 import { renderAssistantDevices, type AssistantDevicesPanel } from "./assistant-devices";
 import { renderAuditFeed } from "./audit";
-import { renderAutomations } from "./automations";
+import { type AutomationsList, renderAutomations } from "./automations";
 import { ruleEditor } from "./rule-editor";
 import { renderActions } from "./controls";
 import { renderDbStats } from "./dbstats";
@@ -122,6 +122,8 @@ let currentUsername: string | null = null; // the signed-in user (null when auth
 // UI-side — no DB change, so renames + locale changes also fix old rows). targets resolve to
 // "name · room"; 2-gang detail endpoints resolve to channel names.
 let latestDevices: Record<string, DeviceInfo> = {};
+const knownDevices = (): Record<string, DeviceInfo> => ({ ...inactivePanel?.hiddenDevices(), ...latestDevices });
+let automationsList: AutomationsList | null = null; // its rows name the devices, which can arrive after the rules
 // The "Cały dom" whole-home panel, captured when it's opened, so live reports can re-sync its blind
 // slider to the current average. `wholeHomeExcluded` = whole-node "all" opt-outs (admin-only to read;
 // empty for a non-admin → the displayed average widens to all blinds, but the sweep still honours them).
@@ -207,6 +209,7 @@ const live = new LiveController(
     latestDevices = data.devices; // feed the audit-target resolver with current names/rooms
     alarmHandle?.setDevices(data.devices);
     inactivePanel?.setDevices(data.devices, data.klima.file !== undefined);
+    automationsList?.refreshNames();
     assistantDevices?.setDevices(data.devices);
     roomsView.update(data);
     wholeHomeHandle?.syncBlindAverage(); // keep the "Cały dom" slider on the live mean blind position
@@ -225,7 +228,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
   const calendar = mountCalendar(el("calendar-root"), canEditCalendar);
   // Budget visibility follows live own or delegated ledger capability, not the legacy role projection.
   const budget = canViewBudget ? mountBudget(el("budget-root"), currentUsername, onLogout) : null;
-  const audit = renderAuditFeed(el("audit-feed"), fetchAudit, () => ({ ...inactivePanel?.hiddenDevices(), ...latestDevices }));
+  const audit = renderAuditFeed(el("audit-feed"), fetchAudit, knownDevices);
   const rf433 = renderRf433(el("rf433"), fetchRf433);
   const dbStats = renderDbStats(el("dbstats"), fetchDbStats);
   inactivePanel = isAdmin
@@ -368,7 +371,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
       editor.setStatus(t("auto.unavailable"), true);
       return null;
     }
-    renderAutomations(autoRows, rules, {
+    automationsList = renderAutomations(autoRows, rules, {
       reload: () => {
         void loadAutomations();
       },
@@ -376,6 +379,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
       postRule,
       deleteRule,
       confirm: (message) => window.confirm(message),
+      devices: knownDevices,
     });
     return rules;
   }
