@@ -5,6 +5,7 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
+  workflow_dispatch:          # dependabot-merge.yml starts this on master after its merges
 
 # Cancel superseded runs on the same ref.
 concurrency:
