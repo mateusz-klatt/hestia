@@ -62,6 +62,13 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.140.0: what is left after the fixed payments, per day and per week.
+        forecast = schemas["BudgetAnalyticsMonthForecast"]
+        self.assertNotIn("allowance", forecast["required"])
+        added = forecast["properties"].pop("allowance")
+        self.assertIn(api_contract.ALLOWANCE_VERSION_LABEL, added["description"])
+        self.assertNotIn("default", added)
+        del schemas["BudgetAnalyticsMonthForecastAllowance"]
         # 0.139.0 (#760): what the everyday pace of the month-end forecast doesn't count in full.
         everyday = schemas["BudgetAnalyticsMonthForecastEveryday"]
         self.assertNotIn("left_out", everyday["required"])

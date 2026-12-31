@@ -717,6 +717,8 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
                     (api_contract.MONTH_FORECAST_VERSION_LABEL, True, False),
                     (api_contract.MONTH_RESULT_VERSION_LABEL, True, True),
                     (api_contract.INCOME_MONTH_VERSION_LABEL, True, True),
+                    (api_contract.LEFT_OUT_VERSION_LABEL, True, True),
+                    (api_contract.ALLOWANCE_VERSION_LABEL, True, True),
                 ):
                     with self.subTest(operation=operation, version=version):
                         negotiated = {} if version is None else {header: version}
@@ -726,9 +728,13 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual("forecast" in budget, present)
                         self.assertEqual({"month_result", "savings_transfers"} & set(budget),
                                          {"month_result", "savings_transfers"} if with_result else set())
-                        self.assertEqual("income_suggestions" in budget,
-                                         version == api_contract.INCOME_MONTH_VERSION_LABEL)
+                        newer = version in (api_contract.INCOME_MONTH_VERSION_LABEL, api_contract.LEFT_OUT_VERSION_LABEL,
+                                            api_contract.ALLOWANCE_VERSION_LABEL)
+                        self.assertEqual("income_suggestions" in budget, newer)
                         if present:
+                            # 0.140.0: only a client that knows it gets what is left after the fixed payments.
+                            self.assertEqual("allowance" in budget["forecast"],
+                                             version == api_contract.ALLOWANCE_VERSION_LABEL)
                             self.assertEqual(budget["forecast"]["everyday"]["end"], "2026-11-14")
                             self.assertEqual(budget["forecast"]["spent"], budget["summary"]["spent"])
             for operation in ("monthly-budget", "monthly-budget/charts"):

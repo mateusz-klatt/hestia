@@ -437,6 +437,7 @@ _MONTH_PARTS = {
     "include_income_suggestions": True,
     "include_in_transit": True,
     "include_left_out": True,
+    "include_allowance": True,
 }
 
 
