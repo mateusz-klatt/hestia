@@ -6035,8 +6035,12 @@
             "title": "Expected",
             "type": "string"
           },
+          "left_out": {
+            "$ref": "#/components/schemas/BudgetAnalyticsMonthForecastLeftOut",
+            "description": "What the pace's days had that spent doesn't count in full, so that daily can be checked. Omitted before 0.139.0."
+          },
           "spent": {
-            "description": "Everyday spending in those days. Below 0 if there were more refunds than purchases.",
+            "description": "Everyday spending in those days, with large purchases and refunds counted up to a limit. Below 0 if there were more refunds than purchases.",
             "maxLength": 192,
             "title": "Spent",
             "type": "string"
@@ -6140,6 +6144,97 @@
           "holder"
         ],
         "title": "BudgetAnalyticsMonthForecastHolder",
+        "type": "object"
+      },
+      "BudgetAnalyticsMonthForecastLeftOut": {
+        "properties": {
+          "amount": {
+            "description": "The sum of amount minus counted of the items: what the pace's days had beyond spent.",
+            "maxLength": 192,
+            "title": "Amount",
+            "type": "string"
+          },
+          "items": {
+            "description": "By date. Fixed payments that are listed in fixed and mortgages aren't items.",
+            "items": {
+              "$ref": "#/components/schemas/BudgetAnalyticsMonthForecastLeftOutItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "maxLength": 192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "On average, at most two everyday purchases a month of the last 180 days were larger. A purchase or a refund counts in the pace up to this amount. Null while the history is shorter than 60 days or has too few purchases.",
+            "title": "Limit"
+          }
+        },
+        "required": [
+          "limit",
+          "amount",
+          "items"
+        ],
+        "title": "BudgetAnalyticsMonthForecastLeftOut",
+        "type": "object"
+      },
+      "BudgetAnalyticsMonthForecastLeftOutItem": {
+        "description": "A payment of the pace's days that the pace counts only in part, or not at all.",
+        "properties": {
+          "amount": {
+            "description": "What was booked. Below 0 for a refund.",
+            "maxLength": 192,
+            "title": "Amount",
+            "type": "string"
+          },
+          "counted": {
+            "description": "What of it the pace counts: limit or minus limit for large, 0 otherwise.",
+            "maxLength": 192,
+            "title": "Counted",
+            "type": "string"
+          },
+          "date": {
+            "title": "Date",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The payee as the bank names it.",
+            "title": "Label"
+          },
+          "reason": {
+            "description": "large: above limit, so it counts as limit, or a refund as minus limit. bill: a payer that charges a varying amount once or twice a month; its usual monthly total is a fixed payment instead. one_off: labelled as a one-off by the owner.",
+            "enum": [
+              "large",
+              "bill",
+              "one_off"
+            ],
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason",
+          "date",
+          "label",
+          "amount",
+          "counted"
+        ],
+        "title": "BudgetAnalyticsMonthForecastLeftOutItem",
         "type": "object"
       },
       "BudgetAnalyticsMonthForecastMonthEnd": {
@@ -24858,7 +24953,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.138.0"
+    "version": "0.139.0"
   },
   "openapi": "3.1.0",
   "paths": {

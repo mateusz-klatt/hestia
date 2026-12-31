@@ -62,6 +62,16 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.139.0 (#760): what the everyday pace of the month-end forecast doesn't count in full.
+        everyday = schemas["BudgetAnalyticsMonthForecastEveryday"]
+        self.assertNotIn("left_out", everyday["required"])
+        added = everyday["properties"].pop("left_out")
+        self.assertIn(api_contract.LEFT_OUT_VERSION_LABEL, added["description"])
+        self.assertNotIn("default", added)
+        del schemas["BudgetAnalyticsMonthForecastLeftOut"], schemas["BudgetAnalyticsMonthForecastLeftOutItem"]
+        spent = everyday["properties"]["spent"]  # Only the text changed: the pace caps large purchases.
+        self.assertIn(", with large purchases and refunds counted up to a limit.", spent["description"])
+        spent["description"] = spent["description"].replace(", with large purchases and refunds counted up to a limit", "")
         # 0.138.0 (#758): money on the way between own accounts.
         for name in ("BudgetAnalyticsMoney", "BudgetAnalyticsMoneyTotal", "BudgetAnalyticsMonthForecastSavings"):
             self.assertNotIn("in_transit", schemas[name]["required"])

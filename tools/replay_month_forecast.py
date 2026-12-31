@@ -2,7 +2,8 @@
 
 For several days of each past month, the forecast is made from what was booked by then and compared with what the month
 really cost. Every rule sees the same days. Nothing is written, and the report has no amounts, names or dates: errors
-are relative to the current rule, whose average error is 100.
+are relative to the rule before #760 ("before"), whose average error is 100. The forecast now uses
+cut-top2+bills-totals; the replay switches that off and applies each rule itself.
 
     python -m tools.replay_month_forecast                              # a made-up ledger
     python -m tools.replay_month_forecast --db hestia.db --owner NAME  # works on a temporary copy
@@ -40,8 +41,8 @@ from hestia.budget.analytics_views import BudgetAnalyticsViews
 
 DAYS = (3, 7, 11, 15, 19, 23, 26, 28)
 PARTS = (("early", 1, 10), ("middle", 11, 20), ("late", 21, 31))
-HISTORY_DAYS = 180  # What a limit for large purchases is taken from.
-MIN_HISTORY_DAYS = 60
+HISTORY_DAYS = month_forecast.LARGE_HISTORY_DAYS  # What a limit for large purchases is taken from.
+MIN_HISTORY_DAYS = month_forecast.MIN_LARGE_HISTORY_DAYS
 SETTLED_DAYS = 10  # Late bookings of a month are in the ledger by then.
 SYNTHETIC_OWNER = "synthetic-owner"
 
@@ -68,10 +69,10 @@ LIMITS = {"top1": largest_by_frequency(1), "top2": largest_by_frequency(2), "top
           "outlier": far_above_the_usual}
 # name: (limit for large purchases, what to do with the part above it, how to find bills, days of the average)
 # cut: forget it. drop: forget the whole purchase. spread: average it over the whole history instead of 30 days.
-RULES = {"current": (None, "cut", None, 30)}
+RULES = {"before": (None, "cut", None, 30)}
 for _limit in (None, *LIMITS):
     for _bills in (None, "lanes", "totals"):
-        RULES["+".join(filter(None, (_limit and f"cut-{_limit}", _bills and f"bills-{_bills}"))) or "current"] = (
+        RULES["+".join(filter(None, (_limit and f"cut-{_limit}", _bills and f"bills-{_bills}"))) or "before"] = (
             _limit, "cut", _bills, 30)
 RULES |= {"drop-top1": ("top1", "drop", None, 30), "drop-outlier": ("outlier", "drop", None, 30),
           "days60": (None, "cut", None, 60), "days90": (None, "cut", None, 90),
@@ -120,23 +121,19 @@ def _day_distance(left, right):
 
 
 class Replay(month_forecast.MonthForecast):
-    """The real forecast, made once by each rule."""
+    """The real forecast, made once by each rule. Its own limit for large purchases and its bills are switched off."""
 
     results: dict = {}
 
     def __init__(self, **options):
         super().__init__(**options)
-        self._older = []
-        self._rule = RULES["current"]
+        self._rule = RULES["before"]
 
-    def observe(self, row, *, direction, kind, category_id, amount, report_date):
-        count = len(self._booked)
-        super().observe(row, direction=direction, kind=kind, category_id=category_id, amount=amount,
-                        report_date=report_date)
-        start = (self._today - timedelta(days=HISTORY_DAYS)).isoformat()
-        if len(self._booked) == count and direction == "DBIT" and report_date >= start:
-            self._older.append(month_forecast._Booked((row["account_id"], row["entry_reference"]), report_date, amount,
-                                                      category_id, kind, row))
+    def _large_limit(self, fixed_rows):
+        return None
+
+    def _variable_bills(self, rows):
+        return set(), []
 
     def evaluate(self, budget):
         for name, rule in RULES.items():
@@ -145,7 +142,7 @@ class Replay(month_forecast.MonthForecast):
             if result is not None:
                 type(self).results[name] = (Fraction(result["month_end"]["spent"])
                                             - Fraction(result["unsettled"]["amount"]))
-        self._rule = RULES["current"]
+        self._rule = RULES["before"]
         return super().evaluate(budget)
 
     def _fixed(self):
@@ -153,7 +150,7 @@ class Replay(month_forecast.MonthForecast):
         if self._rule[2] is None:
             return rows, due
         payers = defaultdict(list)
-        for item in sorted((*self._older, *self._booked), key=lambda item: item.day):
+        for item in self._history():
             if (item.kind == "expense" and self._is_everyday(item, rows) and not item.is_own_transfer
                     and item.label is not None):
                 payers[item.label].append(item)
@@ -292,11 +289,11 @@ def report(found):
     """The table: the average error, the bias and how often a rule promised too much, by part of the month."""
     if not found:
         raise SystemExit("No past month has enough history.")
-    lines = [f"{len(found)} forecasts. Error and bias in percent of the current rule's average error in that part of the "
-             "month.", "Bias above 0: the forecast expects more spending than there was. Low: how many forecasts were "
-             "too low.", ""]
+    lines = [f"{len(found)} forecasts. Error and bias in percent of the average error of the rule before #760 in that "
+             "part of the month.", "Bias above 0: the forecast expects more spending than there was. Low: how many "
+             "forecasts were too low.", ""]
     parts = [("all", found), *((name, [row for row in found if low <= row[0] <= high]) for name, low, high in PARTS)]
-    base = {name: mean(abs(results["current"] - actual) for _, actual, results in rows) or 1
+    base = {name: mean(abs(results["before"] - actual) for _, actual, results in rows) or 1
             for name, rows in parts if rows}
     lines.append(f"{'rule':28}" + "".join(f"{name + ' err':>11}{'bias':>6}{'low':>6}" for name in base))
 

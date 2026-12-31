@@ -406,7 +406,12 @@ HOUSEHOLD_RULES_VERSION = tuple(int(part) for part in HOUSEHOLD_RULES_VERSION_LA
 #          every version. Negotiated via X-Hestia-Contract-Version. No migration.
 IN_TRANSIT_VERSION_LABEL = "0.138.0"
 IN_TRANSIT_VERSION = tuple(int(part) for part in IN_TRANSIT_VERSION_LABEL.split("."))
-CONTRACT_VERSION = IN_TRANSIT_VERSION_LABEL
+# 0.139.0: ``left_out`` on forecast.everyday of the monthly budget (#760): what the pace's days had that the everyday pace
+#          doesn't count in full. The pace caps large purchases and leaves bills of a varying amount out for every
+#          version. Negotiated via X-Hestia-Contract-Version. No migration.
+LEFT_OUT_VERSION_LABEL = "0.139.0"
+LEFT_OUT_VERSION = tuple(int(part) for part in LEFT_OUT_VERSION_LABEL.split("."))
+CONTRACT_VERSION = LEFT_OUT_VERSION_LABEL
 _HOUSEHOLD_RULES_NOTE = (
     f" From {HOUSEHOLD_RULES_VERSION_LABEL}, rules that read whole-household presence "
     "(trigger or condition type household) also require alarm.view.")
@@ -4386,6 +4391,33 @@ class BudgetAnalyticsMonthForecastFixed(BaseModel):
     items: list[BudgetAnalyticsMonthForecastPayment]
 
 
+class BudgetAnalyticsMonthForecastLeftOutItem(BaseModel):
+    """A payment of the pace's days that the pace counts only in part, or not at all."""
+    model_config = _READ
+    reason: Annotated[Literal["large", "bill", "one_off"], Field(
+        description="large: above limit, so it counts as limit, or a refund as minus limit. bill: a payer that charges "
+                    "a varying amount once or twice a month; its usual monthly total is a fixed payment instead. "
+                    "one_off: labelled as a one-off by the owner.")]
+    date: str
+    label: Annotated[str | None, Field(max_length=256, description="The payee as the bank names it.")]
+    amount: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        description="What was booked. Below 0 for a refund.")]
+    counted: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        description="What of it the pace counts: limit or minus limit for large, 0 otherwise.")]
+
+
+class BudgetAnalyticsMonthForecastLeftOut(BaseModel):
+    model_config = _READ
+    limit: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        description="On average, at most two everyday purchases a month of the last 180 days were larger. A purchase "
+                    "or a refund counts in the pace up to this amount. Null while the history is shorter than 60 days "
+                    "or has too few purchases.")]
+    amount: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        description="The sum of amount minus counted of the items: what the pace's days had beyond spent.")]
+    items: Annotated[list[BudgetAnalyticsMonthForecastLeftOutItem], Field(
+        description="By date. Fixed payments that are listed in fixed and mortgages aren't items.")]
+
+
 class BudgetAnalyticsMonthForecastEveryday(BaseModel):
     """Spending that is neither a fixed payment nor labelled as a one-off, minus refunds."""
     model_config = _READ
@@ -4393,13 +4425,18 @@ class BudgetAnalyticsMonthForecastEveryday(BaseModel):
     end: Annotated[str, Field(description="Last day the pace is taken from: yesterday.")]
     days: Annotated[int, Field(ge=14, le=30, description="30, or fewer if the history is shorter.")]
     spent: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
-        description="Everyday spending in those days. Below 0 if there were more refunds than purchases.")]
+        description="Everyday spending in those days, with large purchases and refunds counted up to a limit. Below 0 "
+                    "if there were more refunds than purchases.")]
     daily: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
         description="spent divided by days, rounded to 2 decimals. Never below 0.")]
     days_left: Annotated[int, Field(ge=0, le=30, description="Days of the month after today.")]
     expected: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
         description="Everyday spending still to come: the pace for every day of days_left, and what today still lacks "
                     "to it.")]
+    left_out: Annotated[BudgetAnalyticsMonthForecastLeftOut, Field(
+        default=None, json_schema_extra=_OMIT, description=(
+            "What the pace's days had that spent doesn't count in full, so that daily can be checked. "
+            f"Omitted before {LEFT_OUT_VERSION_LABEL}."))] = None
 
 
 class BudgetAnalyticsMonthForecastMonthEnd(BaseModel):

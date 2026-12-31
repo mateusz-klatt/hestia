@@ -102,6 +102,8 @@ const MONTH_SETTLED_EXPECTED_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.
 const TRANSACTION_PAGE_LIMIT = 200;
 /** Adds the money that is on the way between own accounts (#758). */
 const IN_TRANSIT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.138.0" } as const;
+/** Adds what the everyday pace of the month-end forecast doesn't count in full (#760). */
+const LEFT_OUT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.139.0" } as const;
 const INCOME_MONTH_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.116.0" } as const;
 /** Adds whether the check of the links between receipts and payments keeps failing (#620). */
 const RECEIPT_LINK_CHECK_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.121.0" } as const;
@@ -517,16 +519,18 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot. */
   monthlyBudget: (period?: string, currency?: string) =>
     readVersionedAnalytics<AnalyticsMonthlyBudget>(
-      url("analytics/monthly-budget", { period, currency }), IN_TRANSIT_CONTRACT_HEADERS,
-      undefined, INCOME_MONTH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER], MONTH_RESULT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+      url("analytics/monthly-budget", { period, currency }), LEFT_OUT_CONTRACT_HEADERS,
+      undefined, IN_TRANSIT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER], INCOME_MONTH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+      MONTH_RESULT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       MONTH_FORECAST_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       EXPECTED_RENT_PASS_THROUGH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       MONTH_PACE_EVIDENCE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),
   /** Read-only owner-private monthly budget dashboard and chart series evaluated from one snapshot. */
   monthlyBudgetCharts: (period?: string, currency?: string, history?: 6 | 12) =>
     readVersionedAnalytics<AnalyticsMonthlyBudgetCharts>(
-      url("analytics/monthly-budget/charts", { period, currency, history }), IN_TRANSIT_CONTRACT_HEADERS,
-      undefined, INCOME_MONTH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER], MONTH_RESULT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+      url("analytics/monthly-budget/charts", { period, currency, history }), LEFT_OUT_CONTRACT_HEADERS,
+      undefined, IN_TRANSIT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER], INCOME_MONTH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+      MONTH_RESULT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       MONTH_FORECAST_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       EXPECTED_RENT_PASS_THROUGH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       MONTH_PACE_EVIDENCE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER]),

@@ -5715,9 +5715,11 @@ export interface components {
              * @description Everyday spending still to come: the pace for every day of days_left, and what today still lacks to it.
              */
             expected: string;
+            /** @description What the pace's days had that spent doesn't count in full, so that daily can be checked. Omitted before 0.139.0. */
+            left_out?: components["schemas"]["BudgetAnalyticsMonthForecastLeftOut"];
             /**
              * Spent
-             * @description Everyday spending in those days. Below 0 if there were more refunds than purchases.
+             * @description Everyday spending in those days, with large purchases and refunds counted up to a limit. Below 0 if there were more refunds than purchases.
              */
             spent: string;
             /**
@@ -5754,6 +5756,53 @@ export interface components {
              * @description Everyday spending and fixed payments that still have to leave the accounts this month. Mortgages count in full, and what is already blocked doesn't count again.
              */
             still_to_pay: string;
+        };
+        /** BudgetAnalyticsMonthForecastLeftOut */
+        BudgetAnalyticsMonthForecastLeftOut: {
+            /**
+             * Amount
+             * @description The sum of amount minus counted of the items: what the pace's days had beyond spent.
+             */
+            amount: string;
+            /**
+             * Items
+             * @description By date. Fixed payments that are listed in fixed and mortgages aren't items.
+             */
+            items: components["schemas"]["BudgetAnalyticsMonthForecastLeftOutItem"][];
+            /**
+             * Limit
+             * @description On average, at most two everyday purchases a month of the last 180 days were larger. A purchase or a refund counts in the pace up to this amount. Null while the history is shorter than 60 days or has too few purchases.
+             */
+            limit: string | null;
+        };
+        /**
+         * BudgetAnalyticsMonthForecastLeftOutItem
+         * @description A payment of the pace's days that the pace counts only in part, or not at all.
+         */
+        BudgetAnalyticsMonthForecastLeftOutItem: {
+            /**
+             * Amount
+             * @description What was booked. Below 0 for a refund.
+             */
+            amount: string;
+            /**
+             * Counted
+             * @description What of it the pace counts: limit or minus limit for large, 0 otherwise.
+             */
+            counted: string;
+            /** Date */
+            date: string;
+            /**
+             * Label
+             * @description The payee as the bank names it.
+             */
+            label: string | null;
+            /**
+             * Reason
+             * @description large: above limit, so it counts as limit, or a refund as minus limit. bill: a payer that charges a varying amount once or twice a month; its usual monthly total is a fixed payment instead. one_off: labelled as a one-off by the owner.
+             * @enum {string}
+             */
+            reason: "large" | "bill" | "one_off";
         };
         /** BudgetAnalyticsMonthForecastMonthEnd */
         BudgetAnalyticsMonthForecastMonthEnd: {

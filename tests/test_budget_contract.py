@@ -684,7 +684,8 @@ class BudgetOpenApiTests(unittest.TestCase):
                 self.assertEqual(set(schema["properties"]), keys)
                 self.assertEqual(set(schema["required"]), keys - optional_keys.get(suffix, set()))
                 self.assertNotIn("additionalProperties", schema)
-        # The month-end forecast (#561). Null says that a value isn't known. Only in_transit (#758) can be absent.
+        # The month-end forecast (#561). Null says that a value isn't known. Only in_transit (#758) and left_out (#760)
+        # can be absent.
         spare = {"left_now", "still_to_pay", "spare"}
         for suffix, keys in {
             "": {"status", "budget", "expected_income", "spent", "unsettled", "fixed", "everyday", "month_end",
@@ -693,7 +694,9 @@ class BudgetOpenApiTests(unittest.TestCase):
             "Fixed": {"amount", "budget_amount", "items"},
             "Payment": {"source", "schedule_id", "label", "amount", "budget_amount", "expected_date", "overdue",
                         "approximate"},
-            "Everyday": {"start", "end", "days", "spent", "daily", "days_left", "expected"},
+            "Everyday": {"start", "end", "days", "spent", "daily", "days_left", "expected", "left_out"},
+            "LeftOut": {"limit", "amount", "items"},
+            "LeftOutItem": {"reason", "date", "label", "amount", "counted"},
             "MonthEnd": {"spent", "remaining"},
             "Day": {"date", "before", "after"},
             "Savings": spare | {"status", "in_transit", "holders"},
@@ -701,7 +704,8 @@ class BudgetOpenApiTests(unittest.TestCase):
         }.items():
             with self.subTest(forecast=suffix):
                 schema = schemas["BudgetAnalyticsMonthForecast" + suffix]
-                self.assertEqual((set(schema["properties"]), set(schema["required"])), (keys, keys - {"in_transit"}))
+                self.assertEqual((set(schema["properties"]), set(schema["required"])),
+                                 (keys, keys - {"in_transit", "left_out"}))
                 self.assertNotIn("additionalProperties", schema)
         # The result of an ended month and the savings transfers (#560).
         for name, keys in {
