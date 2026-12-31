@@ -6,9 +6,10 @@ import { t } from "../../i18n";
 import { formatAmount, formatEstimate } from "../model";
 import { clampPercentString, compareCanonical, formatShortDate, isPositiveDecimal, isZero, monthLabel,
   ratioPercentFloor } from "./model";
-import type { AnalyticsMonthForecast, AnalyticsMonthForecastPayment, AnalyticsMonthForecastSavings, AnalyticsMonthResult,
-  AnalyticsMonthResultMove, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetIncomeWindow, AnalyticsMonthlyBudgetPassThrough,
-  AnalyticsMonthlyBudgetSummary, AnalyticsSavingsTransfers } from "./model";
+import type { AnalyticsMonthForecast, AnalyticsMonthForecastLeftOut, AnalyticsMonthForecastLeftOutItem,
+  AnalyticsMonthForecastPayment, AnalyticsMonthForecastSavings, AnalyticsMonthResult, AnalyticsMonthResultMove,
+  AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetIncomeWindow, AnalyticsMonthlyBudgetPassThrough, AnalyticsMonthlyBudgetSummary,
+  AnalyticsSavingsTransfers } from "./model";
 import { holderName } from "./money";
 
 const isNegative = (amount: string) => amount.startsWith("-");
@@ -33,6 +34,38 @@ export function fixedPaymentLabel(item: AnalyticsMonthForecastPayment, currency:
   if (item.approximate) parts.push(t("budget.monthBudget.approximate"));
   if (item.overdue) parts.push(t("budget.monthBudget.overdue"));
   return parts.join(" · ");
+}
+
+/** One payment that the daily average counts in part or not at all (#760): day, name, amount, and why. */
+export function leftOutLabel(item: AnalyticsMonthForecastLeftOutItem, currency: string, locale: string): string {
+  const reason = item.reason === "large"
+    ? t("budget.monthBudget.leftOutLarge", { amount: formatAmount(item.counted, currency, locale) })
+    : t(item.reason === "bill" ? "budget.monthBudget.leftOutBill" : "budget.monthBudget.leftOutOneOff");
+  return [formatShortDate(item.date, locale), item.label ?? t("budget.monthBudget.leftOutNoName"),
+    formatAmount(item.amount, currency, locale), reason].join(" · ");
+}
+
+/** What the daily average leaves out, so that a person can check it. Older servers don't say. */
+function LeftOut({ leftOut, currency, locale }: { leftOut: AnalyticsMonthForecastLeftOut; currency: string; locale: string }) {
+  const money = (amount: string) => formatAmount(amount, currency, locale);
+  const title = t("budget.monthBudget.leftOut", { amount: money(leftOut.amount) });
+  return (
+    <>
+      {leftOut.limit === null ? null : (
+        <p className="budget-muted">{t("budget.monthBudget.leftOutLimit", { amount: money(leftOut.limit) })}</p>
+      )}
+      {leftOut.items.length === 0 ? null : (
+        <>
+          <p>{title}</p>
+          <ul aria-label={title}>
+            {leftOut.items.map((item, index) => (
+              <li key={`${item.date}-${String(index)}`}>{leftOutLabel(item, currency, locale)}</li>
+            ))}
+          </ul>
+        </>
+      )}
+    </>
+  );
 }
 
 function Tile({ title, chips = [], children }: { title: string; chips?: readonly string[]; children: ReactNode }) {
@@ -139,6 +172,7 @@ function ForecastTile({ forecast, remaining, chips, currency, locale }: {
             end: formatShortDate(everyday.end, locale),
           })}
         </p>
+        {everyday.left_out === undefined ? null : <LeftOut leftOut={everyday.left_out} currency={currency} locale={locale} />}
         {fixed.items.length === 0 ? null : (
           <ul aria-label={t("budget.monthBudget.fixedPaymentsDue")}>
             {fixed.items.map((item, index) => (

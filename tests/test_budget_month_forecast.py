@@ -155,7 +155,7 @@ class EverydayTests(ForecastCase):
         result = budget["forecast"]
         self.assertEqual(result["everyday"], {
             "start": "2026-10-11", "end": "2026-11-09", "days": 30, "spent": "3000", "daily": "100",
-            "days_left": 20, "expected": "2100"})
+            "days_left": 20, "expected": "2100", "left_out": {"limit": None, "amount": "0", "items": []}})
         self.assertEqual(result["fixed"], {"amount": "300", "budget_amount": "300", "items": [{
             "source": "recurring", "schedule_id": None, "label": "Gym", "amount": "300", "budget_amount": "300",
             "expected_date": "2026-11-20", "overdue": False, "approximate": False}]})
@@ -187,6 +187,10 @@ class EverydayTests(ForecastCase):
         self.assertEqual((result["everyday"]["spent"], result["everyday"]["daily"]), ("3000", "100"))
         # The sofa and today's purchase are spent, but they don't make the rest of the month dearer.
         self.assertEqual(result["spent"], "3430")
+        # The screen can say what the pace left out (#760).
+        self.assertEqual(result["everyday"]["left_out"], {"limit": None, "amount": "850", "items": [
+            {"reason": "one_off", "date": "2026-11-03", "label": "Synthetic", "amount": "900", "counted": "0"},
+            {"reason": "one_off", "date": "2026-11-04", "label": "Synthetic", "amount": "-50", "counted": "0"}]})
 
     def test_today_counts_until_it_reaches_the_pace(self):
         # The pace is 100 a day. Up to that amount, today's purchases were expected.
@@ -250,6 +254,135 @@ class EverydayTests(ForecastCase):
         euro = self.forecast(*rows, hints=[hint], schedules=[schedule()], currency="EUR")
         self.assertEqual((euro["everyday"]["spent"], euro["everyday"]["daily"], euro["fixed"]["items"]), ("60", "2", []))
         self.assertEqual(euro["status"], "no_budget")
+
+
+# Four months of a shop that charges small amounts three times a month, so that a limit for large purchases exists.
+def shop(*months, amount="100", name="Synthetic grocery"):
+    return [tx(f"shop-{month}-{day:02}", amount, f"{month}-{day:02}", name=name)
+            for month in months for day in (5, 14, 23)]
+
+
+def monthly(name, *payments, account="acc-a", kind="expense"):
+    """The payments of one payer, given as ``(day, amount)``."""
+    return [tx(f"{name}-{day}", amount, day, name=name, account=account, kind=kind) for day, amount in payments]
+
+
+class LargePurchaseTests(ForecastCase):
+    """A large purchase or its refund counts in the pace only up to a limit (#760)."""
+
+    def ledger(self, *rows, first="2026-08-01"):
+        """Six purchases of 200 and twelve of 100 since August: no more than two a month are above 200."""
+        groceries = [tx(f"grocery-{day}", "100", day, name="Synthetic grocery") for day in (
+            "2026-08-05", "2026-08-13", "2026-08-21", "2026-08-29", "2026-09-06", "2026-09-14", "2026-09-22",
+            "2026-09-30", "2026-10-08", "2026-10-16", "2026-10-24", "2026-11-01")]
+        pharmacy = [tx(f"pharmacy-{day}", "200", day, name="Synthetic pharmacy") for day in (
+            "2026-08-10", "2026-08-25", "2026-09-10", "2026-09-25", "2026-10-10", "2026-10-25")]
+        return (tx("first", "1", first, name="Synthetic kiosk"), BASE[1], *groceries, *pharmacy, *rows)
+
+    TV = tx("tv", "3000", "2026-10-20", account="acc-b", name="Synthetic electronics")
+
+    def test_a_large_purchase_counts_up_to_the_limit_also_for_whose_spending_it_is(self):
+        now = noon("2026-11-10")
+        result = self.forecast(*self.ledger(self.TV), accounts=[account("acc-a", now=now, holder=ANNA),
+                                                                account("acc-b", "1000", now=now, holder=BEN)])
+        self.assertEqual(result["everyday"], {
+            "start": "2026-10-11", "end": "2026-11-09", "days": 30, "spent": "700", "daily": "23.33",
+            "days_left": 20, "expected": "490", "left_out": {"limit": "200", "amount": "2800", "items": [{
+                "reason": "large", "date": "2026-10-20", "label": "Synthetic electronics", "amount": "3000",
+                "counted": "200"}]}})
+        # Ben paid 200 of the 700 that the pace counts, not 3000 of 3500.
+        self.assertEqual([(part["holder"], part["still_to_pay"]) for part in result["savings"]["holders"]],
+                         [(ANNA, "350"), (BEN, "140")])
+        self.assertEqual(result["savings"]["still_to_pay"], "490")
+
+    def test_a_refund_of_a_large_purchase_and_a_large_purchase_today_count_up_to_the_limit_too(self):
+        back = tx("tv-back", "3000", "2026-11-03", account="acc-b", kind="refund", name="Synthetic electronics")
+        sofa = tx("sofa", "1000", "2026-11-10", name="Synthetic furniture")
+        everyday = self.forecast(*self.ledger(self.TV, back, sofa))["everyday"]
+        self.assertEqual((everyday["spent"], everyday["daily"], everyday["expected"]), ("500", "16.67", "333.33"))
+        self.assertEqual(everyday["left_out"], {"limit": "200", "amount": "0", "items": [
+            {"reason": "large", "date": "2026-10-20", "label": "Synthetic electronics", "amount": "3000",
+             "counted": "200"},
+            {"reason": "large", "date": "2026-11-03", "label": "Synthetic electronics", "amount": "-3000",
+             "counted": "-200"}]})
+
+    def test_on_the_first_day_of_a_month_the_window_ends_with_the_last_month(self):
+        everyday = self.forecast(*self.ledger(self.TV), today="2026-11-01")["everyday"]
+        self.assertEqual((everyday["end"], everyday["left_out"]["limit"], everyday["spent"], everyday["expected"]),
+                         ("2026-10-31", "200", "900", "870"))
+
+    def test_a_history_shorter_than_60_days_has_no_limit(self):
+        rows = self.ledger(self.TV, first="2026-08-01")[2:]  # The first purchase on 5 August: 97 days.
+        self.assertEqual(self.forecast(*rows)["everyday"]["left_out"]["limit"], "200")
+        rows = [row for row in rows if row["payload"]["booking_date"] >= "2026-09-14"]  # 57 days.
+        everyday = self.forecast(*rows)["everyday"]
+        self.assertEqual((everyday["days"], everyday["spent"], everyday["left_out"]),
+                         (30, "3500", {"limit": None, "amount": "0", "items": []}))
+        everyday = self.forecast(*[row for row in rows if row["payload"]["booking_date"] >= "2026-10-24"])["everyday"]
+        self.assertEqual((everyday["start"], everyday["days"], everyday["left_out"]["limit"]),
+                         ("2026-10-24", 17, None))
+
+    def test_a_payment_without_any_name_has_no_label(self):
+        nameless = tx("nameless", "900", "2026-11-02", label="Synthetic one-off")
+        nameless["payload"]["remittance_information"] = []
+        items = self.forecast(*BASE, *EVERYDAY, nameless)["everyday"]["left_out"]["items"]
+        self.assertEqual(items, [{"reason": "one_off", "date": "2026-11-02", "label": None, "amount": "900",
+                                  "counted": "0"}])
+
+
+class VariableBillTests(ForecastCase):
+    """A payer that charges a varying amount about once a month is a fixed payment (#760)."""
+
+    POWER = monthly("Synthetic power", ("2026-07-15", "210"), ("2026-08-16", "250"), ("2026-09-15", "190"),
+                    ("2026-10-17", "230"))
+    TELECOM = monthly("Synthetic telecom", ("2026-07-03", "80"), ("2026-08-03", "95"), ("2026-09-03", "85"),
+                      ("2026-10-03", "90"))
+
+    def bills(self, *rows, **options):
+        groceries = shop("2026-07", "2026-08", "2026-09", "2026-10")
+        water = monthly("Synthetic water", ("2026-07-20", "60"), ("2026-09-20", "70"), ("2026-10-20", "65"))
+        return self.forecast(
+            tx("first", "1", "2026-07-01", name="Synthetic kiosk"), BASE[1],
+            tx("old-salary", "8000", "2026-07-31", category="cat-salary", kind="income"),
+            *groceries, *water, *self.POWER, *rows, **options)
+
+    def test_its_usual_monthly_total_is_due_until_it_is_paid(self):
+        result = self.bills(*self.TELECOM, accounts=[account(now=noon("2026-11-10"))])
+        self.assertEqual(result["fixed"]["items"], [
+            {"source": "recurring", "schedule_id": None, "label": "Synthetic telecom", "amount": "87.5",
+             "budget_amount": "87.5", "expected_date": "2026-11-03", "overdue": True, "approximate": True},
+            {"source": "recurring", "schedule_id": None, "label": "Synthetic power", "amount": "220",
+             "budget_amount": "220", "expected_date": "2026-11-15", "overdue": False, "approximate": True}])
+        # The grocery shop charges too often and the water missed August: both stay everyday spending.
+        everyday = result["everyday"]
+        self.assertEqual((everyday["spent"], everyday["left_out"]), ("265", {"limit": "100", "amount": "230", "items": [
+            {"reason": "bill", "date": "2026-10-17", "label": "Synthetic power", "amount": "230", "counted": "0"}]}))
+        self.assertEqual(result["savings"]["still_to_pay"], core.sum_money((everyday["expected"], "307.5")))
+
+    def test_a_paid_bill_is_no_longer_due_and_a_refund_from_it_does_not_count(self):
+        result = self.bills(*self.TELECOM, *monthly("Synthetic telecom", ("2026-11-03", "100")),
+                            *monthly("Synthetic power", ("2026-11-04", "30"), kind="refund"))
+        self.assertEqual(self.due(result), [("Synthetic power", "220", "2026-11-15")])
+        self.assertEqual([(item["date"], item["amount"]) for item in result["everyday"]["left_out"]["items"]],
+                         [("2026-10-17", "230"), ("2026-11-03", "100"), ("2026-11-04", "-30")])
+        self.assertEqual(result["everyday"]["spent"], "265")
+        partly = self.bills(*self.TELECOM, *monthly("Synthetic telecom", ("2026-11-03", "50")))
+        self.assertEqual(self.due(partly)[0], ("Synthetic telecom", "37.5", "2026-11-03"))
+
+    def test_a_bill_paid_from_closed_accounts_only_has_ended(self):
+        gas = monthly("Synthetic gas", *((f"2026-{month:02}-12", "40") for month in (7, 8, 9, 10)), account="acc-old")
+        result = self.bills(*gas, closed=["acc-old"])
+        self.assertEqual(self.due(result), [("Synthetic power", "220", "2026-11-15")])
+        self.assertEqual([(item["reason"], item["label"]) for item in result["everyday"]["left_out"]["items"]],
+                         [("bill", "Synthetic gas"), ("bill", "Synthetic power")])
+
+    def test_more_than_eight_payments_in_four_months_are_a_shop(self):
+        twice = monthly("Synthetic cleaner", *((f"2026-{month:02}-{day:02}", "150") for month in (7, 8, 9, 10)
+                                               for day in (2, 16)))
+        result = self.bills(*twice)
+        self.assertIn(("Synthetic cleaner", "300"), [(label, amount) for label, amount, _ in self.due(result)])
+        result = self.bills(*twice, *monthly("Synthetic cleaner", ("2026-10-28", "150")))
+        self.assertNotIn("Synthetic cleaner", [label for label, *_ in self.due(result)])
 
 
 class StatusTests(ForecastCase):
@@ -977,6 +1110,11 @@ class StoreTests(ProjectionCase):
         self.assertEqual(self.read(include_forecast=False), without)
         with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: ""}):
             self.assertIsNone(self.read()["forecast"])
+
+    def test_only_a_client_that_knows_it_gets_what_the_pace_left_out(self):
+        self.assertNotIn("left_out", self.read()["forecast"]["everyday"])
+        self.assertEqual(self.read(include_left_out=True)["forecast"]["everyday"]["left_out"],
+                         {"limit": None, "amount": "0", "items": []})
 
     def test_without_rent_settings_and_without_the_rule_key(self):
         self.configure({"income_category_ids": [self.categories["salary"]]})

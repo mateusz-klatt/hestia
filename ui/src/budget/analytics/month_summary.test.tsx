@@ -80,6 +80,46 @@ describe("MonthSummary", () => {
     expect(lines("You can move to savings")[0]).toEqual(["Left without next month's income", "1,700.00 PLN"]);
   });
 
+  it("shows what the daily average left out, so that it can be checked", async () => {
+    const { everyday } = monthForecastOf();
+    await showForecast({
+      everyday: {
+        ...everyday,
+        left_out: {
+          limit: "250",
+          amount: "2160",
+          items: [
+            { reason: "large", date: "2026-10-25", label: "Synthetic Electronics", amount: "1200", counted: "250" },
+            { reason: "large", date: "2026-10-30", label: "Synthetic Electronics", amount: "-1200", counted: "-250" },
+            { reason: "bill", date: "2026-11-02", label: "Synthetic Power", amount: "160", counted: "0" },
+            { reason: "one_off", date: "2026-11-04", label: null, amount: "2000", counted: "0" },
+          ],
+        },
+      },
+    });
+    const forecast = tile("Forecast for the month end");
+    expect(sentences("Forecast for the month end")).toEqual(expect.arrayContaining([
+      "Purchases and refunds above 250.00 PLN count in the daily average only up to that amount.",
+      "Not counted in full in the daily average: 2,160.00 PLN",
+    ]));
+    const list = forecast.querySelector('ul[aria-label="Not counted in full in the daily average: 2,160.00 PLN"]');
+    expect([...(list?.querySelectorAll("li") ?? [])].map(textOf)).toEqual([
+      "Oct 25 · Synthetic Electronics · 1,200.00 PLN · counted as 250.00 PLN",
+      "Oct 30 · Synthetic Electronics · −1,200.00 PLN · counted as −250.00 PLN",
+      "Nov 2 · Synthetic Power · 160.00 PLN · monthly bill, among fixed payments",
+      "Nov 4 · no name · 2,000.00 PLN · one-off",
+    ]);
+
+    // Without a limit and without such payments there is nothing to say, and an older server says nothing either.
+    await showForecast({ everyday: { ...everyday, left_out: { limit: null, amount: "0", items: [] } } });
+    expect(sentences("Forecast for the month end").filter((text) => text.includes("daily average"))).toEqual([]);
+    expect(tile("Forecast for the month end").querySelectorAll("li")).toHaveLength(0);
+    await showForecast({ everyday: { ...everyday, left_out: { limit: "250", amount: "0", items: [] } } });
+    expect(sentences("Forecast for the month end").filter((text) => text.includes("daily average"))).toEqual([
+      "Purchases and refunds above 250.00 PLN count in the daily average only up to that amount."]);
+    expect(tile("Forecast for the month end").querySelectorAll("li")).toHaveLength(0);
+  });
+
   it("answers what is left, how the month ends and what can go to savings", async () => {
     await show(monthlyBudgetOf());
     expect(titles()).toEqual(["Remaining now", "Forecast for the month end", "You can move to savings"]);
