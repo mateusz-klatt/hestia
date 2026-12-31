@@ -740,6 +740,8 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(found["forecast"] is None, period is not None)
                     if period is None:
                         self.assertEqual(found["pass_through"]["expected_rent"], "2000")
+                        # The assistant gets what is left after the fixed payments, per day and per week.
+                        self.assertEqual(found["forecast"]["allowance"]["days"], found["forecast"]["everyday"]["days_left"] + 1)
 
     async def test_the_month_tool_returns_income_suggestions_within_viewer_permissions(self):
         tools = (await (await self.rpc("tools/list")).json())["result"]["tools"]

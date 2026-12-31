@@ -51,6 +51,7 @@ LARGE_PER_MONTH = 2  # Larger purchases than all but so many a month count in th
 _MONTH_DAYS = 30
 LARGE_HISTORY_DAYS = 180  # What the limit for large purchases is taken from.
 MIN_LARGE_HISTORY_DAYS = 60  # A shorter history has no limit.
+WEEK_DAYS = 7
 
 
 @dataclass(frozen=True, repr=False)
@@ -293,6 +294,7 @@ class MonthForecast:
             item["amount"] for item in budget["expected_income"]["items"] if item["category_id"] != rent_category)
         available = month._add_money(budget["summary"]["start_budget"], expected_income)
         unsettled = month._sum_money_checked(free.values())
+        fixed_budget = month._sum_money_checked(takes)
         days = self._days(month._add_money(spent, unsettled), due, takes, pace, days_left)
         month_spent = days[-1]["after"]
         runs_out_on = None
@@ -311,7 +313,7 @@ class MonthForecast:
             "unsettled": {"amount": unsettled, "complete": complete},
             "fixed": {
                 "amount": month._sum_money_checked(item.amount for item in due),
-                "budget_amount": month._sum_money_checked(takes),
+                "budget_amount": fixed_budget,
                 "items": [{
                     "source": "recurring" if item.schedule_id is None else "mortgage",
                     "schedule_id": item.schedule_id, "label": commitments._bounded_label(item.label),
@@ -325,10 +327,26 @@ class MonthForecast:
                 "left_out": self._left_out(pace, fixed_rows),
             },
             "month_end": {"spent": month_spent, "remaining": month._sub_money(available, month_spent)},
+            "allowance": self._allowance(
+                month._sub_money(available, month._sum_money_checked((spent, unsettled, fixed_budget))), days_left + 1),
             "runs_out_on": runs_out_on,
             "days": days,
             "savings": self._savings(pace, everyday, due, blocked, free),
         }
+
+    @staticmethod
+    def _allowance(after_fixed: str, days: int) -> dict:
+        """What is left after the fixed payments, and what that allows for each of the ``days`` the month still has.
+
+        ``after_fixed`` is the budget minus what is spent, unsettled and still due as fixed payments. It stays signed, so
+        that a person sees how much is missing. The allowance for a day or a week is never below 0. A week is 7 days of
+        the pool, or all of it when the month has fewer days left, so that it never exceeds what the month has left.
+        """
+        daily = weekly = _ZERO
+        if core.compare_money(after_fixed, _ZERO) > 0:
+            pool = Fraction(after_fixed)
+            daily, weekly = _cents(pool / days), _cents(pool * min(WEEK_DAYS, days) / days)
+        return {"after_fixed": after_fixed, "days": days, "daily": daily, "weekly": weekly}
 
     # Fixed payments
 

@@ -4,7 +4,8 @@ import type { AnalyticsAnnotation, AnalyticsCategory, AnalyticsCountsTowards, An
   AnalyticsForecastCurrencyTotal, AnalyticsForecastDeduplication, AnalyticsForecastItem, AnalyticsInbox,
   AnalyticsInboxConsentItem, AnalyticsInboxItem, AnalyticsIncomeSuggestion,
   AnalyticsInboxMarkSaved, AnalyticsInboxMortgageItem, AnalyticsInboxSpendingLimitItem,
-  AnalyticsMonthForecast, AnalyticsMonthForecastPayment, AnalyticsMonthResult, AnalyticsMonthlyBudget,
+  AnalyticsMonthForecast, AnalyticsMonthForecastAllowance, AnalyticsMonthForecastPayment, AnalyticsMonthResult,
+  AnalyticsMonthlyBudget,
   AnalyticsSavingsTransfers,
   AnalyticsMonthlyBudgetCategoryLimit, AnalyticsMonthlyBudgetCategorySpend,
   AnalyticsMonthlyBudgetCharts, AnalyticsMonthlyBudgetExpectedIncome, AnalyticsMonthlyBudgetPace,
@@ -457,6 +458,11 @@ export function monthForecastOf(changes: Partial<AnalyticsMonthForecast> = {}): 
     savings: { status: "available", left_now: "6000", still_to_pay: "800", spare: "5200", holders: [] },
     ...changes,
   };
+}
+
+/** What is left after the fixed payments on 22 November, with the forecast above: 3879.5 left at the month end plus 800. */
+export function monthAllowanceOf(changes: Partial<AnalyticsMonthForecastAllowance> = {}): AnalyticsMonthForecastAllowance {
+  return { after_fixed: "4679.5", days: 9, daily: "519.94", weekly: "3639.61", ...changes };
 }
 
 /** October as November shows it: 350 is missing, and purchases can still be booked late. */

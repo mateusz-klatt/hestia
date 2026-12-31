@@ -122,6 +122,14 @@ The window ends yesterday, because today isn't over. Banks book almost all purch
 
 **What the pace left out.** From contract `0.139.0`, `everyday.left_out` lists the payments of the pace's days that it counts in part or not at all: `large` purchases and refunds with the amount that counts and `one_off` purchases, with their sum and the `limit`. `spent` plus `left_out.amount` is all that these days had, besides fixed payments and mortgages. The web shows the list under "How it adds up". Older clients get the same figures without the list. The assistant's tool `budget_month` gets the list too.
 
+**Left after the fixed payments** (`allowance`, contract `0.140.0`). "Remaining now" counts only what has been booked, so at the start of the month, before the loan and the subscriptions leave, it looks too high. The forecast for the month end also subtracts a guess of the everyday spending. `forecast.allowance` answers the question in between: what do the fixed payments, the booked spending and the blocked amounts leave, and what does that allow per day and per week? The server calculates it, the web shows it in its own tile right after "Remaining now", without a click, and older clients get the same forecast without the field. The assistant's tool `budget_month` gets it too.
+
+- `after_fixed` is `budget − spent − unsettled.amount − fixed.budget_amount`, which is `month_end.remaining + everyday.expected`. It keeps its sign: below 0, that much is missing, and the web says so.
+- `days` is `everyday.days_left + 1`: the days from today to the end of the month, today included. It is 1 on the last day and 28 to 31 on the first.
+- `daily` is `after_fixed / days`. `weekly` is `after_fixed × min(7, days) / days`: a week of 7 days, or all of `after_fixed` when fewer than 7 days are left, so that the web never allows more for a week than the rest of the month has. Both are rounded to cents; the rounding can make `daily × days` differ from `after_fixed` by a few cents.
+- Both are 0 when `after_fixed` is 0 or below. A day or a week never has a negative allowance.
+- `fixed` is unchanged: mortgage schedules and detected recurring series, with what rent covers taken out. Payments that Hestia can't tell as fixed, such as a bill whose amount changes every month, stay in the everyday spending, so they are not in `after_fixed`. The web shows no tile when the status is `no_budget`.
+
 **Which recurring payments are still due**
 
 - A series is paid on its usual day of the month, the day that most of its last six payments share. A payment counts for the closest usual day: October's payment on Monday 2 November is still October's, and November's on Friday 30 October is already November's.

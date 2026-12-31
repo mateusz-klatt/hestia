@@ -96,6 +96,7 @@ export type AnalyticsMonthlyBudgetExpectedIncomeItem = Schemas["BudgetAnalyticsM
 export type AnalyticsMonthlyBudgetPace = Schemas["BudgetAnalyticsMonthlyBudgetPace"];
 export type AnalyticsMonthForecast = Schemas["BudgetAnalyticsMonthForecast"];
 export type AnalyticsMonthForecastPayment = Schemas["BudgetAnalyticsMonthForecastPayment"];
+export type AnalyticsMonthForecastAllowance = Schemas["BudgetAnalyticsMonthForecastAllowance"];
 export type AnalyticsMonthForecastLeftOut = Schemas["BudgetAnalyticsMonthForecastLeftOut"];
 export type AnalyticsMonthForecastLeftOutItem = Schemas["BudgetAnalyticsMonthForecastLeftOutItem"];
 export type AnalyticsMonthForecastSavings = Schemas["BudgetAnalyticsMonthForecastSavings"];

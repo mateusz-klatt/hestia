@@ -5638,6 +5638,8 @@ export interface components {
          *     fixed.budget_amount and everyday.expected. Clients show these figures and calculate nothing.
          */
         BudgetAnalyticsMonthForecast: {
+            /** @description What is left after the fixed payments, per day and per week, so that a person sees it without the forecast's details. Omitted before 0.140.0. */
+            allowance?: components["schemas"]["BudgetAnalyticsMonthForecastAllowance"];
             /**
              * Budget
              * @description summary.start_budget plus expected_income. Rent never counts, before or after it arrives.
@@ -5672,6 +5674,32 @@ export interface components {
              */
             status: "no_budget" | "already_reached" | "runs_out" | "within_budget";
             unsettled: components["schemas"]["BudgetAnalyticsMonthForecastUnsettled"];
+        };
+        /**
+         * BudgetAnalyticsMonthForecastAllowance
+         * @description What the month's budget leaves after the fixed payments, spread over the rest of the month.
+         */
+        BudgetAnalyticsMonthForecastAllowance: {
+            /**
+             * After Fixed
+             * @description budget minus spent, unsettled.amount and fixed.budget_amount: what is left once everything booked, blocked and still due as a fixed payment or loan instalment is paid. The same as month_end.remaining plus everyday.expected. Below 0: so much is missing.
+             */
+            after_fixed: string;
+            /**
+             * Daily
+             * @description after_fixed divided by days, rounded to 2 decimals. 0 if after_fixed isn't above 0.
+             */
+            daily: string;
+            /**
+             * Days
+             * @description Days of the month from today on, today included: everyday.days_left plus 1. 1 on the last day.
+             */
+            days: number;
+            /**
+             * Weekly
+             * @description after_fixed for 7 of the days, rounded to 2 decimals. All of after_fixed if days is below 7. 0 if after_fixed isn't above 0.
+             */
+            weekly: string;
         };
         /**
          * BudgetAnalyticsMonthForecastDay

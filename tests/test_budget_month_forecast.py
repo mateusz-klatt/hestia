@@ -126,6 +126,7 @@ class ForecastCase(unittest.TestCase):
         self.assertEqual(days[-1]["after"], end["spent"])
         steps = [Decimal(day[side]) for day in days for side in ("before", "after")]
         self.assertEqual(steps, sorted(steps))
+        self.assert_allowance(result)
         savings = result["savings"]
         if savings is None:
             return
@@ -138,6 +139,23 @@ class ForecastCase(unittest.TestCase):
             self.assert_sum(savings["still_to_pay"], *(part["still_to_pay"] for part in savings["holders"]))
             if savings["left_now"] is not None:
                 self.assert_sum(savings["spare"], *(part["spare"] for part in savings["holders"]))
+
+    def assert_allowance(self, result):
+        """What is left after the fixed payments is the month end plus the everyday spending, signed."""
+        allowance, end = result["allowance"], result["month_end"]
+        self.assert_sum(result["budget"], result["spent"], result["unsettled"]["amount"], result["fixed"]["budget_amount"],
+                        allowance["after_fixed"])
+        self.assert_sum(allowance["after_fixed"], end["remaining"], result["everyday"]["expected"])
+        days, pool = allowance["days"], Decimal(allowance["after_fixed"])
+        self.assertEqual(days, result["everyday"]["days_left"] + 1)
+        daily, weekly = Decimal(allowance["daily"]), Decimal(allowance["weekly"])
+        if pool <= 0:
+            self.assertEqual((allowance["daily"], allowance["weekly"]), ("0", "0"))
+            return
+        # Rounded to cents, a week is never more than the month has left, and a day never more than a week.
+        self.assertLessEqual(abs(daily - pool / days), Decimal("0.005"))
+        self.assertLessEqual(abs(weekly - pool * min(7, days) / days), Decimal("0.005"))
+        self.assertTrue(0 <= daily <= weekly <= pool)
 
     def assert_sum(self, total, *parts):
         self.assertEqual(Decimal(total), sum(map(Decimal, parts)))
@@ -385,6 +403,57 @@ class StatusTests(ForecastCase):
         self.assertEqual((result["expected_income"], result["budget"], result["status"]),
                          ("7000", "7000", "within_budget"))
         self.assertEqual(self.forecast(BASE[0], *EVERYDAY)["status"], "no_budget")
+
+
+class AllowanceTests(ForecastCase):
+    """What is left after the fixed payments, per day and per week."""
+    RENT = tx("rent", "1200", "2026-11-03", category="cat-rent", kind="income")
+
+    def allowance(self, *rows, **options):
+        return self.forecast(*rows, **options)["allowance"]
+
+    def test_the_start_of_the_month_is_spread_over_every_day_of_it(self):
+        # Nothing is spent yet, and the loan and the gym still have to be paid: 8000 - 1500 - 300.
+        gym, hint = series("Gym", "300", "2026-08-20", "2026-09-20", "2026-10-20")
+        rows = (*BASE, tx("october", "3000", "2026-10-15"), *gym)
+        result = self.forecast(*rows, hints=[hint], schedules=[schedule(due_day=12)], today="2026-11-01")
+        self.assertEqual(result["spent"], "0")
+        self.assertEqual(result["allowance"], {"after_fixed": "6200", "days": 30, "daily": "206.67", "weekly": "1446.67"})
+        # The forecast for the month end also subtracts the everyday spending that the allowance is for.
+        self.assertEqual((result["month_end"]["remaining"], result["everyday"]["expected"]), ("3200", "3000"))
+
+    def test_booked_blocked_and_unpaid_loans_and_bills_are_taken_out(self):
+        gym, hint = series("Gym", "300", "2026-08-20", "2026-09-20", "2026-10-20")
+        # Rent pays 1200 of the loan, so the budget pays 300 of it. 8000 - 2500 - 120.50 - 300 - 300.
+        result = self.forecast(*BASE, *EVERYDAY, *gym, self.RENT, hints=[hint], schedules=[schedule(due_day=12)],
+                               accounts=[account(blocked="120.50", now=noon("2026-11-10"))])
+        self.assertEqual(result["allowance"],
+                         {"after_fixed": "4779.5", "days": 21, "daily": "227.6", "weekly": "1593.17"})
+
+    def test_a_week_is_never_more_than_the_month_has_left(self):
+        # 2500 is spent and 100 a day is the pace, so 5500 is left, and so many days of November are left.
+        for today, days, daily, weekly in (
+            ("2026-11-10", 21, "261.9", "1833.33"), ("2026-11-23", 8, "687.5", "4812.5"),
+            ("2026-11-24", 7, "785.71", "5500"), ("2026-11-25", 6, "916.67", "5500"),
+            ("2026-11-29", 2, "2750", "5500"), ("2026-11-30", 1, "5500", "5500"),
+        ):
+            with self.subTest(today=today):
+                self.assertEqual(self.allowance(*BASE, *EVERYDAY, today=today),
+                                 {"after_fixed": "5500", "days": days, "daily": daily, "weekly": weekly})
+
+    def test_nothing_is_allowed_when_the_fixed_payments_use_up_the_budget(self):
+        # 8000 - 2500 - 5500 is exactly nothing, and 300 more is missing.
+        for amount, missing in (("5500", "0"), ("5800", "-300")):
+            with self.subTest(amount=amount):
+                big, hint = series("Rent", amount, "2026-08-20", "2026-09-20", "2026-10-20")
+                self.assertEqual(self.allowance(*BASE, *EVERYDAY, *big, hints=[hint]),
+                                 {"after_fixed": missing, "days": 21, "daily": "0", "weekly": "0"})
+
+    def test_a_missing_budget_leaves_nothing_to_spend(self):
+        # No income is booked, so there is no budget at all.
+        result = self.forecast(BASE[0], *EVERYDAY)
+        self.assertEqual((result["status"], result["allowance"]["daily"], result["allowance"]["weekly"]), ("no_budget", "0", "0"))
+        self.assertEqual(result["allowance"]["after_fixed"], "-2500")
 
 
 class RecurringTests(ForecastCase):
@@ -1088,6 +1157,13 @@ class StoreTests(ProjectionCase):
         self.assertNotIn("left_out", self.read()["forecast"]["everyday"])
         self.assertEqual(self.read(include_left_out=True)["forecast"]["everyday"]["left_out"],
                          {"limit": None, "amount": "0", "items": []})
+
+    def test_only_a_client_that_knows_it_gets_what_is_left_after_the_fixed_payments(self):
+        self.assertNotIn("allowance", self.read()["forecast"])
+        forecast = self.read(include_allowance=True)["forecast"]
+        self.assertEqual(forecast["allowance"]["days"], forecast["everyday"]["days_left"] + 1)
+        self.assertEqual(Decimal(forecast["allowance"]["after_fixed"]),
+                         Decimal(forecast["month_end"]["remaining"]) + Decimal(forecast["everyday"]["expected"]))
 
     def test_without_rent_settings_and_without_the_rule_key(self):
         self.configure({"income_category_ids": [self.categories["salary"]]})

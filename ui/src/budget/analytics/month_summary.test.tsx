@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadLocale } from "../../i18n";
-import { monthForecastOf, monthForecastPayment, monthResultOf, monthlyBudgetExpectedIncome, monthlyBudgetOf,
+import { monthAllowanceOf, monthForecastOf, monthForecastPayment, monthResultOf, monthlyBudgetExpectedIncome, monthlyBudgetOf,
   monthlyBudgetPassThrough, savingsTransfersOf } from "./fixtures";
 import type { AnalyticsMonthForecast, AnalyticsMonthResult, AnalyticsMonthlyBudget } from "./model";
 import { MonthSummary } from "./month_summary";
@@ -71,6 +71,42 @@ const lines = (title: string) => [...tile(title).querySelectorAll("dt")]
   .map((term) => [textOf(term), textOf(term.nextElementSibling)]);
 
 describe("MonthSummary", () => {
+  it("says at a glance what is left after the fixed payments, per day and per week", async () => {
+    await showForecast({ allowance: monthAllowanceOf() });
+    // Right after the month so far, before the details of the forecast.
+    expect(titles()).toEqual(["Remaining now", "Left after fixed payments", "Forecast for the month end", "You can move to savings"]);
+    expect(headline("Left after fixed payments")).toEqual({ text: "4,679.50 PLN", alarm: false });
+    expect(lines("Left after fixed payments")).toEqual([["You can spend per day", "519.94 PLN"], ["You can spend per week", "3,639.61 PLN"]]);
+    expect(sentences("Left after fixed payments")).toEqual([
+      "After fixed payments, loans, recurring bills and booked or blocked spending. Spread evenly over the rest of the month, "
+      + "today included.",
+    ]);
+    expect(tile("Left after fixed payments").querySelector("details")).toBeNull();
+  });
+
+  it("says that a week is all that is left when fewer than 7 days of the month are left", async () => {
+    const short = "Fewer than 7 days of the month are left, so the weekly amount is all that is left.";
+    for (const [days, said] of [[7, false], [6, true], [1, true]] as const) {
+      await showForecast({ allowance: monthAllowanceOf({ after_fixed: "600", days, daily: "100", weekly: "600" }) });
+      expect(sentences("Left after fixed payments").includes(short)).toBe(said);
+    }
+  });
+
+  it("says how much is missing when the fixed payments use up the budget, and allows nothing", async () => {
+    await showForecast({ allowance: monthAllowanceOf({ after_fixed: "-300", daily: "0", weekly: "0" }) });
+    expect(headline("Missing after fixed payments")).toEqual({ text: "⚠ 300.00 PLN", alarm: true });
+    expect(lines("Missing after fixed payments")).toEqual([["You can spend per day", "0.00 PLN"], ["You can spend per week", "0.00 PLN"]]);
+    expect(host.querySelector('article[aria-label="Left after fixed payments"]')).toBeNull();
+  });
+
+  it("has no such tile for an older server, a missing budget or a short history", async () => {
+    await showForecast({});
+    await showForecast({ status: "no_budget", allowance: monthAllowanceOf({ after_fixed: "-300", daily: "0", weekly: "0" }) });
+    expect(titles()).toEqual(["Remaining now", "Forecast for the month end", "You can move to savings"]);
+    await show(monthlyBudgetOf({ forecast: null }));
+    expect(titles()).toEqual(["Remaining now", "Forecast for the month end"]);
+  });
+
   it("says how much of what is left is still on the way between own accounts", async () => {
     const savings = { status: "available", left_now: "1700", still_to_pay: "800", spare: "900", holders: [] } as const;
     await showForecast({ savings: { ...savings, holders: [], in_transit: "600" } });

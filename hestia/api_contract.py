@@ -411,7 +411,12 @@ IN_TRANSIT_VERSION = tuple(int(part) for part in IN_TRANSIT_VERSION_LABEL.split(
 #          X-Hestia-Contract-Version. No migration.
 LEFT_OUT_VERSION_LABEL = "0.139.0"
 LEFT_OUT_VERSION = tuple(int(part) for part in LEFT_OUT_VERSION_LABEL.split("."))
-CONTRACT_VERSION = LEFT_OUT_VERSION_LABEL
+# 0.140.0: ``allowance`` on forecast of the monthly budget: what is left of the month's budget after booked and blocked
+#          spending and the fixed payments that are still due, and what that allows per day and per week. Negotiated via
+#          X-Hestia-Contract-Version. No migration.
+ALLOWANCE_VERSION_LABEL = "0.140.0"
+ALLOWANCE_VERSION = tuple(int(part) for part in ALLOWANCE_VERSION_LABEL.split("."))
+CONTRACT_VERSION = ALLOWANCE_VERSION_LABEL
 _HOUSEHOLD_RULES_NOTE = (
     f" From {HOUSEHOLD_RULES_VERSION_LABEL}, rules that read whole-household presence "
     "(trigger or condition type household) also require alarm.view.")
@@ -4444,6 +4449,22 @@ class BudgetAnalyticsMonthForecastMonthEnd(BaseModel):
     remaining: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(description="Below 0: so much is missing.")]
 
 
+class BudgetAnalyticsMonthForecastAllowance(BaseModel):
+    """What the month's budget leaves after the fixed payments, spread over the rest of the month."""
+    model_config = _READ
+    after_fixed: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        description="budget minus spent, unsettled.amount and fixed.budget_amount: what is left once everything booked, "
+                    "blocked and still due as a fixed payment or loan instalment is paid. The same as month_end.remaining "
+                    "plus everyday.expected. Below 0: so much is missing.")]
+    days: Annotated[int, Field(ge=1, le=31, description="Days of the month from today on, today included: everyday.days_left "
+                                                       "plus 1. 1 on the last day.")]
+    daily: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        description="after_fixed divided by days, rounded to 2 decimals. 0 if after_fixed isn't above 0.")]
+    weekly: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        description="after_fixed for 7 of the days, rounded to 2 decimals. All of after_fixed if days is below 7. 0 if "
+                    "after_fixed isn't above 0.")]
+
+
 class BudgetAnalyticsMonthForecastDay(BaseModel):
     """The month's spending by the end of one day. Its fixed payments are the step between before and after."""
     model_config = _READ
@@ -4502,6 +4523,10 @@ class BudgetAnalyticsMonthForecast(BaseModel):
         min_length=1, max_length=31, description="From today to the last day of the month, for a chart.")]
     savings: Annotated[BudgetAnalyticsMonthForecastSavings | None, Field(
         description="Null if no selected account has this currency.")]
+    allowance: Annotated[BudgetAnalyticsMonthForecastAllowance, Field(
+        default=None, json_schema_extra=_OMIT, description=(
+            "What is left after the fixed payments, per day and per week, so that a person sees it without the forecast's "
+            f"details. Omitted before {ALLOWANCE_VERSION_LABEL}."))] = None
 
 
 class BudgetAnalyticsMonthResultMove(BaseModel):

@@ -6,8 +6,8 @@ import { t } from "../../i18n";
 import { formatAmount, formatEstimate } from "../model";
 import { clampPercentString, compareCanonical, formatShortDate, isPositiveDecimal, isZero, monthLabel,
   ratioPercentFloor } from "./model";
-import type { AnalyticsMonthForecast, AnalyticsMonthForecastLeftOut, AnalyticsMonthForecastLeftOutItem,
-  AnalyticsMonthForecastPayment, AnalyticsMonthForecastSavings, AnalyticsMonthResult, AnalyticsMonthResultMove,
+import type { AnalyticsMonthForecast, AnalyticsMonthForecastAllowance, AnalyticsMonthForecastLeftOut,
+  AnalyticsMonthForecastLeftOutItem, AnalyticsMonthForecastPayment, AnalyticsMonthForecastSavings, AnalyticsMonthResult, AnalyticsMonthResultMove,
   AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetIncomeWindow, AnalyticsMonthlyBudgetPassThrough, AnalyticsMonthlyBudgetSummary,
   AnalyticsSavingsTransfers } from "./model";
 import { holderName } from "./money";
@@ -128,6 +128,31 @@ function RemainingTile({ data, summary, chips, locale, children }: {
         </div>
       ) : null}
       {children}
+    </Tile>
+  );
+}
+
+/** The week is a week of the month's days. Below that, it is all that the month has left. */
+const WEEK_DAYS = 7;
+
+/** What is left once the fixed payments and the booked and blocked spending are paid, per day and per week. */
+function AllowanceTile({ allowance, chips, currency, locale }: {
+  allowance: AnalyticsMonthForecastAllowance; chips: readonly string[]; currency: string; locale: string;
+}) {
+  const money = (amount: string) => formatAmount(amount, currency, locale);
+  const missing = isNegative(allowance.after_fixed);
+  return (
+    <Tile title={t(missing ? "budget.monthBudget.afterFixedMissing" : "budget.monthBudget.afterFixed")} chips={chips}>
+      <Headline amount={missing ? opposite(allowance.after_fixed) : allowance.after_fixed} alarm={missing}
+        currency={currency} locale={locale} />
+      <dl>
+        <dt>{t("budget.monthBudget.allowanceDaily")}</dt>
+        <dd>{money(allowance.daily)}</dd>
+        <dt>{t("budget.monthBudget.allowanceWeekly")}</dt>
+        <dd>{money(allowance.weekly)}</dd>
+      </dl>
+      {allowance.days < WEEK_DAYS ? <p className="budget-muted">{t("budget.monthBudget.allowanceShortWeek")}</p> : null}
+      <p className="budget-muted">{t("budget.monthBudget.allowanceNote")}</p>
     </Tile>
   );
 }
@@ -409,6 +434,10 @@ export function MonthSummary({ data, summary, locale, settling }: {
       <RemainingTile data={data} summary={summary} chips={provisional} locale={locale}>
         {own === null ? null : <ResultDetails {...own} />}
       </RemainingTile>
+      {forecast?.allowance === undefined || forecast.status === "no_budget" ? null : (
+        <AllowanceTile allowance={forecast.allowance} chips={[...provisional, ...partialIncome]} currency={data.currency}
+          locale={locale} />
+      )}
       {forecast === undefined ? null : (
         <ForecastTile forecast={forecast} remaining={summary.remaining} currency={data.currency} locale={locale}
           chips={[...provisional, ...partialIncome]} />

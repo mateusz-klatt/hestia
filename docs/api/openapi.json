@@ -5885,6 +5885,10 @@
       "BudgetAnalyticsMonthForecast": {
         "description": "The month-end forecast, the same for every client. month_end.remaining is budget minus spent, unsettled.amount,\nfixed.budget_amount and everyday.expected. Clients show these figures and calculate nothing.",
         "properties": {
+          "allowance": {
+            "$ref": "#/components/schemas/BudgetAnalyticsMonthForecastAllowance",
+            "description": "What is left after the fixed payments, per day and per week, so that a person sees it without the forecast's details. Omitted before 0.140.0."
+          },
           "budget": {
             "description": "summary.start_budget plus expected_income. Rent never counts, before or after it arrives.",
             "maxLength": 192,
@@ -5973,6 +5977,44 @@
           "savings"
         ],
         "title": "BudgetAnalyticsMonthForecast",
+        "type": "object"
+      },
+      "BudgetAnalyticsMonthForecastAllowance": {
+        "description": "What the month's budget leaves after the fixed payments, spread over the rest of the month.",
+        "properties": {
+          "after_fixed": {
+            "description": "budget minus spent, unsettled.amount and fixed.budget_amount: what is left once everything booked, blocked and still due as a fixed payment or loan instalment is paid. The same as month_end.remaining plus everyday.expected. Below 0: so much is missing.",
+            "maxLength": 192,
+            "title": "After Fixed",
+            "type": "string"
+          },
+          "daily": {
+            "description": "after_fixed divided by days, rounded to 2 decimals. 0 if after_fixed isn't above 0.",
+            "maxLength": 192,
+            "title": "Daily",
+            "type": "string"
+          },
+          "days": {
+            "description": "Days of the month from today on, today included: everyday.days_left plus 1. 1 on the last day.",
+            "maximum": 31,
+            "minimum": 1,
+            "title": "Days",
+            "type": "integer"
+          },
+          "weekly": {
+            "description": "after_fixed for 7 of the days, rounded to 2 decimals. All of after_fixed if days is below 7. 0 if after_fixed isn't above 0.",
+            "maxLength": 192,
+            "title": "Weekly",
+            "type": "string"
+          }
+        },
+        "required": [
+          "after_fixed",
+          "days",
+          "daily",
+          "weekly"
+        ],
+        "title": "BudgetAnalyticsMonthForecastAllowance",
         "type": "object"
       },
       "BudgetAnalyticsMonthForecastDay": {
@@ -24952,7 +24994,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.139.0"
+    "version": "0.140.0"
   },
   "openapi": "3.1.0",
   "paths": {
