@@ -1596,6 +1596,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Устарело",
   "budget.money.partial": "Неполно",
   "budget.money.countsFor": "учитывается за {month}",
+  "budget.money.inTransit": "В пути между своими счетами",
+  "budget.money.inTransitNotCounted": "{amount} отправлено {date} на другой ваш счёт: там ещё не видно и здесь не учтено.",
   "budget.money.leftNow": "Остаётся без доходов на следующий месяц",
   "budget.money.leftUnknown": "Неизвестно: отсутствует остаток счёта, лимит карты или актуальный список операций",
   "budget.money.afterCards": "Текущий остаток после вычета долга по картам",

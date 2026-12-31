@@ -142,10 +142,18 @@ A payment that the owner leaves out of the budget has `budget_amount` 0. It stil
 
 **What can go to savings.** `spare` is `left_now` of the money overview minus everything that still has to leave the accounts this month. Mortgages count in full here, and blocked purchases don't count, because the available balance already lacks them. The same figures come by holder. Everyday spending is divided by whose accounts it left in the last 30 days, and a fixed payment belongs to the account that paid it last. Payments from an unknown account are listed without a holder.
 
+**Money on the way.** Banks are read at different times, and a transfer between two of them can take days. Until the second bank shows it, the money is on neither account. From contract `0.138.0` (#758), `in_transit` adds it to `after_cards`, `left_now` and `spare`, and to the start of the cash-flow projection. Clients with an older version get the same totals, without the field that explains them. `hestia/budget/in_transit.py`
+
+- A payment is on the way if it names exactly one other open account of the owner and no payment there matches it. The budget's own kind of the payment doesn't matter, so a transfer that a rule leaves out is found as well.
+- It counts for five days and only towards a current account. It belongs to the holder of the account that it is going to. Money for savings is already put aside, and a repayment may already show in what a card has available.
+- Both accounts need a balance and transactions from the same refresh. If the receiver has at least the amount more available than booked, or a quarantined payment, the money may already be there, and it isn't counted.
+- The money overview lists every transfer without its second side for 14 days in `in_transit`, also those that aren't counted (`counted` is false).
+
 Only everyday spending is rounded, to two decimals, half-even. All other figures are exact, and the published parts always add up to the published totals.
 
 **Known limits**
 
+- An account whose available balance includes an overdraft limit never has money on the way, if the limit is at least as large as the transfer.
 - A blocked amount has no name. A subscription blocked before its expected day counts twice until it is booked, a blocked transfer between own accounts counts as a purchase, and any blocked amount can explain a payment that is due. A purchase blocked today is also still part of the rest of today, so it can count twice for a day.
 - Purchases blocked on a credit card are unknown to the budget until they are booked, but the card debt already includes them.
 - In the first days of a month a blocked amount can belong to the previous month.

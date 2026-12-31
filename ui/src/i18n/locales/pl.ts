@@ -1615,6 +1615,8 @@ const pl: Partial<Messages> = {
   "budget.money.stale": "Nieaktualne",
   "budget.money.partial": "Niepełne",
   "budget.money.countsFor": "liczy się na: {month}",
+  "budget.money.inTransit": "W drodze między własnymi kontami",
+  "budget.money.inTransitNotCounted": "{amount} wysłane {date} na inne własne konto: jeszcze go tam nie widać i nie jest tu wliczone.",
   "budget.money.leftNow": "Zostaje bez wpływów na następny miesiąc",
   "budget.money.leftUnknown": "Nie wiadomo: brakuje salda konta, limitu karty lub aktualnej listy transakcji",
   "budget.money.afterCards": "Saldo po odjęciu zadłużenia kart",

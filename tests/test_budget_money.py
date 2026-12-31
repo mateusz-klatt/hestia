@@ -212,9 +212,9 @@ class TotalTests(unittest.TestCase):
         ])["totals"]
         self.assertEqual(totals, [
             {"currency": "EUR", "status": "available", "current": "20", "savings": "0", "other": "0", "card_debt": "0",
-             "for_later": "0", "after_cards": "20", "left_now": "20"},
+             "in_transit": "0", "for_later": "0", "after_cards": "20", "left_now": "20"},
             {"currency": "PLN", "status": "available", "current": "101", "savings": "500", "other": "10",
-             "card_debt": "40", "for_later": "0", "after_cards": "61", "left_now": "61"}])
+             "card_debt": "40", "in_transit": "0", "for_later": "0", "after_cards": "61", "left_now": "61"}])
 
     def test_an_unknown_card_or_current_account_withholds_after_cards(self):
         known = account("a", balances=[balance("ITAV", "100")])

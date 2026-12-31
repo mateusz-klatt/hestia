@@ -1595,6 +1595,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Veraltet",
   "budget.money.partial": "Unvollständig",
   "budget.money.countsFor": "zählt für {month}",
+  "budget.money.inTransit": "Unterwegs zwischen eigenen Konten",
+  "budget.money.inTransitNotCounted": "{amount} am {date} auf ein anderes eigenes Konto überwiesen: dort noch nicht zu sehen und hier nicht mitgezählt.",
   "budget.money.leftNow": "Übrig ohne Einnahmen für den nächsten Monat",
   "budget.money.leftUnknown": "Unbekannt: Kontosaldo, Kartenlimit oder aktuelle Transaktionsliste fehlt",
   "budget.money.afterCards": "Aktueller Saldo nach Abzug der Kartenschulden",

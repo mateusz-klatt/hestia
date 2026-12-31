@@ -1597,6 +1597,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "未更新",
   "budget.money.partial": "不完整",
   "budget.money.countsFor": "计入 {month}",
+  "budget.money.inTransit": "自己账户之间转账途中",
+  "budget.money.inTransitNotCounted": "{date} 转到您另一个账户的 {amount}：那边尚未显示，此处未计入。",
   "budget.money.leftNow": "不含下月收入的剩余金额",
   "budget.money.leftUnknown": "未知：缺少账户余额、卡片额度或最新交易列表",
   "budget.money.afterCards": "扣除卡片欠款后的当前余额",

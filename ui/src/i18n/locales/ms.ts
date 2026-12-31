@@ -1597,6 +1597,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Lapuk",
   "budget.money.partial": "Tidak lengkap",
   "budget.money.countsFor": "dikira untuk {month}",
+  "budget.money.inTransit": "Dalam perjalanan antara akaun sendiri",
+  "budget.money.inTransitNotCounted": "{amount} dihantar pada {date} ke akaun anda yang lain: belum kelihatan di sana dan tidak dikira di sini.",
   "budget.money.leftNow": "Baki tanpa pendapatan bulan hadapan",
   "budget.money.leftUnknown": "Tidak diketahui: baki akaun, had kad atau senarai transaksi terkini tiada",
   "budget.money.afterCards": "Baki semasa selepas menolak hutang kad",

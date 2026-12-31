@@ -1597,6 +1597,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "পুরোনো",
   "budget.money.partial": "অসম্পূর্ণ",
   "budget.money.countsFor": "{month}-এর জন্য গণ্য",
+  "budget.money.inTransit": "নিজের অ্যাকাউন্টগুলোর মধ্যে পথে আছে",
+  "budget.money.inTransitNotCounted": "{date} তারিখে আপনার অন্য অ্যাকাউন্টে পাঠানো {amount}: সেখানে এখনও দেখা যাচ্ছে না এবং এখানে গণনা করা হয়নি।",
   "budget.money.leftNow": "আগামী মাসের আয় ছাড়া অবশিষ্ট",
   "budget.money.leftUnknown": "অজানা: অ্যাকাউন্টের স্থিতি, কার্ডের সীমা বা হালনাগাদ লেনদেনের তালিকা অনুপস্থিত",
   "budget.money.afterCards": "কার্ডের ঋণ বাদ দেওয়ার পর বর্তমান স্থিতি",

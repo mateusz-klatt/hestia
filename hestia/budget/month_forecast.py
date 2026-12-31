@@ -618,6 +618,7 @@ class MonthForecast:
         return {
             "status": totals[0]["status"],
             **self._spare(totals[0]["left_now"], month._sum_money_checked((everyday, *fixed.values()))),
+            "in_transit": totals[0]["in_transit"],
             "holders": self._holders(pace, everyday, fixed),
         }
 

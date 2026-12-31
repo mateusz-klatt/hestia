@@ -5263,6 +5263,11 @@ export interface components {
              * @description Joint accounts first, then people, then accounts without a holder. Empty while no account has one. Omitted before 0.110.0.
              */
             holders?: components["schemas"]["BudgetAnalyticsMoneyHolder"][];
+            /**
+             * In Transit
+             * @description Transfers of the last 14 days between own accounts without their second side, the oldest first. Omitted before 0.138.0.
+             */
+            in_transit?: components["schemas"]["BudgetAnalyticsMoneyInTransit"][];
             income_window: components["schemas"]["BudgetAnalyticsMonthlyBudgetIncomeWindow"] | null;
             /** Period */
             period: string;
@@ -5532,6 +5537,30 @@ export interface components {
             totals: components["schemas"]["BudgetAnalyticsMoneyTotal"][];
         };
         /**
+         * BudgetAnalyticsMoneyInTransit
+         * @description A transfer that left one of the accounts and that the bank of the other one hasn't shown yet.
+         */
+        BudgetAnalyticsMoneyInTransit: {
+            /** Amount */
+            amount: string;
+            /**
+             * Counted
+             * @description Whether in_transit of the totals contains it. False if it goes to savings or a card, left more than five days ago, or may already be in the balance.
+             */
+            counted: boolean;
+            /** Currency */
+            currency: string;
+            /**
+             * Date
+             * @description The day on which it was booked on the first account.
+             */
+            date: string;
+            /** From Account Id */
+            from_account_id: string;
+            /** To Account Id */
+            to_account_id: string;
+        };
+        /**
          * BudgetAnalyticsMoneyIncome
          * @description What came in, never what is left of it: money cannot be traced inside an account.
          */
@@ -5561,7 +5590,7 @@ export interface components {
         BudgetAnalyticsMoneyTotal: {
             /**
              * After Cards
-             * @description current minus card_debt. Null if a current account or a card of this currency is unknown.
+             * @description current minus card_debt, plus money on the way to a current account. Null if a current account or a card of this currency is unknown.
              */
             after_cards: string | null;
             /** Card Debt */
@@ -5572,6 +5601,11 @@ export interface components {
             current: string;
             /** For Later */
             for_later: string;
+            /**
+             * In Transit
+             * @description Money on the way from another own account to a current account, which no balance contains yet. Part of after_cards and left_now, but not of current. By holder, it belongs to the account that it is going to. Omitted before 0.138.0.
+             */
+            in_transit?: string;
             /**
              * Left Now
              * @description after_cards minus for_later: what is left for the rest of this month and for saving. Null when after_cards or a current account's for_later is unknown. Planned and everyday spending until the month ends is not subtracted.
@@ -5778,6 +5812,11 @@ export interface components {
              * @description The same by holder, adding up to the total. Everyday spending is divided by whose accounts it left. Empty while no account has a holder.
              */
             holders: components["schemas"]["BudgetAnalyticsMonthForecastHolder"][];
+            /**
+             * In Transit
+             * @description The part of left_now that is still on the way between own accounts. Omitted before 0.138.0.
+             */
+            in_transit?: string;
             /**
              * Left Now
              * @description Current accounts minus card debt and income for a later month, as in left_now of the money overview. Null if a balance or a card limit is unknown.

@@ -3,7 +3,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import type { BudgetApi } from "../api";
 import { formatAmount, when } from "../model";
-import { compareCurrencies, isZero, monthLabel } from "./model";
+import { compareCurrencies, formatShortDate, isZero, monthLabel } from "./model";
 import type { AnalyticsMoney, AnalyticsMoneyAccount, AnalyticsMoneyHolder, AnalyticsMoneyTotal } from "./model";
 
 type Shown = { state: "loading" | "error" | "unavailable" } | { state: "ready"; data: AnalyticsMoney };
@@ -87,6 +87,13 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
               <TotalCard key={total.currency} total={total} locale={locale} balancesUsable={balancesUsable} />
             ))}
           </div>
+          {(shown.data.in_transit ?? []).filter((item) => !item.counted).map((item) => (
+            <p key={`${item.from_account_id}|${item.to_account_id}|${item.date}|${item.amount}`} className="budget-muted">
+              {t("budget.money.inTransitNotCounted", {
+                amount: formatAmount(item.amount, item.currency, locale), date: formatShortDate(item.date, locale),
+              })}
+            </p>
+          ))}
           <HolderTable holders={shown.data.holders ?? []} locale={locale} balancesUsable={balancesUsable} />
           <AccountTable data={shown.data} title={title} locale={locale} />
           <p className="budget-muted">{t("budget.money.leftNote")}</p>
@@ -110,6 +117,7 @@ function TotalCard({ total, locale, balancesUsable }: {
   const showAfterCards = leftNow === null && primaryAmount !== null;
   const rows = [
     { label: t("budget.money.current"), amount: total.current, always: true },
+    { label: t("budget.money.inTransit"), amount: total.in_transit ?? "0", always: false },
     { label: t("budget.money.cardDebt"), amount: total.card_debt, always: false },
     ...(showAfterCards ? [] : [{ label: t("budget.money.forLater"), amount: total.for_later, always: false }]),
     { label: t("budget.money.savings"), amount: total.savings, always: false },

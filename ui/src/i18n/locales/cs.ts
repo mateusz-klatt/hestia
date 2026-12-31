@@ -1596,6 +1596,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Neaktuální",
   "budget.money.partial": "Neúplné",
   "budget.money.countsFor": "počítá se do {month}",
+  "budget.money.inTransit": "Na cestě mezi vlastními účty",
+  "budget.money.inTransitNotCounted": "{amount} odesláno {date} na váš jiný účet: tam to zatím není vidět a zde to není započteno.",
   "budget.money.leftNow": "Zbývá bez příjmů na příští měsíc",
   "budget.money.leftUnknown": "Neznámé: chybí zůstatek účtu, limit karty nebo aktuální seznam transakcí",
   "budget.money.afterCards": "Aktuální zůstatek po odečtení dluhu z karet",

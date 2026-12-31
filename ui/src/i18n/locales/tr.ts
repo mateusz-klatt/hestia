@@ -1596,6 +1596,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Güncel değil",
   "budget.money.partial": "Eksik",
   "budget.money.countsFor": "{month} için sayılır",
+  "budget.money.inTransit": "Kendi hesapları arasında yolda",
+  "budget.money.inTransitNotCounted": "{date} tarihinde diğer hesabınıza gönderilen {amount}: orada henüz görünmüyor ve burada sayılmadı.",
   "budget.money.leftNow": "Gelecek ayın geliri hariç kalan",
   "budget.money.leftUnknown": "Bilinmiyor: hesap bakiyesi, kart limiti veya güncel işlem listesi eksik",
   "budget.money.afterCards": "Kart borçları düşüldükten sonraki güncel bakiye",

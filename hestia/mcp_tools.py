@@ -230,7 +230,8 @@ TOOLS = {tool.name: tool for tool in (
                  "that came in on each account. holder says whose account it is, if the owner has set it: a person or "
                  "joint. holders has the totals for each of them. Balances are as of fetched_at (Unix seconds), because the bank is read "
                  "at most twice a day. Purchases the bank has not settled yet already lower the available amount, but "
-                 "are not among the transactions.",
+                 "are not among the transactions. in_transit lists transfers that left one account and haven't reached "
+                 "the other one yet. Those with counted are part of after_cards and left_now, not of current.",
                  analytics_api._MONEY_OP, {}),
     _budget_tool("budget_cashflow_projection", "Daily cashflow projection",
                  "Projected daily available cash balance in one currency over 1..90 days (default 30), combining "
@@ -434,6 +435,7 @@ _MONTH_PARTS = {
     "include_forecast": True,
     "include_month_result": True,
     "include_income_suggestions": True,
+    "include_in_transit": True,
 }
 
 

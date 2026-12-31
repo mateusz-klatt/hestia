@@ -1596,6 +1596,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "לא מעודכן",
   "budget.money.partial": "חלקי",
   "budget.money.countsFor": "נספר עבור {month}",
+  "budget.money.inTransit": "בדרך בין החשבונות שלך",
+  "budget.money.inTransitNotCounted": "{amount} נשלחו ב-{date} לחשבון אחר שלך: עדיין לא מופיעים שם ולא נספרים כאן.",
   "budget.money.leftNow": "נותר ללא הכנסות החודש הבא",
   "budget.money.leftUnknown": "לא ידוע: חסרה יתרת חשבון, מסגרת כרטיס או רשימת עסקאות עדכנית",
   "budget.money.afterCards": "יתרה נוכחית לאחר הפחתת החוב בכרטיסים",

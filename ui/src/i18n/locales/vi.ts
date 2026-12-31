@@ -1597,6 +1597,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Chưa cập nhật",
   "budget.money.partial": "Chưa đầy đủ",
   "budget.money.countsFor": "tính cho {month}",
+  "budget.money.inTransit": "Đang chuyển giữa các tài khoản của mình",
+  "budget.money.inTransitNotCounted": "{amount} gửi ngày {date} đến tài khoản khác của bạn: chưa hiển thị ở đó và không được tính ở đây.",
   "budget.money.leftNow": "Còn lại chưa tính thu nhập tháng sau",
   "budget.money.leftUnknown": "Không rõ: thiếu số dư tài khoản, hạn mức thẻ hoặc danh sách giao dịch mới nhất",
   "budget.money.afterCards": "Số dư hiện tại sau khi trừ nợ thẻ",

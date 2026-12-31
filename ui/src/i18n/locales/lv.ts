@@ -1596,6 +1596,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Novecojis",
   "budget.money.partial": "Nepilnīgs",
   "budget.money.countsFor": "tiek ieskaitīts {month}",
+  "budget.money.inTransit": "Ceļā starp saviem kontiem",
+  "budget.money.inTransitNotCounted": "{amount} nosūtīts {date} uz citu jūsu kontu: tur vēl nav redzams un šeit nav ieskaitīts.",
   "budget.money.leftNow": "Atlikums bez nākamā mēneša ienākumiem",
   "budget.money.leftUnknown": "Nezināms: trūkst konta atlikuma, kartes limita vai aktuāla darījumu saraksta",
   "budget.money.afterCards": "Pašreizējais atlikums pēc karšu parāda atskaitīšanas",

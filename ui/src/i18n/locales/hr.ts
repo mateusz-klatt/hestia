@@ -1598,6 +1598,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Zastarjelo",
   "budget.money.partial": "Nepotpuno",
   "budget.money.countsFor": "računa se za {month}",
+  "budget.money.inTransit": "Na putu između vlastitih računa",
+  "budget.money.inTransitNotCounted": "{amount} poslano {date} na vaš drugi račun: ondje se još ne vidi i ovdje nije uračunato.",
   "budget.money.leftNow": "Preostalo bez prihoda za sljedeći mjesec",
   "budget.money.leftUnknown": "Nepoznato: nedostaje stanje računa, limit kartice ili ažuran popis transakcija",
   "budget.money.afterCards": "Trenutačno stanje nakon odbitka duga po karticama",

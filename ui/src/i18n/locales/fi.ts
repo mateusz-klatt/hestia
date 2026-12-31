@@ -1596,6 +1596,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Vanhentunut",
   "budget.money.partial": "Puutteellinen",
   "budget.money.countsFor": "lasketaan kuukaudelle {month}",
+  "budget.money.inTransit": "Matkalla omien tilien välillä",
+  "budget.money.inTransitNotCounted": "{amount} lähetetty {date} toiselle tilillesi: ei näy siellä vielä eikä ole mukana tässä.",
   "budget.money.leftNow": "Jäljellä ilman ensi kuun tuloja",
   "budget.money.leftUnknown": "Tuntematon: tilin saldo, kortin luottoraja tai ajantasainen tapahtumalista puuttuu",
   "budget.money.afterCards": "Nykyinen saldo korttivelkojen vähentämisen jälkeen",

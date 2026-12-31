@@ -1597,6 +1597,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "နောက်ကျနေသည်",
   "budget.money.partial": "မပြည့်စုံပါ",
   "budget.money.countsFor": "{month} အတွက် ထည့်တွက်သည်",
+  "budget.money.inTransit": "ကိုယ်ပိုင်အကောင့်များအကြား လမ်းခရီးတွင်",
+  "budget.money.inTransitNotCounted": "{date} တွင် သင့်အခြားအကောင့်သို့ ပို့ထားသော {amount} - ထိုနေရာတွင် မပေါ်သေးသဖြင့် ဤနေရာတွင် ထည့်မတွက်ထားပါ။",
   "budget.money.leftNow": "နောက်လဝင်ငွေ မပါဘဲ ကျန်ငွေ",
   "budget.money.leftUnknown": "မသိနိုင်ပါ- အကောင့်လက်ကျန်၊ ကတ်ပမာဏ သို့မဟုတ် နောက်ဆုံးငွေစာရင်း လိုအပ်နေသည်",
   "budget.money.afterCards": "ကတ်ကြွေးမြီနုတ်ပြီးနောက် လက်ရှိလက်ကျန်",

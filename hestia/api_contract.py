@@ -401,7 +401,12 @@ DEVICE_ENDED_VERSION = tuple(int(part) for part in DEVICE_ENDED_VERSION_LABEL.sp
 #          write, delete, or view audit rows of such rules. No migration.
 HOUSEHOLD_RULES_VERSION_LABEL = "0.137.0"
 HOUSEHOLD_RULES_VERSION = tuple(int(part) for part in HOUSEHOLD_RULES_VERSION_LABEL.split("."))
-CONTRACT_VERSION = HOUSEHOLD_RULES_VERSION_LABEL
+# 0.138.0: ``in_transit`` on GET /api/budget/analytics/money and on forecast.savings of the monthly budget (#758): transfers
+#          between own accounts whose second side hasn't been read yet. after_cards, left_now and spare include them for
+#          every version. Negotiated via X-Hestia-Contract-Version. No migration.
+IN_TRANSIT_VERSION_LABEL = "0.138.0"
+IN_TRANSIT_VERSION = tuple(int(part) for part in IN_TRANSIT_VERSION_LABEL.split("."))
+CONTRACT_VERSION = IN_TRANSIT_VERSION_LABEL
 _HOUSEHOLD_RULES_NOTE = (
     f" From {HOUSEHOLD_RULES_VERSION_LABEL}, rules that read whole-household presence "
     "(trigger or condition type household) also require alarm.view.")
@@ -4431,6 +4436,10 @@ class BudgetAnalyticsMonthForecastHolder(BudgetAnalyticsMonthForecastSpare):
 class BudgetAnalyticsMonthForecastSavings(BudgetAnalyticsMonthForecastSpare):
     status: Annotated[Literal["available", "partial"], Field(
         description="partial: a balance is out of date, or an amount is unknown.")]
+    in_transit: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        default=None, json_schema_extra=_OMIT, description=(
+            "The part of left_now that is still on the way between own accounts. "
+            f"Omitted before {IN_TRANSIT_VERSION_LABEL}."))] = None
     holders: Annotated[list[BudgetAnalyticsMonthForecastHolder], Field(
         description="The same by holder, adding up to the total. Everyday spending is divided by whose accounts it "
                     "left. Empty while no account has a holder.")]
@@ -4649,7 +4658,12 @@ class BudgetAnalyticsMoneyTotal(BaseModel):
         description="Accounts of the kind other, or without a confirmed kind.")]
     card_debt: BudgetAnalyticsMonthlyBudgetMoney
     after_cards: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
-        description="current minus card_debt. Null if a current account or a card of this currency is unknown.")]
+        description="current minus card_debt, plus money on the way to a current account. Null if a current account or a card of this currency is unknown.")]
+    in_transit: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        default=None, json_schema_extra=_OMIT, description=(
+            "Money on the way from another own account to a current account, which no balance contains yet. Part of "
+            "after_cards and left_now, but not of current. By holder, it belongs to the account that it is going to. "
+            f"Omitted before {IN_TRANSIT_VERSION_LABEL}."))] = None
     for_later: BudgetAnalyticsMonthlyBudgetMoney
     left_now: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
         description="after_cards minus for_later: what is left for the rest of this month and for saving. Null when "
@@ -4662,6 +4676,19 @@ class BudgetAnalyticsMoneyHolder(BaseModel):
     model_config = _READ
     holder: Annotated[BudgetAccountHolder | None, Field(description="Null: the accounts without a holder.")]
     totals: list[BudgetAnalyticsMoneyTotal]
+
+
+class BudgetAnalyticsMoneyInTransit(BaseModel):
+    """A transfer that left one of the accounts and that the bank of the other one hasn't shown yet."""
+    model_config = _READ
+    from_account_id: str
+    to_account_id: str
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+    amount: BudgetAnalyticsMonthlyBudgetMoney
+    date: Annotated[str, Field(description="The day on which it was booked on the first account.")]
+    counted: Annotated[bool, Field(
+        description="Whether in_transit of the totals contains it. False if it goes to savings or a card, left more "
+                    "than five days ago, or may already be in the balance.")]
 
 
 class BudgetAnalyticsMoney(BaseModel):
@@ -4677,6 +4704,10 @@ class BudgetAnalyticsMoney(BaseModel):
         default=None, json_schema_extra=_OMIT, description=(
             "Joint accounts first, then people, then accounts without a holder. Empty while no account has one. "
             f"Omitted before {ACCOUNT_HOLDER_VERSION_LABEL}."))] = None
+    in_transit: Annotated[list[BudgetAnalyticsMoneyInTransit], Field(
+        default=None, json_schema_extra=_OMIT, description=(
+            "Transfers of the last 14 days between own accounts without their second side, the oldest first. "
+            f"Omitted before {IN_TRANSIT_VERSION_LABEL}."))] = None
 
 
 class BudgetAnalyticsMoneyFlowLine(BaseModel):

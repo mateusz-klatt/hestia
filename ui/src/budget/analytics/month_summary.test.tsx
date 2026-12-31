@@ -71,6 +71,15 @@ const lines = (title: string) => [...tile(title).querySelectorAll("dt")]
   .map((term) => [textOf(term), textOf(term.nextElementSibling)]);
 
 describe("MonthSummary", () => {
+  it("says how much of what is left is still on the way between own accounts", async () => {
+    const savings = { status: "available", left_now: "1700", still_to_pay: "800", spare: "900", holders: [] } as const;
+    await showForecast({ savings: { ...savings, holders: [], in_transit: "600" } });
+    expect(lines("You can move to savings")[0]).toEqual(
+      ["Left without next month's income (On the way between own accounts: 600.00 PLN)", "1,700.00 PLN"]);
+    await showForecast({ savings: { ...savings, holders: [], in_transit: "0" } });
+    expect(lines("You can move to savings")[0]).toEqual(["Left without next month's income", "1,700.00 PLN"]);
+  });
+
   it("answers what is left, how the month ends and what can go to savings", async () => {
     await show(monthlyBudgetOf());
     expect(titles()).toEqual(["Remaining now", "Forecast for the month end", "You can move to savings"]);

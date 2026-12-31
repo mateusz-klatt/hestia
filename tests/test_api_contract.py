@@ -62,6 +62,16 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.138.0 (#758): money on the way between own accounts.
+        for name in ("BudgetAnalyticsMoney", "BudgetAnalyticsMoneyTotal", "BudgetAnalyticsMonthForecastSavings"):
+            self.assertNotIn("in_transit", schemas[name]["required"])
+            added = schemas[name]["properties"].pop("in_transit")
+            self.assertIn(api_contract.IN_TRANSIT_VERSION_LABEL, added["description"])
+            self.assertNotIn("default", added)
+        del schemas["BudgetAnalyticsMoneyInTransit"]
+        after_cards = schemas["BudgetAnalyticsMoneyTotal"]["properties"]["after_cards"]  # Only the text changed.
+        self.assertIn("card_debt, plus money on the way to a current account.", after_cards["description"])
+        after_cards["description"] = after_cards["description"].replace(", plus money on the way to a current account", "")
         # 0.137.0 (#747): whole-household presence automation trigger, condition, vocab lists, and alarm.view gating.
         household_label = api_contract.HOUSEHOLD_RULES_VERSION_LABEL
         del schemas["TriggerHousehold"], schemas["HouseholdCondition"]

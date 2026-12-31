@@ -1596,6 +1596,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "قدیمی",
   "budget.money.partial": "ناقص",
   "budget.money.countsFor": "منظور برای {month}",
+  "budget.money.inTransit": "در راه میان حساب‌های خودتان",
+  "budget.money.inTransitNotCounted": "{amount} در {date} به حساب دیگر شما فرستاده شده است: هنوز آنجا دیده نمی‌شود و اینجا حساب نشده است.",
   "budget.money.leftNow": "مانده بدون درآمد ماه آینده",
   "budget.money.leftUnknown": "نامشخص: ماندهٔ حساب، سقف کارت یا فهرست به‌روز تراکنش‌ها موجود نیست",
   "budget.money.afterCards": "موجودی فعلی پس از کسر بدهی کارت‌ها",

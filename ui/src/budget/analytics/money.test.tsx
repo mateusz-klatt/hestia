@@ -79,6 +79,17 @@ describe("MoneyPanel", () => {
       + "Current accounts90.00 PLNCard debt40.00 PLNIncome for the next month60.00 PLNSavings90.00 PLNOther accounts5.00 PLN");
   });
 
+  it("shows the money on the way between own accounts and says which transfers aren't counted", async () => {
+    const transfer = { from_account_id: "a", to_account_id: "b", currency: "PLN", date: "2026-12-18" };
+    await show(ok({ ...moneyOf([account()], [total({ in_transit: "600", after_cards: "690", left_now: "690" })]),
+      in_transit: [{ ...transfer, amount: "600", counted: true }, { ...transfer, amount: "25", counted: false }] }));
+    expect(host.querySelector("dl")?.textContent).toBe("Left without next month's income690.00 PLN"
+      + "Current accounts90.00 PLNOn the way between own accounts600.00 PLN");
+    const notes = [...host.querySelectorAll("p")].map((item) => item.textContent).filter((item) => item.includes("sent on"));
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatch(/^25\.00 PLN sent on .*Dec.* to your other account: not shown there yet and not counted here\.$/);
+  });
+
   it("says when a total is incomplete, hides empty tables, and hides the panel when empty or unsupported", async () => {
     await show(ok(moneyOf([], [total({ status: "partial", after_cards: null, left_now: null })])));
     expect(host.textContent).toContain("Incomplete");

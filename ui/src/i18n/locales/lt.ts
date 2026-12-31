@@ -1596,6 +1596,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Pasenę",
   "budget.money.partial": "Neišsamu",
   "budget.money.countsFor": "skaičiuojama už {month}",
+  "budget.money.inTransit": "Pakeliui tarp savų sąskaitų",
+  "budget.money.inTransitNotCounted": "{amount} išsiųsta {date} į kitą jūsų sąskaitą: ten dar nematyti ir čia neįskaičiuota.",
   "budget.money.leftNow": "Likutis be kito mėnesio pajamų",
   "budget.money.leftUnknown": "Nežinoma: trūksta sąskaitos likučio, kortelės limito arba atnaujinto operacijų sąrašo",
   "budget.money.afterCards": "Dabartinis likutis atskaičius kortelių skolas",

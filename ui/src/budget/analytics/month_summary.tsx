@@ -166,7 +166,7 @@ function SavingsTile({ savings, rentCovers, currency, locale }: {
   savings: AnalyticsMonthForecastSavings; rentCovers: boolean; currency: string; locale: string;
 }) {
   const money = (amount: string) => formatAmount(amount, currency, locale);
-  const { spare, left_now: leftNow } = savings;
+  const { spare, left_now: leftNow, in_transit: inTransit = "0" } = savings;
   const missing = isMissing(spare);
   // Below a title about missing money, a plus marks what somebody has to spare.
   const share = (amount: string) => `${missing && isPositiveDecimal(amount) ? "+" : ""}${money(amount)}`;
@@ -177,7 +177,17 @@ function SavingsTile({ savings, rentCovers, currency, locale }: {
         ? <p className="budget-muted">{t("budget.money.leftUnknown")}</p>
         : <Headline amount={missing ? opposite(spare) : spare} alarm={missing} currency={currency} locale={locale} />}
       <dl>
-        {leftNow === null ? null : <><dt>{t("budget.money.leftNow")}</dt><dd>{money(leftNow)}</dd></>}
+        {leftNow === null ? null : (
+          <>
+            <dt>
+              {t("budget.money.leftNow")}
+              {isZero(inTransit) ? null : (
+                <small className="budget-muted"> ({t("budget.money.inTransit")}: {money(inTransit)})</small>
+              )}
+            </dt>
+            <dd>{money(leftNow)}</dd>
+          </>
+        )}
         <dt>
           {t("budget.monthBudget.stillToPay")}
           {rentCovers ? <small className="budget-muted"> ({t("budget.monthBudget.alsoCoveredByRent")})</small> : null}
