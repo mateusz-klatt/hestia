@@ -1596,6 +1596,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Neactualizat",
   "budget.money.partial": "Incomplet",
   "budget.money.countsFor": "contează pentru {month}",
+  "budget.money.inTransit": "În drum între conturile proprii",
+  "budget.money.inTransitNotCounted": "{amount} trimiși pe {date} în alt cont al dvs.: încă nu apar acolo și nu sunt incluși aici.",
   "budget.money.leftNow": "Rămas fără veniturile pentru luna viitoare",
   "budget.money.leftUnknown": "Necunoscut: lipsește soldul unui cont, limita unui card sau lista actualizată de tranzacții",
   "budget.money.afterCards": "Soldul curent după scăderea datoriilor la carduri",

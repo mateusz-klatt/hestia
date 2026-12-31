@@ -1597,6 +1597,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Kedaluwarsa",
   "budget.money.partial": "Tidak lengkap",
   "budget.money.countsFor": "dihitung untuk {month}",
+  "budget.money.inTransit": "Dalam perjalanan antar rekening sendiri",
+  "budget.money.inTransitNotCounted": "{amount} dikirim pada {date} ke rekening Anda yang lain: belum terlihat di sana dan tidak dihitung di sini.",
   "budget.money.leftNow": "Sisa tanpa pemasukan bulan depan",
   "budget.money.leftUnknown": "Tidak diketahui: saldo rekening, batas kartu, atau daftar transaksi terbaru belum lengkap",
   "budget.money.afterCards": "Saldo saat ini setelah dikurangi utang kartu",

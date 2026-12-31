@@ -1595,6 +1595,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Obsolète",
   "budget.money.partial": "Incomplet",
   "budget.money.countsFor": "compte pour {month}",
+  "budget.money.inTransit": "En transit entre vos comptes",
+  "budget.money.inTransitNotCounted": "{amount} envoyés le {date} vers un autre de vos comptes : pas encore visibles là-bas et non comptés ici.",
   "budget.money.leftNow": "Reste hors revenus du mois prochain",
   "budget.money.leftUnknown": "Inconnu : il manque un solde de compte, un plafond de carte ou une liste de transactions à jour",
   "budget.money.afterCards": "Solde actuel après déduction des dettes sur cartes",

@@ -1596,6 +1596,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Imepitwa na wakati",
   "budget.money.partial": "Haijakamilika",
   "budget.money.countsFor": "inahesabiwa kwa {month}",
+  "budget.money.inTransit": "Njiani kati ya akaunti zako",
+  "budget.money.inTransitNotCounted": "{amount} zilizotumwa {date} kwenye akaunti yako nyingine: bado hazionekani huko na hazijahesabiwa hapa.",
   "budget.money.leftNow": "Kilichobaki bila mapato ya mwezi ujao",
   "budget.money.leftUnknown": "Haijulikani: salio la akaunti, kikomo cha kadi au orodha mpya ya miamala inakosekana",
   "budget.money.afterCards": "Salio la sasa baada ya kutoa deni la kadi",

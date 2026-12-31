@@ -20,6 +20,7 @@ from .config import BudgetConfigError
 from .store import BudgetStoreError, parse_credit_limit, parse_ledger_coverage
 
 _ZERO = "0"
+_TRANSIT_FIELDS = ("from_account_id", "to_account_id", "currency", "amount", "date")
 _TOTAL_KINDS = {"current": "current", "savings": "savings"}
 _SPENDING_KINDS = {"current", "credit_card"}
 
@@ -260,11 +261,32 @@ def _later(row, period, *, ledger_ready):
     return later, month._sub_money(row["available"], later)
 
 
-def _totals(accounts, affected):
+def _in_transit(items, accounts):
+    """The transfers on the way with ``counted``: whether they belong to what is left on the current accounts."""
+    rows = {row["account_id"]: row for row in accounts}
+    result = []
+    for item in items:
+        receiver = rows[item["to_account_id"]]
+        result.append({
+            **{field: item[field] for field in _TRANSIT_FIELDS},
+            # Money for savings is put aside, and a repayment may already show in what a card has available.
+            "counted": (item["countable"] and receiver["kind"] == "current" and receiver["available"] is not None
+                        and receiver["currency"] == item["currency"] and not _may_contain(receiver, item["amount"]))})
+    return result
+
+
+def _may_contain(row, amount):
+    """More is available than is booked, so the bank may have announced ``amount`` before booking it."""
+    return row["booked"] is not None and core.compare_money(
+        month._sub_money(row["available"], row["booked"]), amount) >= 0
+
+
+def _totals(accounts, affected, in_transit):
     """Sums by currency. ``after_cards`` needs every current account and card of that currency."""
     unknown_currency = any(not affected[row["account_id"]] for row in accounts)
     unknown_spending = any(not affected[row["account_id"]] and row["kind"] in _SPENDING_KINDS for row in accounts)
     currencies = sorted({currency for values in affected.values() for currency in values})
+    own = {row["account_id"] for row in accounts}
     result = []
     for currency in currencies:
         sums, missing = {"current": [], "savings": [], "other": [], "card_debt": [], "for_later": []}, set()
@@ -288,10 +310,15 @@ def _totals(accounts, affected):
                 partial = partial or row["status"] != "available"
         total = {field: month._sum_money_checked(values) for field, values in sums.items()}
         complete = not unknown_spending and not missing & {"current", "card_debt"}
-        after_cards = month._sub_money(total["current"], total["card_debt"]) if complete else None
+        # The money belongs to the account that it is going to.
+        coming = month._sum_money_checked([item["amount"] for item in in_transit if item["counted"]
+                                           and item["currency"] == currency and item["to_account_id"] in own])
+        after_cards = (month._sub_money(month._add_money(total["current"], coming), total["card_debt"])
+                       if complete else None)
         left_now = (None if after_cards is None or "for_later" in missing
                     else month._sub_money(after_cards, total["for_later"]))
         result.append({"currency": currency, "status": "partial" if partial else "available", **total,
+                       "in_transit": coming,
                        "after_cards": after_cards, "left_now": left_now})
     return result
 
@@ -303,7 +330,7 @@ def holder_key(holder):
     return (0, "") if holder["kind"] == JOINT else (1, holder["name"].casefold())
 
 
-def _by_holder(accounts, affected):
+def _by_holder(accounts, affected, in_transit):
     """The same totals for each holder, in the order of ``holder_key``."""
     if not any(row["holder"] is not None for row in accounts):
         return []
@@ -312,13 +339,16 @@ def _by_holder(accounts, affected):
         groups[holder_key(row["holder"])].append(row)
     return [
         {"holder": rows[0]["holder"],
-         "totals": _totals(rows, {row["account_id"]: affected[row["account_id"]] for row in rows})}
+         "totals": _totals(rows, {row["account_id"]: affected[row["account_id"]] for row in rows}, in_transit)}
         for _, rows in sorted(groups.items())
     ]
 
 
-def evaluate_money(*, evaluated_at, accounts, transactions, categories, settings):
-    """Accounts, totals and incomes at one moment, for the current budget month in Europe/Warsaw."""
+def evaluate_money(*, evaluated_at, accounts, transactions, categories, settings, in_transit=()):
+    """Accounts, totals and incomes at one moment, for the current budget month in Europe/Warsaw.
+
+    ``in_transit`` are the transfers between these accounts that ``in_transit.find`` has found.
+    """
     evaluated_at = month._validate_timestamp(evaluated_at)
     evaluation_date, period = month.warsaw_date(evaluated_at)
     names = {row["id"]: row["name"] for row in categories}
@@ -347,10 +377,11 @@ def evaluate_money(*, evaluated_at, accounts, transactions, categories, settings
         row["for_later"], row["left_now"] = _later(row, period, ledger_ready=ledger_ready)
         rows.append(row)
         affected[row["account_id"]] = currencies
+    transit = _in_transit(in_transit, rows)
     window = None
     if settings is not None:
         start, end = month._income_window(period, settings.income_window_start_day)
         window = {"start": start, "end": end, "start_day": settings.income_window_start_day}
     return {"evaluated_at": evaluated_at, "evaluation_date": evaluation_date, "period": period,
-            "income_window": window, "accounts": rows, "totals": _totals(rows, affected),
-            "holders": _by_holder(rows, affected)}
+            "income_window": window, "accounts": rows, "totals": _totals(rows, affected, transit),
+            "holders": _by_holder(rows, affected, transit), "in_transit": transit}

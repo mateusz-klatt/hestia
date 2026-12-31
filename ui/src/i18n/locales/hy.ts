@@ -1597,6 +1597,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Հնացած",
   "budget.money.partial": "Թերի",
   "budget.money.countsFor": "հաշվվում է {month}-ի համար",
+  "budget.money.inTransit": "Ճանապարհին՝ սեփական հաշիվների միջև",
+  "budget.money.inTransitNotCounted": "{amount} ուղարկվել է {date}-ին ձեր մյուս հաշվին. այնտեղ դեռ չի երևում և այստեղ հաշվարկված չէ։",
   "budget.money.leftNow": "Մնացորդն առանց հաջորդ ամսվա եկամտի",
   "budget.money.leftUnknown": "Անհայտ է․ բացակայում է հաշվի մնացորդը, քարտի սահմանաչափը կամ գործարքների թարմ ցանկը",
   "budget.money.afterCards": "Ընթացիկ մնացորդը՝ քարտերի պարտքը հանելուց հետո",

@@ -1596,6 +1596,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Úrelt",
   "budget.money.partial": "Ófullkomið",
   "budget.money.countsFor": "telst með {month}",
+  "budget.money.inTransit": "Á leiðinni á milli eigin reikninga",
+  "budget.money.inTransitNotCounted": "{amount} sent {date} á annan reikning þinn: sést ekki þar enn og er ekki talið með hér.",
   "budget.money.leftNow": "Eftir án tekna næsta mánaðar",
   "budget.money.leftUnknown": "Óþekkt: vantar reikningsstöðu, kortamörk eða uppfærðan færslulista",
   "budget.money.afterCards": "Núverandi staða eftir frádrátt kortaskulda",

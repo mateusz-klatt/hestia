@@ -1596,6 +1596,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Utdatert",
   "budget.money.partial": "Ufullstendig",
   "budget.money.countsFor": "teller for {month}",
+  "budget.money.inTransit": "På vei mellom egne kontoer",
+  "budget.money.inTransitNotCounted": "{amount} sendt {date} til en annen av kontoene dine: vises ikke der ennå og er ikke regnet med her.",
   "budget.money.leftNow": "Igjen uten neste måneds inntekt",
   "budget.money.leftUnknown": "Ukjent: kontosaldo, kortgrense eller oppdatert transaksjonsliste mangler",
   "budget.money.afterCards": "Saldo nå etter fradrag for kortgjeld",

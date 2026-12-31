@@ -163,7 +163,7 @@ class EverydayTests(ForecastCase):
         self.assertEqual((result["status"], result["budget"], result["expected_income"], result["runs_out_on"]),
                          ("within_budget", "8000", "0", None))
         self.assertEqual(result["savings"], {"status": "available", "left_now": "5000", "still_to_pay": "2400",
-                                             "spare": "2600", "holders": []})
+                                             "spare": "2600", "in_transit": "0", "holders": []})
         days = {day["date"]: (day["before"], day["after"]) for day in result["days"]}
         self.assertEqual(days["2026-11-10"], ("2600", "2600"))
         self.assertEqual(days["2026-11-19"], ("3500", "3500"))

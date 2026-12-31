@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import threading
+from itertools import chain
 
 from aiohttp import web
 from sqlalchemy import select
@@ -443,6 +444,8 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                         query["include_month_result"] = True
                     if version >= api_contract.INCOME_MONTH_VERSION:
                         query["include_income_suggestions"] = True
+                    if version >= api_contract.IN_TRANSIT_VERSION:
+                        query["include_in_transit"] = True
                 elif operation in ("mortgages", "forecast"):
                     query = {**query, "include_match_references": version >= _MORTGAGE_REFERENCES_VERSION}
                     if operation == "mortgages":
@@ -454,6 +457,10 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                 actor, device_id = api.request_actor(request, owner)
                 result = await asyncio.to_thread(_read, owner, operation, query, secret,
                                                  actor=actor, device_id=device_id)
+                if operation == _MONEY_OP and version < api_contract.IN_TRANSIT_VERSION:
+                    del result["in_transit"]
+                    for total in chain(result["totals"], *(group["totals"] for group in result["holders"])):
+                        del total["in_transit"]
                 if operation == _MONEY_OP and version < api_contract.ACCOUNT_HOLDER_VERSION:
                     result.pop("holders", None)
                     result["accounts"] = [api._without_account_holder(account) for account in result["accounts"]]

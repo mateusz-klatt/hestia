@@ -1596,6 +1596,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Elavult",
   "budget.money.partial": "Hiányos",
   "budget.money.countsFor": "ide számít: {month}",
+  "budget.money.inTransit": "Úton a saját számlák között",
+  "budget.money.inTransitNotCounted": "{amount} elküldve ekkor: {date}, egy másik saját számlára: ott még nem látszik, és itt nincs beleszámítva.",
   "budget.money.leftNow": "Maradék a következő havi bevétel nélkül",
   "budget.money.leftUnknown": "Ismeretlen: hiányzik egy számlaegyenleg, kártyalimit vagy naprakész tranzakciólista",
   "budget.money.afterCards": "Aktuális egyenleg a kártyatartozás levonása után",

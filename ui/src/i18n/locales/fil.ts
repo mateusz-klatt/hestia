@@ -1597,6 +1597,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Luma na",
   "budget.money.partial": "Hindi kumpleto",
   "budget.money.countsFor": "kabilang sa {month}",
+  "budget.money.inTransit": "Papunta pa lang sa isa pang sariling account",
+  "budget.money.inTransitNotCounted": "{amount} na ipinadala noong {date} sa isa mo pang account: hindi pa makikita roon at hindi binilang dito.",
   "budget.money.leftNow": "Natitira nang wala ang kita sa susunod na buwan",
   "budget.money.leftUnknown": "Hindi alam: kulang ang balanse ng account, limit ng card, o updated na listahan ng transaksyon",
   "budget.money.afterCards": "Kasalukuyang balanse pagkatapos ibawas ang utang sa mga card",

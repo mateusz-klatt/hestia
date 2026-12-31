@@ -42,6 +42,7 @@ from . import loans as loans_mod
 from . import money as money_mod
 from . import money_flow as money_flow_mod
 from . import month_budget as month_budget_mod
+from . import in_transit as in_transit_mod
 from . import month_forecast as month_forecast_mod
 from . import month_result as month_result_mod
 from . import owner_inbox as inbox_mod
@@ -326,6 +327,14 @@ def _text_digest(value: str) -> bytes:
 
 def _fresh_transfer():
     return {"status": "none", "decision_id": None, "candidate_count": 0, "ambiguous": False}
+
+
+def _in_transit(owner, snapshot, accounts, evaluated_at):
+    """The transfers between the owner's accounts whose second side hasn't been read yet (#758)."""
+    return in_transit_mod.find(
+        owner=owner, today=month_budget_mod.warsaw_date(evaluated_at)[0], accounts=accounts,
+        known_accounts=snapshot["accounts"], identities=snapshot["identities"], transfers=snapshot["_transfers"],
+        transactions=snapshot["transactions"])
 
 
 def _row_stamps(row, sidecar, ann_row):
@@ -1971,7 +1980,8 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             schedules=_mortgage_models(owner, self._forecast_schedules(session, owner, key_context)),
             account_timestamps=self._forecast_account_timestamps(session, owner), accounts=accounts,
             money=money_mod.evaluate_money(evaluated_at=evaluated_at, accounts=accounts, transactions=income,
-                                           categories=snapshot["categories"], settings=settings),
+                                           categories=snapshot["categories"], settings=settings,
+                                           in_transit=_in_transit(owner, snapshot, accounts, evaluated_at)),
             mortgage_category_id=None if settings.pass_through is None else settings.pass_through.mortgage_category_id,
             closed_accounts=self._closed_accounts(session, owner),
             reference_secret=None if key_context is None else key_context[0],
@@ -2003,7 +2013,8 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
 
     def _evaluate_monthly_budget_snapshot(self, owner, *, period, currency, evaluator, include_pass_through_evidence,
                                           include_expected_rent_pass_through=False, include_forecast=False,
-                                          include_month_result=False, include_income_suggestions=False):
+                                          include_month_result=False, include_income_suggestions=False,
+                                          include_in_transit=False):
         key_context = self._rule_key_context(required=False) if include_forecast else None
         try:
             with _read_lock, self._read(owner) as session:
@@ -2047,7 +2058,9 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     month_result=month_result, include_income_suggestions=include_income_suggestions,
                 )
                 if include_forecast:
-                    result.get("budget", result).setdefault("forecast", None)
+                    shown = result.get("budget", result).setdefault("forecast", None)
+                    if not include_in_transit and shown is not None and shown["savings"] is not None:
+                        del shown["savings"]["in_transit"]
                 return result
         except month_budget_mod.MonthInputError:
             raise AnalyticsError() from None
@@ -2062,7 +2075,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
 
     def monthly_budget(self, owner, *, period=None, currency=None, include_pass_through_evidence=False,
                        include_expected_rent_pass_through=False, include_forecast=False, include_month_result=False,
-                       include_income_suggestions=False):
+                       include_income_suggestions=False, include_in_transit=False):
         """Evaluate owner-private monthly budget dashboard in one read-only SQLite snapshot."""
         period, currency = _monthly_budget_query(period, currency)
         return self._evaluate_monthly_budget_snapshot(
@@ -2070,11 +2083,13 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             include_pass_through_evidence=include_pass_through_evidence,
             include_expected_rent_pass_through=include_expected_rent_pass_through, include_forecast=include_forecast,
             include_month_result=include_month_result, include_income_suggestions=include_income_suggestions,
+            include_in_transit=include_in_transit,
         )
 
     def monthly_budget_charts(self, owner, *, period=None, currency=None, history=None, include_pass_through_evidence=False,
                               include_expected_rent_pass_through=False, include_forecast=False,
-                              include_month_result=False, include_income_suggestions=False):
+                              include_month_result=False, include_income_suggestions=False,
+                              include_in_transit=False):
         """Evaluate owner-private monthly budget dashboard and chart series in one read-only SQLite snapshot."""
         period, currency, history_months = _monthly_budget_charts_query(period, currency, history)
         return self._evaluate_monthly_budget_snapshot(
@@ -2085,6 +2100,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             include_pass_through_evidence=include_pass_through_evidence,
             include_expected_rent_pass_through=include_expected_rent_pass_through, include_forecast=include_forecast,
             include_month_result=include_month_result, include_income_suggestions=include_income_suggestions,
+            include_in_transit=include_in_transit,
         )
 
     _ANY = object()
@@ -2190,7 +2206,8 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 accounts = self._money_accounts(session, owner)
                 return money_mod.evaluate_money(
                     evaluated_at=evaluated_at, accounts=accounts, transactions=snapshot["transactions"],
-                    categories=snapshot["categories"], settings=None if configs is None else configs.get(owner))
+                    categories=snapshot["categories"], settings=None if configs is None else configs.get(owner),
+                    in_transit=_in_transit(owner, snapshot, accounts, evaluated_at))
         except month_budget_mod.MonthLimitError:
             raise AnalyticsError(_LIMIT_ERROR, 413) from None
         except month_budget_mod.MonthDataError:
@@ -2272,6 +2289,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 )
                 hints = _forecast_recurring(cutoff_snapshot)
                 closed_accounts = self._closed_accounts(session, owner)
+                in_transit = _in_transit(owner, snapshot, accounts, evaluated_at)
             projected_hints = month_forecast_mod.without_closed_series(
                 hints, cutoff_snapshot["transactions"], closed_accounts)
             baselines, estimator, conflicts = (
@@ -2292,7 +2310,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 hints=projected_hints,
                 snapshot_digest=snapshot["digest"], schedules_version=schedules_version,
                 identities=snapshot["identities"], transfers=snapshot["_transfers"],
-                scan_limited=snapshot["_scan_limited"],
+                scan_limited=snapshot["_scan_limited"], in_transit=in_transit,
                 baselines=baselines, baseline_estimator=estimator, baseline_conflicts=conflicts,
                 reference_secret=None if key_context is None else key_context[0],
                 **parsed,

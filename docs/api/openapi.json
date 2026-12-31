@@ -4904,6 +4904,14 @@
             "title": "Holders",
             "type": "array"
           },
+          "in_transit": {
+            "description": "Transfers of the last 14 days between own accounts without their second side, the oldest first. Omitted before 0.138.0.",
+            "items": {
+              "$ref": "#/components/schemas/BudgetAnalyticsMoneyInTransit"
+            },
+            "title": "In Transit",
+            "type": "array"
+          },
           "income_window": {
             "anyOf": [
               {
@@ -5664,6 +5672,49 @@
         "title": "BudgetAnalyticsMoneyHolder",
         "type": "object"
       },
+      "BudgetAnalyticsMoneyInTransit": {
+        "description": "A transfer that left one of the accounts and that the bank of the other one hasn't shown yet.",
+        "properties": {
+          "amount": {
+            "maxLength": 192,
+            "title": "Amount",
+            "type": "string"
+          },
+          "counted": {
+            "description": "Whether in_transit of the totals contains it. False if it goes to savings or a card, left more than five days ago, or may already be in the balance.",
+            "title": "Counted",
+            "type": "boolean"
+          },
+          "currency": {
+            "pattern": "^[A-Z]{3}$",
+            "title": "Currency",
+            "type": "string"
+          },
+          "date": {
+            "description": "The day on which it was booked on the first account.",
+            "title": "Date",
+            "type": "string"
+          },
+          "from_account_id": {
+            "title": "From Account Id",
+            "type": "string"
+          },
+          "to_account_id": {
+            "title": "To Account Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "from_account_id",
+          "to_account_id",
+          "currency",
+          "amount",
+          "date",
+          "counted"
+        ],
+        "title": "BudgetAnalyticsMoneyInTransit",
+        "type": "object"
+      },
       "BudgetAnalyticsMoneyIncome": {
         "description": "What came in, never what is left of it: money cannot be traced inside an account.",
         "properties": {
@@ -5733,7 +5784,7 @@
                 "type": "null"
               }
             ],
-            "description": "current minus card_debt. Null if a current account or a card of this currency is unknown.",
+            "description": "current minus card_debt, plus money on the way to a current account. Null if a current account or a card of this currency is unknown.",
             "title": "After Cards"
           },
           "card_debt": {
@@ -5754,6 +5805,12 @@
           "for_later": {
             "maxLength": 192,
             "title": "For Later",
+            "type": "string"
+          },
+          "in_transit": {
+            "description": "Money on the way from another own account to a current account, which no balance contains yet. Part of after_cards and left_now, but not of current. By holder, it belongs to the account that it is going to. Omitted before 0.138.0.",
+            "maxLength": 192,
+            "title": "In Transit",
             "type": "string"
           },
           "left_now": {
@@ -6183,6 +6240,12 @@
             },
             "title": "Holders",
             "type": "array"
+          },
+          "in_transit": {
+            "description": "The part of left_now that is still on the way between own accounts. Omitted before 0.138.0.",
+            "maxLength": 192,
+            "title": "In Transit",
+            "type": "string"
           },
           "left_now": {
             "anyOf": [
@@ -24795,7 +24858,7 @@
   "info": {
     "description": "Local cloud-free smart-home control API. Generated from hestia/api_contract.py \u2014 do not edit by hand; run `python -m hestia.api_contract`.\n\nThe authentication middleware returns 503 and keeps the login if a database failure prevents it from checking credentials or route permissions. The error is `alarm_unavailable` on alarm routes, `budget_unavailable` on budget routes, and `auth_unavailable` elsewhere. Routes under `/api/auth/` use AuthError, calendar routes use CalendarError, and other routes use the usual JSON object with `ok: false` and an `error` string.",
     "title": "hestia API",
-    "version": "0.137.0"
+    "version": "0.138.0"
   },
   "openapi": "3.1.0",
   "paths": {

@@ -1596,6 +1596,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "غير محدّث",
   "budget.money.partial": "غير مكتمل",
   "budget.money.countsFor": "يُحتسب لشهر {month}",
+  "budget.money.inTransit": "في الطريق بين حساباتك",
+  "budget.money.inTransitNotCounted": "{amount} أُرسلت في {date} إلى حساب آخر لك: لم تظهر هناك بعد وغير محتسبة هنا.",
   "budget.money.leftNow": "المتبقي دون دخل الشهر المقبل",
   "budget.money.leftUnknown": "غير معروف: ينقص رصيد حساب أو حد بطاقة أو قائمة معاملات محدّثة",
   "budget.money.afterCards": "الرصيد الحالي بعد خصم مديونية البطاقات",

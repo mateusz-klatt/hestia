@@ -1597,6 +1597,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "As dáta",
   "budget.money.partial": "Neamhiomlán",
   "budget.money.countsFor": "áirítear do {month}",
+  "budget.money.inTransit": "Ar an mbealach idir do chuntais féin",
+  "budget.money.inTransitNotCounted": "{amount} seolta ar {date} chuig cuntas eile leat: níl sé le feiceáil ansin fós agus níl sé san áireamh anseo.",
   "budget.money.leftNow": "Fágtha gan ioncam an chéad mhí eile",
   "budget.money.leftUnknown": "Anaithnid: tá iarmhéid cuntais, teorainn chárta nó liosta nuashonraithe idirbheart ar iarraidh",
   "budget.money.afterCards": "An t-iarmhéid reatha tar éis fiachas cártaí a bhaint",

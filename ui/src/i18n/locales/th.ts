@@ -1597,6 +1597,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "ข้อมูลเก่า",
   "budget.money.partial": "ไม่ครบถ้วน",
   "budget.money.countsFor": "นับเป็นของ {month}",
+  "budget.money.inTransit": "อยู่ระหว่างโอนระหว่างบัญชีของตนเอง",
+  "budget.money.inTransitNotCounted": "{amount} ที่ส่งเมื่อ {date} ไปยังอีกบัญชีของคุณ: ยังไม่แสดงที่นั่นและไม่ได้นับรวมที่นี่",
   "budget.money.leftNow": "คงเหลือโดยไม่รวมรายรับเดือนหน้า",
   "budget.money.leftUnknown": "ไม่ทราบ: ขาดยอดคงเหลือบัญชี วงเงินบัตร หรือรายการธุรกรรมล่าสุด",
   "budget.money.afterCards": "ยอดคงเหลือปัจจุบันหลังหักหนี้บัตร",

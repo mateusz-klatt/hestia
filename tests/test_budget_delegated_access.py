@@ -239,7 +239,8 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.grant("budget.view")
         holder = {"kind": "person", "name": "Example person"}
         BudgetStore(self.sessions).set_account_holder("owner", self.owner_account, holder, actor="operator")
-        for version in (None, api_contract.MONEY_VERSION_LABEL, api_contract.ACCOUNT_HOLDER_VERSION_LABEL):
+        for version in (None, api_contract.MONEY_VERSION_LABEL, api_contract.ACCOUNT_HOLDER_VERSION_LABEL,
+                        api_contract.IN_TRANSIT_VERSION_LABEL):
             with self.subTest(version=version):
                 member = self.cookie("member", version=version)
                 listed = await self.get(api.PREFIX + "/accounts", member)
@@ -253,7 +254,11 @@ class DelegatedBudgetHTTPTests(unittest.IsolatedAsyncioTestCase):
                 api_contract.BudgetAnalyticsMoney.model_validate(money)
                 money_account, = money["accounts"]
                 self.assertEqual(money_account["account_id"], self.owner_account)
-                if version == api_contract.ACCOUNT_HOLDER_VERSION_LABEL:
+                totals = [*money["totals"], *(row for group in money.get("holders", []) for row in group["totals"])]
+                self.assertTrue(totals)
+                for part in (money, *totals):
+                    self.assertEqual("in_transit" in part, version == api_contract.IN_TRANSIT_VERSION_LABEL)
+                if version in (api_contract.ACCOUNT_HOLDER_VERSION_LABEL, api_contract.IN_TRANSIT_VERSION_LABEL):
                     self.assertEqual(listed_account["holder"], holder)
                     self.assertEqual(money_account["holder"], holder)
                     self.assertEqual([group["holder"] for group in money["holders"]], [holder])

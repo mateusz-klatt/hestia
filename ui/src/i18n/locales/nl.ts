@@ -1595,6 +1595,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "Verouderd",
   "budget.money.partial": "Onvolledig",
   "budget.money.countsFor": "telt mee voor {month}",
+  "budget.money.inTransit": "Onderweg tussen eigen rekeningen",
+  "budget.money.inTransitNotCounted": "{amount} op {date} naar een andere eigen rekening gestuurd: daar nog niet te zien en hier niet meegeteld.",
   "budget.money.leftNow": "Over zonder inkomsten voor volgende maand",
   "budget.money.leftUnknown": "Onbekend: een rekeningsaldo, kaartlimiet of bijgewerkte transactielijst ontbreekt",
   "budget.money.afterCards": "Huidig saldo na aftrek van kaartschulden",

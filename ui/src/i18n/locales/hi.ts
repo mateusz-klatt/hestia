@@ -1597,6 +1597,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "पुराना",
   "budget.money.partial": "अधूरा",
   "budget.money.countsFor": "{month} में गिना जाता है",
+  "budget.money.inTransit": "अपने खातों के बीच रास्ते में",
+  "budget.money.inTransitNotCounted": "{date} को आपके दूसरे खाते में भेजे गए {amount}: वहाँ अभी नहीं दिख रहे और यहाँ गिने नहीं गए।",
   "budget.money.leftNow": "अगले महीने की आय के बिना शेष",
   "budget.money.leftUnknown": "अज्ञात: खाते की शेष राशि, कार्ड सीमा या अद्यतन लेनदेन सूची अनुपलब्ध है",
   "budget.money.afterCards": "कार्ड का बकाया घटाने के बाद की मौजूदा शेष राशि",

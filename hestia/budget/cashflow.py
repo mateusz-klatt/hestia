@@ -466,21 +466,25 @@ def _starting_and_freshness(
     pending_holds = _checked_sum(held_amounts)
     card_debt = _checked_sum(card_debts)
     for_later = _checked_sum(later_amounts) if has_current_in_currency and later_complete else None
-    after_cards = _checked_sub(current_available, card_debt) if current_complete and cards_complete else None
+    # Money on the way to a current account is on none of them yet, but it is there for the days to come.
+    in_transit = _ZERO if total_row is None else total_row["in_transit"]
+    on_hand = _checked_sum([current_available, in_transit])
+    after_cards = _checked_sub(on_hand, card_debt) if current_complete and cards_complete else None
     left_now = (
         _checked_sub(after_cards, for_later)
         if after_cards is not None and for_later is not None
         else None
     )
     starting_balance = (
-        _checked_sub(current_available, card_debt)
+        _checked_sub(on_hand, card_debt)
         if include_credit_card_debt
-        else current_available
+        else on_hand
     )
     starting_position = {
         "basis": "after_credit_card_debt" if include_credit_card_debt else "current_available",
         "starting_balance": starting_balance,
         "current_available": current_available,
+        "in_transit": in_transit,
         "savings_available": savings_available,
         "card_debt": card_debt,
         "card_debt_complete": cards_complete,
@@ -725,6 +729,7 @@ def evaluate_cashflow_projection(
     identities: Mapping[str, Sequence[Mapping]] | None = None,
     transfers: Sequence[Mapping] = (),
     scan_limited: bool = False,
+    in_transit: Sequence[Mapping] = (),
     baselines: Sequence[forecast_mod.CategoryBaseline] = (),
     baseline_estimator: str = "median",
     baseline_conflicts: Sequence[Mapping] = (),
@@ -749,7 +754,7 @@ def evaluate_cashflow_projection(
         )
         money_view = money_mod.evaluate_money(
             evaluated_at=validated_ts, accounts=accounts, transactions=filtered_txs,
-            categories=categories, settings=settings,
+            categories=categories, settings=settings, in_transit=in_transit,
         )
     except month.MonthLimitError:
         raise CashflowLimitError() from None

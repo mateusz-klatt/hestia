@@ -1597,6 +1597,8 @@ const messages: Partial<Messages> = {
   "budget.money.stale": "E vjetruar",
   "budget.money.partial": "E paplotë",
   "budget.money.countsFor": "llogaritet për {month}",
+  "budget.money.inTransit": "Në rrugë mes llogarive të veta",
+  "budget.money.inTransitNotCounted": "{amount} të dërguara më {date} në një llogari tjetër tuajën: ende nuk shfaqen atje dhe nuk llogariten këtu.",
   "budget.money.leftNow": "Mbetet pa të ardhurat e muajit tjetër",
   "budget.money.leftUnknown": "E panjohur: mungon gjendja e llogarisë, limiti i kartës ose lista e përditësuar e transaksioneve",
   "budget.money.afterCards": "Gjendja aktuale pas zbritjes së borxhit të kartave",
