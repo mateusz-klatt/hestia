@@ -2,6 +2,8 @@
 
 `.github/dependabot.yml` opens at most two pull requests per ecosystem, on a weekly schedule. Minor and patch updates are grouped. A library listed here is ignored for the next major (SQLAlchemy also ignores the 2.1 minor line) so Dependabot does not propose a bump this tree would reject.
 
+Minor and patch updates of Python and npm packages merge by themselves (`.github/workflows/dependabot-merge.yml`, `tools/dependabot_merge.py`) once the whole CI run and the SonarCloud quality gate are green. A person merges the rest: major updates, updates of GitHub Actions, and pull requests to which somebody has added a commit. A merge doesn't deploy anything.
+
 Versions below were checked on 2026-11-24.
 
 ## npm (`ui/`)

@@ -34,6 +34,7 @@ If `AGENTS.local.md` exists in the repository root, read it before anything else
   - CI checks (`.github/workflows/ci.yml`): `tests · 100% coverage · SonarCloud` (required by the `master` ruleset) and `ui · typecheck · lint · test · build`.
   - Quality Gate: `SonarCloud Code Analysis` Quality Gate passing (configured for >=80% new-code coverage and quality ratings) and GitHub Code Quality error-free; by stricter agent policy, also require `0` new Sonar issues and 100% coverage on new code.
   - Cross-family review: an `APPROVE` verdict from a reviewer whose model family differs from the implementer's.
+  - Exception: minor and patch updates by Dependabot merge by themselves after green CI and Quality Gate, without a review (`docs/DEPENDENCIES.md`).
 - **Merge command:** Squash merge pinned to the reviewed head SHA: `gh pr merge <N> --squash --match-head-commit <sha>`.
 - **Commit trailers & PR footers:** Follow recent `git log` conventions: end commit messages with `Co-Authored-By:` (and `Claude-Session:` when applicable), and keep PR descriptions concise (summary, contract/migration impact, verification).
 
