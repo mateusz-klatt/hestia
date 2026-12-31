@@ -1705,7 +1705,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "နေ့စဉ်ပျမ်းမျှတွင် အပြည့်မထည့်တွက်ထားသည်- {amount}",
   "budget.monthBudget.leftOutLimit": "{amount} ထက်ကျော်သော ဝယ်ယူမှုများနှင့် ငွေပြန်အမ်းမှုများကို နေ့စဉ်ပျမ်းမျှတွင် ထိုပမာဏအထိသာ ထည့်တွက်သည်။",
   "budget.monthBudget.leftOutLarge": "{amount} အဖြစ် ထည့်တွက်သည်",
-  "budget.monthBudget.leftOutBill": "လစဉ်ဘေလ်၊ ပုံသေပေးချေမှုများထဲတွင်",
   "budget.monthBudget.leftOutOneOff": "တစ်ကြိမ်သုံး",
   "budget.monthBudget.leftOutNoName": "အမည်မရှိ",
   "budget.monthBudget.fromBudget": "ဘတ်ဂျက်မှ {amount}",

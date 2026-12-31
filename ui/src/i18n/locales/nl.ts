@@ -1703,7 +1703,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Niet volledig meegeteld in het daggemiddelde: {amount}",
   "budget.monthBudget.leftOutLimit": "Aankopen en terugbetalingen boven {amount} tellen in het daggemiddelde maar tot dat bedrag mee.",
   "budget.monthBudget.leftOutLarge": "meegeteld als {amount}",
-  "budget.monthBudget.leftOutBill": "maandelijkse rekening, bij de vaste betalingen",
   "budget.monthBudget.leftOutOneOff": "eenmalig",
   "budget.monthBudget.leftOutNoName": "geen naam",
   "budget.monthBudget.fromBudget": "{amount} uit het budget",

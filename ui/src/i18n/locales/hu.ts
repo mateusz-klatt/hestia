@@ -1704,7 +1704,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Nem teljes egészében számít a napi átlagba: {amount}",
   "budget.monthBudget.leftOutLimit": "A {amount} feletti vásárlások és visszatérítések a napi átlagba csak eddig az összegig számítanak.",
   "budget.monthBudget.leftOutLarge": "{amount} összeggel számítva",
-  "budget.monthBudget.leftOutBill": "havi számla, az állandó fizetések között",
   "budget.monthBudget.leftOutOneOff": "egyszeri",
   "budget.monthBudget.leftOutNoName": "nincs név",
   "budget.monthBudget.fromBudget": "{amount} a költségvetésből",

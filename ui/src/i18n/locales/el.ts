@@ -1705,7 +1705,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Δεν υπολογίζονται πλήρως στον ημερήσιο μέσο όρο: {amount}",
   "budget.monthBudget.leftOutLimit": "Αγορές και επιστροφές πάνω από {amount} μετράνε στον ημερήσιο μέσο όρο μόνο έως αυτό το ποσό.",
   "budget.monthBudget.leftOutLarge": "υπολογίζεται ως {amount}",
-  "budget.monthBudget.leftOutBill": "μηνιαίος λογαριασμός, στις πάγιες πληρωμές",
   "budget.monthBudget.leftOutOneOff": "εφάπαξ",
   "budget.monthBudget.leftOutNoName": "χωρίς όνομα",
   "budget.monthBudget.fromBudget": "{amount} από τον προϋπολογισμό",

@@ -1704,7 +1704,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Günlük ortalamaya tamamı katılmayanlar: {amount}",
   "budget.monthBudget.leftOutLimit": "{amount} üzerindeki alışverişler ve iadeler günlük ortalamaya yalnızca bu tutara kadar katılır.",
   "budget.monthBudget.leftOutLarge": "{amount} olarak sayıldı",
-  "budget.monthBudget.leftOutBill": "aylık fatura, sabit ödemeler arasında",
   "budget.monthBudget.leftOutOneOff": "tek seferlik",
   "budget.monthBudget.leftOutNoName": "adsız",
   "budget.monthBudget.fromBudget": "Bütçeden {amount}",

@@ -1705,7 +1705,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "未全额计入每日平均：{amount}",
   "budget.monthBudget.leftOutLimit": "超过 {amount} 的购买和退款，在每日平均中最多只计入此金额。",
   "budget.monthBudget.leftOutLarge": "计为 {amount}",
-  "budget.monthBudget.leftOutBill": "每月账单，列入固定款项",
   "budget.monthBudget.leftOutOneOff": "单次",
   "budget.monthBudget.leftOutNoName": "无名称",
   "budget.monthBudget.fromBudget": "由预算支付 {amount}",

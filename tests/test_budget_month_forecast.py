@@ -330,59 +330,32 @@ class LargePurchaseTests(ForecastCase):
                                   "counted": "0"}])
 
 
-class VariableBillTests(ForecastCase):
-    """A payer that charges a varying amount about once a month is a fixed payment (#760)."""
+class IrregularPayeeTests(ForecastCase):
+    """Without a recurring series, a payee of a varying amount stays everyday spending (#760).
+
+    A shop visited once to three times a month, with amounts that vary widely, is no monthly bill that is missing late
+    in the month. A large payment to it, or to a bill of a varying amount, counts in the pace up to the limit.
+    """
 
     POWER = monthly("Synthetic power", ("2026-07-15", "210"), ("2026-08-16", "250"), ("2026-09-15", "190"),
-                    ("2026-10-17", "230"))
-    TELECOM = monthly("Synthetic telecom", ("2026-07-03", "80"), ("2026-08-03", "95"), ("2026-09-03", "85"),
-                      ("2026-10-03", "90"))
+                    ("2026-10-17", "230"), ("2026-11-16", "240"))
+    HARDWARE = monthly("Synthetic hardware", ("2026-07-04", "40"), ("2026-07-19", "260"), ("2026-08-11", "120"),
+                       ("2026-09-02", "30"), ("2026-09-12", "75"), ("2026-09-27", "310"), ("2026-10-09", "18"),
+                       ("2026-10-30", "220"))
 
-    def bills(self, *rows, **options):
-        groceries = shop("2026-07", "2026-08", "2026-09", "2026-10")
-        water = monthly("Synthetic water", ("2026-07-20", "60"), ("2026-09-20", "70"), ("2026-10-20", "65"))
-        return self.forecast(
+    def test_an_irregular_payee_is_no_missing_bill_late_in_the_month(self):
+        result = self.forecast(
             tx("first", "1", "2026-07-01", name="Synthetic kiosk"), BASE[1],
-            tx("old-salary", "8000", "2026-07-31", category="cat-salary", kind="income"),
-            *groceries, *water, *self.POWER, *rows, **options)
-
-    def test_its_usual_monthly_total_is_due_until_it_is_paid(self):
-        result = self.bills(*self.TELECOM, accounts=[account(now=noon("2026-11-10"))])
-        self.assertEqual(result["fixed"]["items"], [
-            {"source": "recurring", "schedule_id": None, "label": "Synthetic telecom", "amount": "87.5",
-             "budget_amount": "87.5", "expected_date": "2026-11-03", "overdue": True, "approximate": True},
-            {"source": "recurring", "schedule_id": None, "label": "Synthetic power", "amount": "220",
-             "budget_amount": "220", "expected_date": "2026-11-15", "overdue": False, "approximate": True}])
-        # The grocery shop charges too often and the water missed August: both stay everyday spending.
-        everyday = result["everyday"]
-        self.assertEqual((everyday["spent"], everyday["left_out"]), ("265", {"limit": "100", "amount": "230", "items": [
-            {"reason": "bill", "date": "2026-10-17", "label": "Synthetic power", "amount": "230", "counted": "0"}]}))
-        self.assertEqual(result["savings"]["still_to_pay"], core.sum_money((everyday["expected"], "307.5")))
-
-    def test_a_paid_bill_is_no_longer_due_and_a_refund_from_it_does_not_count(self):
-        result = self.bills(*self.TELECOM, *monthly("Synthetic telecom", ("2026-11-03", "100")),
-                            *monthly("Synthetic power", ("2026-11-04", "30"), kind="refund"))
-        self.assertEqual(self.due(result), [("Synthetic power", "220", "2026-11-15")])
-        self.assertEqual([(item["date"], item["amount"]) for item in result["everyday"]["left_out"]["items"]],
-                         [("2026-10-17", "230"), ("2026-11-03", "100"), ("2026-11-04", "-30")])
-        self.assertEqual(result["everyday"]["spent"], "265")
-        partly = self.bills(*self.TELECOM, *monthly("Synthetic telecom", ("2026-11-03", "50")))
-        self.assertEqual(self.due(partly)[0], ("Synthetic telecom", "37.5", "2026-11-03"))
-
-    def test_a_bill_paid_from_closed_accounts_only_has_ended(self):
-        gas = monthly("Synthetic gas", *((f"2026-{month:02}-12", "40") for month in (7, 8, 9, 10)), account="acc-old")
-        result = self.bills(*gas, closed=["acc-old"])
-        self.assertEqual(self.due(result), [("Synthetic power", "220", "2026-11-15")])
-        self.assertEqual([(item["reason"], item["label"]) for item in result["everyday"]["left_out"]["items"]],
-                         [("bill", "Synthetic gas"), ("bill", "Synthetic power")])
-
-    def test_more_than_eight_payments_in_four_months_are_a_shop(self):
-        twice = monthly("Synthetic cleaner", *((f"2026-{month:02}-{day:02}", "150") for month in (7, 8, 9, 10)
-                                               for day in (2, 16)))
-        result = self.bills(*twice)
-        self.assertIn(("Synthetic cleaner", "300"), [(label, amount) for label, amount, _ in self.due(result)])
-        result = self.bills(*twice, *monthly("Synthetic cleaner", ("2026-10-28", "150")))
-        self.assertNotIn("Synthetic cleaner", [label for label, *_ in self.due(result)])
+            *shop("2026-07", "2026-08", "2026-09", "2026-10", "2026-11"), *self.POWER, *self.HARDWARE,
+            today="2026-11-28")
+        self.assertEqual(result["fixed"], {"amount": "0", "budget_amount": "0", "items": []})
+        self.assertEqual(result["everyday"], {
+            "start": "2026-10-29", "end": "2026-11-27", "days": 30, "spent": "500", "daily": "16.67",
+            "days_left": 2, "expected": "50", "left_out": {"limit": "100", "amount": "260", "items": [
+                {"reason": "large", "date": "2026-10-30", "label": "Synthetic hardware", "amount": "220",
+                 "counted": "100"},
+                {"reason": "large", "date": "2026-11-16", "label": "Synthetic power", "amount": "240",
+                 "counted": "100"}]}})
 
 
 class StatusTests(ForecastCase):

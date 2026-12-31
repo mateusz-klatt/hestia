@@ -87,11 +87,10 @@ describe("MonthSummary", () => {
         ...everyday,
         left_out: {
           limit: "250",
-          amount: "2160",
+          amount: "2000",
           items: [
             { reason: "large", date: "2026-10-25", label: "Synthetic Electronics", amount: "1200", counted: "250" },
             { reason: "large", date: "2026-10-30", label: "Synthetic Electronics", amount: "-1200", counted: "-250" },
-            { reason: "bill", date: "2026-11-02", label: "Synthetic Power", amount: "160", counted: "0" },
             { reason: "one_off", date: "2026-11-04", label: null, amount: "2000", counted: "0" },
           ],
         },
@@ -100,13 +99,12 @@ describe("MonthSummary", () => {
     const forecast = tile("Forecast for the month end");
     expect(sentences("Forecast for the month end")).toEqual(expect.arrayContaining([
       "Purchases and refunds above 250.00 PLN count in the daily average only up to that amount.",
-      "Not counted in full in the daily average: 2,160.00 PLN",
+      "Not counted in full in the daily average: 2,000.00 PLN",
     ]));
-    const list = forecast.querySelector('ul[aria-label="Not counted in full in the daily average: 2,160.00 PLN"]');
+    const list = forecast.querySelector('ul[aria-label="Not counted in full in the daily average: 2,000.00 PLN"]');
     expect([...(list?.querySelectorAll("li") ?? [])].map(textOf)).toEqual([
       "Oct 25 · Synthetic Electronics · 1,200.00 PLN · counted as 250.00 PLN",
       "Oct 30 · Synthetic Electronics · −1,200.00 PLN · counted as −250.00 PLN",
-      "Nov 2 · Synthetic Power · 160.00 PLN · monthly bill, among fixed payments",
       "Nov 4 · no name · 2,000.00 PLN · one-off",
     ]);
 

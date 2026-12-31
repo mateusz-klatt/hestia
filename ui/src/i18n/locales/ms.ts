@@ -1705,7 +1705,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Tidak dikira sepenuhnya dalam purata harian: {amount}",
   "budget.monthBudget.leftOutLimit": "Pembelian dan bayaran balik melebihi {amount} dikira dalam purata harian hanya setakat jumlah itu.",
   "budget.monthBudget.leftOutLarge": "dikira sebagai {amount}",
-  "budget.monthBudget.leftOutBill": "bil bulanan, dalam bayaran tetap",
   "budget.monthBudget.leftOutOneOff": "sekali sahaja",
   "budget.monthBudget.leftOutNoName": "tiada nama",
   "budget.monthBudget.fromBudget": "{amount} daripada belanjawan",

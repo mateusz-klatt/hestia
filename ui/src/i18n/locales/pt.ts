@@ -1703,7 +1703,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Não contado por inteiro na média diária: {amount}",
   "budget.monthBudget.leftOutLimit": "Compras e reembolsos acima de {amount} contam na média diária apenas até esse valor.",
   "budget.monthBudget.leftOutLarge": "contado como {amount}",
-  "budget.monthBudget.leftOutBill": "conta mensal, entre os pagamentos fixos",
   "budget.monthBudget.leftOutOneOff": "avulso",
   "budget.monthBudget.leftOutNoName": "sem nome",
   "budget.monthBudget.fromBudget": "{amount} do orçamento",

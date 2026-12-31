@@ -1704,7 +1704,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Į dienos vidurkį įskaičiuota ne visa suma: {amount}",
   "budget.monthBudget.leftOutLimit": "Pirkiniai ir grąžinimai, viršijantys {amount}, į dienos vidurkį įskaičiuojami tik iki šios sumos.",
   "budget.monthBudget.leftOutLarge": "įskaičiuota kaip {amount}",
-  "budget.monthBudget.leftOutBill": "mėnesinė sąskaita, tarp pastovių mokėjimų",
   "budget.monthBudget.leftOutOneOff": "vienkartinis",
   "budget.monthBudget.leftOutNoName": "be pavadinimo",
   "budget.monthBudget.fromBudget": "{amount} iš biudžeto",

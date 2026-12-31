@@ -5799,10 +5799,10 @@ export interface components {
             label: string | null;
             /**
              * Reason
-             * @description large: above limit, so it counts as limit, or a refund as minus limit. bill: a payer that charges a varying amount once or twice a month; its usual monthly total is a fixed payment instead. one_off: labelled as a one-off by the owner.
+             * @description large: above limit, so it counts as limit, or a refund as minus limit. one_off: labelled as a one-off by the owner.
              * @enum {string}
              */
-            reason: "large" | "bill" | "one_off";
+            reason: "large" | "one_off";
         };
         /** BudgetAnalyticsMonthForecastMonthEnd */
         BudgetAnalyticsMonthForecastMonthEnd: {

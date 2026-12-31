@@ -1704,7 +1704,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Ikke fullt medregnet i dagsgjennomsnittet: {amount}",
   "budget.monthBudget.leftOutLimit": "Kjøp og refusjoner over {amount} teller bare opp til det beløpet i dagsgjennomsnittet.",
   "budget.monthBudget.leftOutLarge": "medregnet som {amount}",
-  "budget.monthBudget.leftOutBill": "månedlig regning, blant faste betalinger",
   "budget.monthBudget.leftOutOneOff": "engangskjøp",
   "budget.monthBudget.leftOutNoName": "uten navn",
   "budget.monthBudget.fromBudget": "{amount} fra budsjettet",

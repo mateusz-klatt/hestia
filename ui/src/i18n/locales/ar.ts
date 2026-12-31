@@ -1704,7 +1704,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "غير محسوب بالكامل في المتوسط اليومي: {amount}",
   "budget.monthBudget.leftOutLimit": "تُحسب المشتريات والمبالغ المستردة التي تتجاوز {amount} في المتوسط اليومي حتى هذا المبلغ فقط.",
   "budget.monthBudget.leftOutLarge": "محسوب بقيمة {amount}",
-  "budget.monthBudget.leftOutBill": "فاتورة شهرية، ضمن الدفعات الثابتة",
   "budget.monthBudget.leftOutOneOff": "لمرة واحدة",
   "budget.monthBudget.leftOutNoName": "بلا اسم",
   "budget.monthBudget.fromBudget": "{amount} من الميزانية",

@@ -1705,7 +1705,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "दैनिक औसत में पूरा नहीं गिना गया: {amount}",
   "budget.monthBudget.leftOutLimit": "{amount} से अधिक की खरीदारी और रिफ़ंड दैनिक औसत में केवल इसी राशि तक गिने जाते हैं।",
   "budget.monthBudget.leftOutLarge": "{amount} के रूप में गिना गया",
-  "budget.monthBudget.leftOutBill": "मासिक बिल, नियत भुगतानों में",
   "budget.monthBudget.leftOutOneOff": "एकबारगी",
   "budget.monthBudget.leftOutNoName": "कोई नाम नहीं",
   "budget.monthBudget.fromBudget": "बजट से {amount}",

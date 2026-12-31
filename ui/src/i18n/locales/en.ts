@@ -1742,7 +1742,6 @@ const en = {
   "budget.monthBudget.leftOut": "Not counted in full in the daily average: {amount}",
   "budget.monthBudget.leftOutLimit": "Purchases and refunds above {amount} count in the daily average only up to that amount.",
   "budget.monthBudget.leftOutLarge": "counted as {amount}",
-  "budget.monthBudget.leftOutBill": "monthly bill, among fixed payments",
   "budget.monthBudget.leftOutOneOff": "one-off",
   "budget.monthBudget.leftOutNoName": "no name",
   "budget.monthBudget.fromBudget": "{amount} from the budget",

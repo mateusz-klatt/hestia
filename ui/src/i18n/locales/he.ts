@@ -1704,7 +1704,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "לא נספר במלואו בממוצע היומי: {amount}",
   "budget.monthBudget.leftOutLimit": "רכישות והחזרים מעל {amount} נספרים בממוצע היומי רק עד סכום זה.",
   "budget.monthBudget.leftOutLarge": "נספר כ־{amount}",
-  "budget.monthBudget.leftOutBill": "חשבון חודשי, בין התשלומים הקבועים",
   "budget.monthBudget.leftOutOneOff": "חד־פעמי",
   "budget.monthBudget.leftOutNoName": "ללא שם",
   "budget.monthBudget.fromBudget": "{amount} מהתקציב",

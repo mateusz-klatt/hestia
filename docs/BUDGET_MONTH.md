@@ -110,7 +110,7 @@ The forecast exists only for the current month. It is null for past months, with
 
 | Kind | What it is | In the forecast |
 | --- | --- | --- |
-| Fixed | Mortgage schedules, the recurring payments found in the ledger and bills of a varying amount | Added once, on its own date, while it is still due |
+| Fixed | Mortgage schedules and the recurring payments found in the ledger | Added once, on its own date, while it is still due |
 | One-off | Purchases with a one-off label | Part of `spent`, never of the pace |
 | Everyday | All other expenses minus refunds | The pace of the last 30 full days, by purchase date, for every day after today and for the rest of today. A large purchase or refund counts only up to a limit |
 
@@ -118,9 +118,9 @@ The window ends yesterday, because today isn't over. Banks book almost all purch
 
 **Large purchases** (#760). One television would otherwise raise the pace for 30 days. The limit is the amount that, on average, no more than two everyday purchases a month exceeded in the last 180 days: with a history of `d` days, the purchases are sorted from the largest, and the one at place `2 × d / 30` (counting from 0) is the limit. A purchase above it counts in full in `spent`, but only as the limit in the pace, and a refund above it as minus the limit, so that a returned purchase doesn't lower the pace either. This holds for every account's part of the pace and for today, so the amount for savings and its parts by holder follow. There is no limit while the history is shorter than 60 days or has too few purchases. Purchases of today, one-off purchases and fixed payments don't make the limit. The replay of 96 past forecasts of a real ledger (`tools/replay_month_forecast.py`) chose two a month: the average error fell to 82% of the error before, and the forecast was too low about as often as before.
 
-**Bills of a varying amount** (#760). Electricity or a phone bill changes its amount every month, so it isn't a recurring series, and its payment made the pace higher for 30 days. A payee is such a bill if it charged in each of the last four full months and at most eight times in those months, so a shop that is visited often never becomes one. Payments to it are no everyday spending, from the oldest of the last 180 days to today. The median of its four monthly totals is due on its usual day, as an `approximate` recurring payment, minus what it has charged this month. Once that is paid, it isn't due any more. A refund from it doesn't count in the pace, and it doesn't make the bill due again. A payee that only closed accounts paid has ended: it is due no more, but its payments still aren't everyday spending. Transfers to own accounts are never bills.
+**Bills of a varying amount** (#760). Electricity or a phone bill changes its amount every month, so it isn't a recurring series. Without a regular recurring series it stays everyday spending: a payment above the limit counts only up to the limit, like any large purchase, but it isn't due as a fixed payment. A one-off label keeps a payment out of the pace, and once its payments are matched as a recurring series, it is a fixed payment. An earlier rule took every payee that charged in each of the last four full months, at most eight times, for such a bill. Shops visited once to three times a month passed that test too, so they looked like overdue bills late in the month and made the forecast worse. The rule was removed.
 
-**What the pace left out.** From contract `0.139.0`, `everyday.left_out` lists the payments of the pace's days that it counts in part or not at all: `large` purchases and refunds with the amount that counts, payments of `bill`s, and `one_off` purchases, with their sum and the `limit`. `spent` plus `left_out.amount` is all that these days had, besides fixed payments and mortgages. The web shows the list under "How it adds up". Older clients get the same figures without the list. The assistant's tool `budget_month` gets the list too.
+**What the pace left out.** From contract `0.139.0`, `everyday.left_out` lists the payments of the pace's days that it counts in part or not at all: `large` purchases and refunds with the amount that counts and `one_off` purchases, with their sum and the `limit`. `spent` plus `left_out.amount` is all that these days had, besides fixed payments and mortgages. The web shows the list under "How it adds up". Older clients get the same figures without the list. The assistant's tool `budget_month` gets the list too.
 
 **Which recurring payments are still due**
 
@@ -164,7 +164,7 @@ Only everyday spending is rounded, to two decimals, half-even. All other figures
 - Purchases blocked on a credit card are unknown to the budget until they are booked, but the card debt already includes them.
 - In the first days of a month a blocked amount can belong to the previous month.
 - A large purchase without a one-off label still raises the pace for 30 days by up to the limit. So do several purchases at once that are each below it.
-- A payee is found by its name. A bill whose name changes, or two bills with one name, look like other payees. A shop visited at most twice a month in each of four months looks like a bill.
+- The limit caps large purchases and refunds, but a bill of a varying amount without a regular recurring series stays in everyday spending unless it is labelled as a one-off or matched as recurring. Its payment raises the pace for 30 days by up to the limit, and the forecast doesn't expect it on its usual day.
 - Labels and categories are those of today, and the replay can't know blocked amounts of the past, so its result is a guide only.
 - A cancelled subscription stays due until 45 days after its last payment.
 - A second membership of the same club for the same price, paid from another account, looks like the first one after a move. It counts once.

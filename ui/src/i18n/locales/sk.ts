@@ -1704,7 +1704,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Do denného priemeru nezapočítané celé: {amount}",
   "budget.monthBudget.leftOutLimit": "Nákupy a vrátenia nad {amount} sa do denného priemeru počítajú len do tejto sumy.",
   "budget.monthBudget.leftOutLarge": "započítané ako {amount}",
-  "budget.monthBudget.leftOutBill": "mesačný účet, medzi stálymi platbami",
   "budget.monthBudget.leftOutOneOff": "jednorazové",
   "budget.monthBudget.leftOutNoName": "bez názvu",
   "budget.monthBudget.fromBudget": "{amount} z rozpočtu",

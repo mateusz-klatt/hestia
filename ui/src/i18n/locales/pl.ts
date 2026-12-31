@@ -1723,7 +1723,6 @@ const pl: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Nie w całości liczone do średniej dziennej: {amount}",
   "budget.monthBudget.leftOutLimit": "Zakupy i zwroty powyżej {amount} liczą się do średniej dziennej tylko do tej kwoty.",
   "budget.monthBudget.leftOutLarge": "liczone jako {amount}",
-  "budget.monthBudget.leftOutBill": "rachunek miesięczny, wśród stałych opłat",
   "budget.monthBudget.leftOutOneOff": "jednorazowe",
   "budget.monthBudget.leftOutNoName": "bez nazwy",
   "budget.monthBudget.fromBudget": "{amount} z budżetu",

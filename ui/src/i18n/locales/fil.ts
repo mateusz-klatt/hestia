@@ -1705,7 +1705,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Hindi buong kasama sa arawang karaniwan: {amount}",
   "budget.monthBudget.leftOutLimit": "Ang mga pagbili at refund na higit sa {amount} ay binibilang sa arawang karaniwan hanggang sa halagang iyon lamang.",
   "budget.monthBudget.leftOutLarge": "binilang bilang {amount}",
-  "budget.monthBudget.leftOutBill": "buwanang bayarin, kasama sa mga takdang bayarin",
   "budget.monthBudget.leftOutOneOff": "minsanan",
   "budget.monthBudget.leftOutNoName": "walang pangalan",
   "budget.monthBudget.fromBudget": "{amount} mula sa badyet",

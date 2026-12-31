@@ -1703,7 +1703,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Non conteggiato per intero nella media giornaliera: {amount}",
   "budget.monthBudget.leftOutLimit": "Acquisti e rimborsi oltre {amount} contano nella media giornaliera solo fino a tale importo.",
   "budget.monthBudget.leftOutLarge": "conteggiato come {amount}",
-  "budget.monthBudget.leftOutBill": "bolletta mensile, tra i pagamenti fissi",
   "budget.monthBudget.leftOutOneOff": "una tantum",
   "budget.monthBudget.leftOutNoName": "senza nome",
   "budget.monthBudget.fromBudget": "{amount} dal budget",

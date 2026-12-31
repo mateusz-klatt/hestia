@@ -1704,7 +1704,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Не полностью учтено в среднем за день: {amount}",
   "budget.monthBudget.leftOutLimit": "Покупки и возвраты свыше {amount} учитываются в среднем за день только до этой суммы.",
   "budget.monthBudget.leftOutLarge": "учтено как {amount}",
-  "budget.monthBudget.leftOutBill": "ежемесячный счёт, среди постоянных платежей",
   "budget.monthBudget.leftOutOneOff": "разовая",
   "budget.monthBudget.leftOutNoName": "без названия",
   "budget.monthBudget.fromBudget": "{amount} из бюджета",

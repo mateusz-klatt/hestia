@@ -1705,7 +1705,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "하루 평균에 전액 반영되지 않음: {amount}",
   "budget.monthBudget.leftOutLimit": "{amount} 초과 구매와 환불은 하루 평균에 이 금액까지만 반영됩니다.",
   "budget.monthBudget.leftOutLarge": "{amount}만 반영",
-  "budget.monthBudget.leftOutBill": "월별 청구, 고정 납부에 포함",
   "budget.monthBudget.leftOutOneOff": "일회성",
   "budget.monthBudget.leftOutNoName": "이름 없음",
   "budget.monthBudget.fromBudget": "예산에서 {amount}",
