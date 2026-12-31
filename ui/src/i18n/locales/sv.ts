@@ -1703,7 +1703,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Inte helt medräknat i dagsgenomsnittet: {amount}",
   "budget.monthBudget.leftOutLimit": "Köp och återbetalningar över {amount} räknas i dagsgenomsnittet bara upp till det beloppet.",
   "budget.monthBudget.leftOutLarge": "räknat som {amount}",
-  "budget.monthBudget.leftOutBill": "månadsräkning, bland fasta betalningar",
   "budget.monthBudget.leftOutOneOff": "engångsköp",
   "budget.monthBudget.leftOutNoName": "inget namn",
   "budget.monthBudget.fromBudget": "{amount} från budgeten",

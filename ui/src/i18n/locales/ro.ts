@@ -1704,7 +1704,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Nu este inclus integral în media zilnică: {amount}",
   "budget.monthBudget.leftOutLimit": "Cumpărăturile și rambursările de peste {amount} contează în media zilnică doar până la această sumă.",
   "budget.monthBudget.leftOutLarge": "socotit ca {amount}",
-  "budget.monthBudget.leftOutBill": "factură lunară, printre plățile fixe",
   "budget.monthBudget.leftOutOneOff": "punctual",
   "budget.monthBudget.leftOutNoName": "fără nume",
   "budget.monthBudget.fromBudget": "{amount} din buget",

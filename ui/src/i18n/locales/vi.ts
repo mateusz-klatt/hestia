@@ -1705,7 +1705,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Không tính đủ vào mức trung bình mỗi ngày: {amount}",
   "budget.monthBudget.leftOutLimit": "Các khoản mua và hoàn tiền trên {amount} chỉ được tính vào mức trung bình mỗi ngày tối đa bằng số tiền này.",
   "budget.monthBudget.leftOutLarge": "tính là {amount}",
-  "budget.monthBudget.leftOutBill": "hóa đơn hằng tháng, nằm trong khoản cố định",
   "budget.monthBudget.leftOutOneOff": "một lần",
   "budget.monthBudget.leftOutNoName": "không có tên",
   "budget.monthBudget.fromBudget": "{amount} từ ngân sách",

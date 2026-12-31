@@ -1705,7 +1705,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "ไม่ได้นับเต็มจำนวนในค่าเฉลี่ยรายวัน: {amount}",
   "budget.monthBudget.leftOutLimit": "การซื้อและการคืนเงินที่เกิน {amount} นับในค่าเฉลี่ยรายวันไม่เกินจำนวนนี้",
   "budget.monthBudget.leftOutLarge": "นับเป็น {amount}",
-  "budget.monthBudget.leftOutBill": "บิลรายเดือน อยู่ในรายจ่ายคงที่",
   "budget.monthBudget.leftOutOneOff": "ครั้งเดียว",
   "budget.monthBudget.leftOutNoName": "ไม่มีชื่อ",
   "budget.monthBudget.fromBudget": "{amount} จากงบประมาณ",

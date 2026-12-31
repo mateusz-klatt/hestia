@@ -1705,7 +1705,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Օրական միջինում ամբողջությամբ չի հաշվվում՝ {amount}",
   "budget.monthBudget.leftOutLimit": "{amount}-ից ավելի գնումներն ու վերադարձները օրական միջինում հաշվվում են միայն մինչև այդ գումարը։",
   "budget.monthBudget.leftOutLarge": "հաշվված է որպես {amount}",
-  "budget.monthBudget.leftOutBill": "ամսական հաշիվ, հաստատուն վճարումների մեջ",
   "budget.monthBudget.leftOutOneOff": "մեկանգամյա",
   "budget.monthBudget.leftOutNoName": "առանց անվան",
   "budget.monthBudget.fromBudget": "{amount} բյուջեից",

@@ -1704,7 +1704,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Dienas vidējā nav ieskaitīts pilnā apmērā: {amount}",
   "budget.monthBudget.leftOutLimit": "Pirkumi un atmaksas virs {amount} dienas vidējā tiek ieskaitīti tikai līdz šai summai.",
   "budget.monthBudget.leftOutLarge": "ieskaitīts kā {amount}",
-  "budget.monthBudget.leftOutBill": "ikmēneša rēķins, starp fiksētajiem maksājumiem",
   "budget.monthBudget.leftOutOneOff": "vienreizējs",
   "budget.monthBudget.leftOutNoName": "bez nosaukuma",
   "budget.monthBudget.fromBudget": "{amount} no budžeta",

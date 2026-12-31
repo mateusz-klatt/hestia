@@ -1705,7 +1705,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Nuk llogaritet plotësisht në mesataren ditore: {amount}",
   "budget.monthBudget.leftOutLimit": "Blerjet dhe rimbursimet mbi {amount} llogariten në mesataren ditore vetëm deri në këtë shumë.",
   "budget.monthBudget.leftOutLarge": "llogaritur si {amount}",
-  "budget.monthBudget.leftOutBill": "faturë mujore, ndër pagesat fikse",
   "budget.monthBudget.leftOutOneOff": "njëherëshe",
   "budget.monthBudget.leftOutNoName": "pa emër",
   "budget.monthBudget.fromBudget": "{amount} nga buxheti",

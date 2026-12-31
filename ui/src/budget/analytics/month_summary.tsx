@@ -40,7 +40,7 @@ export function fixedPaymentLabel(item: AnalyticsMonthForecastPayment, currency:
 export function leftOutLabel(item: AnalyticsMonthForecastLeftOutItem, currency: string, locale: string): string {
   const reason = item.reason === "large"
     ? t("budget.monthBudget.leftOutLarge", { amount: formatAmount(item.counted, currency, locale) })
-    : t(item.reason === "bill" ? "budget.monthBudget.leftOutBill" : "budget.monthBudget.leftOutOneOff");
+    : t("budget.monthBudget.leftOutOneOff");
   return [formatShortDate(item.date, locale), item.label ?? t("budget.monthBudget.leftOutNoName"),
     formatAmount(item.amount, currency, locale), reason].join(" · ");
 }

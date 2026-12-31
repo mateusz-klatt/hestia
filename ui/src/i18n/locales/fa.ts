@@ -1704,7 +1704,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "به‌طور کامل در میانگین روزانه حساب نشده: {amount}",
   "budget.monthBudget.leftOutLimit": "خریدها و بازپرداخت‌های بیش از {amount} در میانگین روزانه فقط تا همین مبلغ حساب می‌شوند.",
   "budget.monthBudget.leftOutLarge": "به‌اندازهٔ {amount} حساب شده",
-  "budget.monthBudget.leftOutBill": "قبض ماهانه، در میان پرداخت‌های ثابت",
   "budget.monthBudget.leftOutOneOff": "یک‌باره",
   "budget.monthBudget.leftOutNoName": "بدون نام",
   "budget.monthBudget.fromBudget": "{amount} از بودجه",

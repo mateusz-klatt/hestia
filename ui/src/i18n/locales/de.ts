@@ -1703,7 +1703,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Nicht voll im Tagesdurchschnitt enthalten: {amount}",
   "budget.monthBudget.leftOutLimit": "Käufe und Erstattungen über {amount} zählen im Tagesdurchschnitt nur bis zu diesem Betrag.",
   "budget.monthBudget.leftOutLarge": "gezählt als {amount}",
-  "budget.monthBudget.leftOutBill": "monatliche Rechnung, bei den festen Zahlungen",
   "budget.monthBudget.leftOutOneOff": "einmalig",
   "budget.monthBudget.leftOutNoName": "ohne Namen",
   "budget.monthBudget.fromBudget": "{amount} aus dem Budget",

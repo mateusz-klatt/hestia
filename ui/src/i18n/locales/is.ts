@@ -1704,7 +1704,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Ekki talið að fullu í daglegu meðaltali: {amount}",
   "budget.monthBudget.leftOutLimit": "Kaup og endurgreiðslur yfir {amount} teljast í daglegu meðaltali aðeins upp að þeirri upphæð.",
   "budget.monthBudget.leftOutLarge": "talið sem {amount}",
-  "budget.monthBudget.leftOutBill": "mánaðarlegur reikningur, með föstum greiðslum",
   "budget.monthBudget.leftOutOneOff": "einskiptis",
   "budget.monthBudget.leftOutNoName": "ekkert nafn",
   "budget.monthBudget.fromBudget": "{amount} úr fjárhagsáætlun",

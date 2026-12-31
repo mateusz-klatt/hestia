@@ -1704,7 +1704,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Ei laskettu kokonaan päivän keskiarvoon: {amount}",
   "budget.monthBudget.leftOutLimit": "Yli {amount} ostot ja palautukset lasketaan päivän keskiarvoon vain tähän summaan asti.",
   "budget.monthBudget.leftOutLarge": "laskettu: {amount}",
-  "budget.monthBudget.leftOutBill": "kuukausilasku, kiinteissä maksuissa",
   "budget.monthBudget.leftOutOneOff": "kertaostos",
   "budget.monthBudget.leftOutNoName": "ei nimeä",
   "budget.monthBudget.fromBudget": "{amount} budjetista",

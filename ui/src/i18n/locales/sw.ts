@@ -1704,7 +1704,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Haijahesabiwa kikamilifu katika wastani wa kila siku: {amount}",
   "budget.monthBudget.leftOutLimit": "Ununuzi na marejesho ya zaidi ya {amount} huhesabiwa katika wastani wa kila siku hadi kiasi hicho tu.",
   "budget.monthBudget.leftOutLarge": "imehesabiwa kama {amount}",
-  "budget.monthBudget.leftOutBill": "bili ya kila mwezi, katika malipo ya kudumu",
   "budget.monthBudget.leftOutOneOff": "mara moja",
   "budget.monthBudget.leftOutNoName": "hakuna jina",
   "budget.monthBudget.fromBudget": "{amount} kutoka kwenye bajeti",

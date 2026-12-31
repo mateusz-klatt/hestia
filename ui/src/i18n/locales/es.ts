@@ -1703,7 +1703,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "No se cuenta entero en la media diaria: {amount}",
   "budget.monthBudget.leftOutLimit": "Las compras y devoluciones de más de {amount} cuentan en la media diaria solo hasta ese importe.",
   "budget.monthBudget.leftOutLarge": "contado como {amount}",
-  "budget.monthBudget.leftOutBill": "factura mensual, entre los pagos fijos",
   "budget.monthBudget.leftOutOneOff": "puntual",
   "budget.monthBudget.leftOutNoName": "sin nombre",
   "budget.monthBudget.fromBudget": "{amount} del presupuesto",

@@ -1705,7 +1705,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "দৈনিক গড়ে পুরোপুরি ধরা হয়নি: {amount}",
   "budget.monthBudget.leftOutLimit": "{amount}-এর বেশি কেনাকাটা ও ফেরত দৈনিক গড়ে কেবল ওই অঙ্ক পর্যন্ত ধরা হয়।",
   "budget.monthBudget.leftOutLarge": "{amount} হিসেবে ধরা হয়েছে",
-  "budget.monthBudget.leftOutBill": "মাসিক বিল, নির্দিষ্ট পেমেন্টের মধ্যে",
   "budget.monthBudget.leftOutOneOff": "এককালীন",
   "budget.monthBudget.leftOutNoName": "নাম নেই",
   "budget.monthBudget.fromBudget": "বাজেট থেকে {amount}",

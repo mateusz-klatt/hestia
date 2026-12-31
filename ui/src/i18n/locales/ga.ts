@@ -1705,7 +1705,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Nach n-áirítear go hiomlán sa mheán laethúil: {amount}",
   "budget.monthBudget.leftOutLimit": "Ní áirítear ceannacháin ná aisíocaíochtaí os cionn {amount} sa mheán laethúil ach suas leis an méid sin.",
   "budget.monthBudget.leftOutLarge": "áirithe mar {amount}",
-  "budget.monthBudget.leftOutBill": "bille míosúil, i measc na n-íocaíochtaí seasta",
   "budget.monthBudget.leftOutOneOff": "aonuaire",
   "budget.monthBudget.leftOutNoName": "gan ainm",
   "budget.monthBudget.fromBudget": "{amount} ón mbuiséad",

@@ -6,9 +6,9 @@ Spending has three parts, and each is treated in its own way:
 - one-off: purchases the owner labelled. They are part of what is spent, but not of the pace;
 - everyday: all the rest. The last 30 full days give its pace, which counts for the rest of today as well.
 
-Two rules keep single payments from distorting the pace (#760). A purchase or refund above the amount that only two
-everyday purchases a month exceed counts in the pace only up to that amount. A payer that charges a varying amount once
-or twice a month, like electricity, is a fixed payment: its usual monthly total is due until this month has paid it.
+One rule keeps single payments from distorting the pace (#760): a purchase or refund above the amount that only two
+everyday purchases a month exceed counts in the pace only up to that amount. A bill of a varying amount that forms no
+recurring series stays everyday spending: telling it from a shop by its payments alone guessed wrong too often.
 
 The parts lead to two results. The budget at the month end follows the rules of ``summary.spent``, where rent
 covers mortgages. The money that can leave the current accounts starts from the balances: blocked purchases are
@@ -26,7 +26,6 @@ from datetime import date, timedelta
 from fractions import Fraction
 from functools import cache, cached_property
 from itertools import combinations, pairwise
-from statistics import median
 
 from . import analytics_core as core
 from . import forecast as commitments
@@ -52,8 +51,6 @@ LARGE_PER_MONTH = 2  # Larger purchases than all but so many a month count in th
 _MONTH_DAYS = 30
 LARGE_HISTORY_DAYS = 180  # What the limit for large purchases is taken from.
 MIN_LARGE_HISTORY_DAYS = 60  # A shorter history has no limit.
-BILL_MONTHS = 4  # The full months before this one in which a varying bill must have charged.
-MAX_BILL_PAYMENTS = 2 * BILL_MONTHS  # More often, a payer is a shop and not a bill.
 
 
 @dataclass(frozen=True, repr=False)
@@ -170,14 +167,6 @@ def _counted(amount: str, limit: Fraction | None) -> str:
     return _cents(limit if value > 0 else -limit)
 
 
-def _monthly_totals(items: Sequence[_Booked], months: Sequence[str]) -> list[Fraction]:
-    """What a payer charged in each of these months, or nothing if a month has no charge or there are too many."""
-    found = [[Fraction(item.amount) for item in items if item.day[:7] == period] for period in months]
-    if not all(found) or sum(map(len, found)) > MAX_BILL_PAYMENTS:
-        return []
-    return [sum(part) for part in found]
-
-
 def _closest(day: int, near: date) -> date:
     """The date closest to ``near`` that falls on this day of a month. A shorter month has it on its last day."""
     def in_month_of(other):
@@ -264,7 +253,7 @@ class MonthForecast:
         self._since = (self._today - timedelta(days=_HISTORY_DAYS)).isoformat()
         self._older_since = (self._today - timedelta(days=LARGE_HISTORY_DAYS)).isoformat()
         self._booked: list[_Booked] = []
-        self._older: list[_Booked] = []  # Earlier debits. Only large purchases and varying bills look at them.
+        self._older: list[_Booked] = []  # Earlier debits. Only the limit for large purchases looks at them.
         self._first_day: str | None = None
 
     def observe(self, row: Mapping, *, direction: str, kind: str, category_id: str | None, amount: str,
@@ -287,10 +276,7 @@ class MonthForecast:
     def evaluate(self, budget: Mapping) -> dict | None:
         """The ``forecast`` of a configured current month, or ``None`` while the history is too short for a pace."""
         fixed_rows, due = self._fixed()
-        bills, bills_due = self._variable_bills(fixed_rows)
-        due.extend(bills_due)
-        not_everyday = fixed_rows | bills
-        pace = self._pace(not_everyday)
+        pace = self._pace(fixed_rows)
         if pace is None:
             return None
         days_left = calendar.monthrange(self._today.year, self._today.month)[1] - self._today.day
@@ -336,7 +322,7 @@ class MonthForecast:
             "everyday": {
                 "start": pace.start, "end": pace.end, "days": pace.days, "spent": pace.spent,
                 "daily": _cents(pace.daily), "days_left": days_left, "expected": everyday,
-                "left_out": self._left_out(pace, not_everyday, bills),
+                "left_out": self._left_out(pace, fixed_rows),
             },
             "month_end": {"spent": month_spent, "remaining": month._sub_money(available, month_spent)},
             "runs_out_on": runs_out_on,
@@ -412,34 +398,6 @@ class MonthForecast:
         read, _ = commitments._freshness({last.account_id: read_at}, self._today)
         known = self._today if read is None else date.fromisoformat(read)
         return (known - date.fromisoformat(last.day)).days > commitments.LAPSED_AFTER_DAYS
-
-    # Bills of a varying amount
-
-    def _variable_bills(self, rows) -> tuple[set[tuple[str, str]], list[_Due]]:
-        """Payers that charge a varying amount about once a month, like electricity. They are no everyday spending.
-
-        Such a payer charged in each of the last four full months, at most eight times in all. The median of those
-        months is due on its usual day until this month has paid as much. A refund from it is left out of the pace too.
-        """
-        payers, refunds = defaultdict(list), defaultdict(list)
-        for item in self._history():
-            if self._is_everyday(item, rows) and not item.is_own_transfer and item.label is not None:
-                (payers if item.kind == "expense" else refunds)[item.label].append(item)
-        months = [month._shift_period(self._month, -offset) for offset in range(1, BILL_MONTHS + 1)]
-        bills, due = set(), []
-        for label, items in payers.items():
-            totals = _monthly_totals(items, months)
-            if not totals:
-                continue
-            bills.update(item.key for item in (*items, *refunds[label]))
-            if self._closed_accounts.issuperset(item.key[0] for item in items):
-                continue
-            rest = median(totals) - sum(Fraction(item.amount) for item in items if item.day[:7] == self._month)
-            if rest > 0:
-                usual = _usual_day([date.fromisoformat(item.day) for item in items[-_RECENT_PAYMENTS:]])
-                due.append(_Due(self._in_this_month(usual), items[-1].shown_label, _cents(rest), items[-1].payment,
-                                approximate=True))
-        return bills, due
 
     # Mortgages
 
@@ -659,13 +617,13 @@ class MonthForecast:
     def _is_everyday(self, item, fixed_rows) -> bool:
         return self._is_spending(item, fixed_rows) and not item.is_one_off
 
-    def _left_out(self, pace, fixed_rows, bills) -> dict:
+    def _left_out(self, pace, fixed_rows) -> dict:
         """What the pace's days had that the pace doesn't count in full, so that its daily amount can be checked."""
         items = []
         for item in self._booked:
             if not pace.start <= item.day <= pace.end:
                 continue
-            part = self._left_out_part(item, fixed_rows, bills, pace.limit)
+            part = self._left_out_part(item, fixed_rows, pace.limit)
             if part is not None:
                 label = item.shown_label
                 items.append({"reason": part[0], "date": item.day, "amount": item.amount, "counted": part[1],
@@ -677,10 +635,8 @@ class MonthForecast:
             "items": items,
         }
 
-    def _left_out_part(self, item, fixed_rows, bills, limit) -> tuple[str, str] | None:
+    def _left_out_part(self, item, fixed_rows, limit) -> tuple[str, str] | None:
         """Why a row counts less than its amount in the pace, and how much it counts."""
-        if item.key in bills:
-            return "bill", _ZERO
         if not self._is_spending(item, fixed_rows):
             return None
         if item.is_one_off:

@@ -1705,7 +1705,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "1日平均に全額は含めていないもの：{amount}",
   "budget.monthBudget.leftOutLimit": "{amount}を超える購入と返金は、1日平均ではこの金額までとして計算します。",
   "budget.monthBudget.leftOutLarge": "{amount}として計算",
-  "budget.monthBudget.leftOutBill": "毎月の請求、固定支払いに含む",
   "budget.monthBudget.leftOutOneOff": "単発",
   "budget.monthBudget.leftOutNoName": "名前なし",
   "budget.monthBudget.fromBudget": "予算から {amount}",

@@ -407,8 +407,8 @@ HOUSEHOLD_RULES_VERSION = tuple(int(part) for part in HOUSEHOLD_RULES_VERSION_LA
 IN_TRANSIT_VERSION_LABEL = "0.138.0"
 IN_TRANSIT_VERSION = tuple(int(part) for part in IN_TRANSIT_VERSION_LABEL.split("."))
 # 0.139.0: ``left_out`` on forecast.everyday of the monthly budget (#760): what the pace's days had that the everyday pace
-#          doesn't count in full. The pace caps large purchases and leaves bills of a varying amount out for every
-#          version. Negotiated via X-Hestia-Contract-Version. No migration.
+#          doesn't count in full. The pace caps large purchases and refunds for every version. Negotiated via
+#          X-Hestia-Contract-Version. No migration.
 LEFT_OUT_VERSION_LABEL = "0.139.0"
 LEFT_OUT_VERSION = tuple(int(part) for part in LEFT_OUT_VERSION_LABEL.split("."))
 CONTRACT_VERSION = LEFT_OUT_VERSION_LABEL
@@ -4394,9 +4394,8 @@ class BudgetAnalyticsMonthForecastFixed(BaseModel):
 class BudgetAnalyticsMonthForecastLeftOutItem(BaseModel):
     """A payment of the pace's days that the pace counts only in part, or not at all."""
     model_config = _READ
-    reason: Annotated[Literal["large", "bill", "one_off"], Field(
-        description="large: above limit, so it counts as limit, or a refund as minus limit. bill: a payer that charges "
-                    "a varying amount once or twice a month; its usual monthly total is a fixed payment instead. "
+    reason: Annotated[Literal["large", "one_off"], Field(
+        description="large: above limit, so it counts as limit, or a refund as minus limit. "
                     "one_off: labelled as a one-off by the owner.")]
     date: str
     label: Annotated[str | None, Field(max_length=256, description="The payee as the bank names it.")]

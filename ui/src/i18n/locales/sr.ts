@@ -1704,7 +1704,6 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.leftOut": "Није у потпуности урачунато у дневни просек: {amount}",
   "budget.monthBudget.leftOutLimit": "Куповине и повраћаји изнад {amount} улазе у дневни просек само до тог износа.",
   "budget.monthBudget.leftOutLarge": "урачунато као {amount}",
-  "budget.monthBudget.leftOutBill": "месечни рачун, међу сталним плаћањима",
   "budget.monthBudget.leftOutOneOff": "једнократно",
   "budget.monthBudget.leftOutNoName": "без назива",
   "budget.monthBudget.fromBudget": "{amount} из буџета",

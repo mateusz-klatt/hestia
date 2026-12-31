@@ -3,7 +3,8 @@
 For several days of each past month, the forecast is made from what was booked by then and compared with what the month
 really cost. Every rule sees the same days. Nothing is written, and the report has no amounts, names or dates: errors
 are relative to the rule before #760 ("before"), whose average error is 100. The forecast now uses
-cut-top2+bills-totals; the replay switches that off and applies each rule itself.
+cut-top2; the replay switches that off and applies each rule itself. The forecast had bills-totals as well, but it took
+shops visited once to three times a month for bills, so the bills rules are kept here only for further research.
 
     python -m tools.replay_month_forecast                              # a made-up ledger
     python -m tools.replay_month_forecast --db hestia.db --owner NAME  # works on a temporary copy
@@ -121,7 +122,7 @@ def _day_distance(left, right):
 
 
 class Replay(month_forecast.MonthForecast):
-    """The real forecast, made once by each rule. Its own limit for large purchases and its bills are switched off."""
+    """The real forecast, made once by each rule. Its own limit for large purchases is switched off."""
 
     results: dict = {}
 
@@ -131,9 +132,6 @@ class Replay(month_forecast.MonthForecast):
 
     def _large_limit(self, fixed_rows):
         return None
-
-    def _variable_bills(self, rows):
-        return set(), []
 
     def evaluate(self, budget):
         for name, rule in RULES.items():
