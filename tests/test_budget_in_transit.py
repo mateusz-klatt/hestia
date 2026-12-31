@@ -96,6 +96,8 @@ class FindTests(TransitCase):
         found = self.found(first, second, came("600", "2026-12-30", "joint"))
         self.assertEqual([row["date"] for row in found], [TODAY])
         self.assertEqual(len(self.found(first, second)), 2)
+        # A purchase of the same amount is no transfer and doesn't end one.
+        self.assertEqual([row["from_account_id"] for row in self.found(sent(), left("600", TODAY, "joint"))], ["mine"])
         # Another amount or currency is another payment.
         self.assertEqual(len(self.found(sent(), came("599", TODAY, "joint"),
                                         came("600", TODAY, "joint", currency="EUR"))), 1)
