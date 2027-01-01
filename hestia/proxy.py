@@ -1235,20 +1235,15 @@ async def _persist_store(rt) -> None:
 _UNSET = object()
 
 
-def _latch_known_multi_channel(rt, *, cached: bool) -> None:
-    """Persist ``multi_channel`` for any node already known from cached gang telemetry or per-channel config.
-
-    A mark without any of these came from an administrator, who means both channels. Before 2.7.0 that wasn't stored,
-    so it is added here. Without a cache nobody can tell."""
+def _latch_known_multi_channel(rt) -> None:
+    """Persist ``multi_channel`` for any node already known from cached gang telemetry or per-channel config."""
     for node, eps in rt.state.gang.items():
         if eps:
             rt.registry.set_multi_channel(node, True)
     for key, entry in list(rt.registry.nodes.items()):
-        if key != KLIMA_KEY and (node := _safe_int_key(key)) is not None:
+        if key != KLIMA_KEY and _safe_int_key(key) is not None:
             if entry.get("endpoint_names") or entry.get("endpoint_exclude"):
                 rt.registry.set_multi_channel(key, True)
-            elif cached and is_multi_channel(rt.registry, key) and not rt.state.gang.get(node):
-                rt.registry.set_multi_channel(key, True, both=True)
 
 
 def seed_device_state(rt, *, rtl_crib_model=_UNSET) -> None:
@@ -1262,7 +1257,7 @@ def seed_device_state(rt, *, rtl_crib_model=_UNSET) -> None:
         if not crib_model and rt.state.crib_humidity is not None:
             rt.state.crib_humidity = None
             rt.state.dirty = True
-    _latch_known_multi_channel(rt, cached=bool(snap))
+    _latch_known_multi_channel(rt)
 
 
 async def _persist_state(rt) -> None:

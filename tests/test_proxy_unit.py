@@ -2964,14 +2964,11 @@ class AutosaveTests(unittest.IsolatedAsyncioTestCase):
             "bad": {"endpoint_names": {"1": "Skip"}},
         }
         rt.state.gang[11] = {}  # empty gang map is ignored
-        with mock.patch("hestia.store_sql.load_device_state", return_value=None):
-            proxy.seed_device_state(rt)
-        self.assertNotIn("channels", rt.registry.nodes["12"])  # without a cache, its channel may just be forgotten
         with mock.patch("hestia.store_sql.load_device_state",
                         return_value={"switches": {"14": True}, "gang": {"7": {"1": False}}}):
             proxy.seed_device_state(rt)
-        # Only an administrator's mark leaves no other trace, and it means both channels.
-        self.assertEqual({key for key, entry in rt.registry.nodes.items() if entry.get("channels") == 2}, {"12"})
+        # Nobody can tell where an older mark came from: the cache may just have forgotten its only channel.
+        self.assertFalse(any("channels" in entry for entry in rt.registry.nodes.values()))
         self.assertEqual(rt.state.switches, {14: True})
         self.assertEqual(rt.state.gang, {7: {1: False}, 11: {}})
         self.assertTrue(rt.registry.nodes["7"]["multi_channel"])
