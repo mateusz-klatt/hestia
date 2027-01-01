@@ -226,9 +226,12 @@ function SavingsTile({ savings, rentCovers, end, currency, locale }: {
   return (
     <Tile title={t("budget.monthBudget.accountFunds")}
       chips={savings.status === "partial" ? [t("budget.money.partial")] : []}>
-      {leftNow === null
-        ? <p className="budget-muted">{t("budget.money.leftUnknown")}</p>
-        : <Headline amount={leftNow} currency={currency} locale={locale} />}
+      {leftNow === null ? <p className="budget-muted">{t("budget.money.leftUnknown")}</p> : (
+        <>
+          <Headline amount={leftNow} currency={currency} locale={locale} />
+          <p className="budget-muted">{t("budget.money.leftNow")}</p>
+        </>
+      )}
       {isZero(inTransit) ? null : (
         <p className="budget-muted">{t("budget.money.inTransit")}: {money(inTransit)}</p>
       )}
