@@ -11,7 +11,10 @@ replay switches that off and applies each rule itself.
 A real ledger needs the server's HESTIA_BUDGET_MONTH_CONFIG and rule key settings, as on the server itself. Without the
 key, mortgages aren't matched by their reference.
 
-Limits: labels, categories and rules are those of today. Blocked purchases aren't replayed, because nobody stored them.
+Limits: labels, categories, rules and pairs of own transfers are those of today, also those that a person set after the
+replayed day. A payment counts as known from its booking day, even if the bank sent it later. Blocked purchases aren't
+replayed, because nobody stored them. So the table compares the rules; it doesn't say how good the forecasts on the page
+were.
 The large purchases that come after the day of a forecast are part of what it is compared with. No rule can know them,
 so the rules differ more in their bias than in their error.
 """
@@ -40,7 +43,7 @@ from hestia.budget import analytics_core as core
 from hestia.budget import month_forecast
 from hestia.budget.analytics_views import BudgetAnalyticsViews
 
-DAYS = (1, 2, 3, 7, 11, 15, 19, 23, 26, 28)
+DAYS = (1, 2, 3, 7, 8, 11, 15, 16, 19, 23, 24, 26, 28)  # With pairs of days in a row, for the daily moves.
 PARTS = (("start", 1, 2), ("early", 3, 10), ("middle", 11, 20), ("late", 21, 31))
 HISTORY_DAYS = month_forecast.LARGE_HISTORY_DAYS  # What a limit for large purchases is taken from.
 MIN_HISTORY_DAYS = month_forecast.MIN_LARGE_HISTORY_DAYS
@@ -274,8 +277,9 @@ def _error(forecast, actual):
 
 
 def _moves(found, rule):
-    """How far the forecast moves from one replayed day to the next one of the same month."""
-    steps = [abs(after[3][rule] - before[3][rule]) for before, after in pairwise(found) if before[0] == after[0]]
+    """How far the forecast moves from one day to the next, where both were replayed."""
+    steps = [abs(after[3][rule] - before[3][rule]) for before, after in pairwise(found)
+             if before[0] == after[0] and after[1] == before[1] + 1]
     return mean(steps) if steps else 0
 
 
@@ -291,9 +295,9 @@ def report(found):
     errors = {rule: _by_month(found, rule, _error) for rule in RULES}
     months = sorted(errors[IN_USE])
     order = sorted(RULES, key=lambda rule: mean(errors[rule].values()))
-    lines = [f"{len(found)} forecasts of {len(months)} months. Error and bias in percent of the average error of mean30 "
-             "in that part of the month.", "bias above 0: the forecast expects more spending than there was. low: how "
-             "many forecasts were too low.", "",
+    lines = [f"{len(found)} forecasts of {len(months)} months. Error and bias in percent of the average error of "
+             "mean30 in that part of the month.", "bias above 0: the forecast expects more spending than there was. "
+             "low: how many forecasts were too low.", "",
              f"{'rule':24}" + "".join(f"{name + ' err':>11}{'bias':>6}{'low':>6}" for name in base)]
     for rule in order:
         cells = []
@@ -307,10 +311,12 @@ def report(found):
     chance = random.Random(1)
     draws = [chance.choices(months, k=len(months)) for _ in range(DRAWS)]
     still = _moves(found, IN_USE) or 1
-    lines += ["", f"Compared with {IN_USE}, the rule in use. better: in how many of the {len(months)} months the average "
-              "error was smaller.", "error: 90% of the draws with whole months drawn again. If 100 lies inside, these "
-              "months can't tell the two rules apart.", "worst: the error of the worst month. moves: how much the "
-              "forecast changes between two replayed days.", "",
+    lines += ["",
+              f"Compared with {IN_USE}, the rule in use. better: in how many of the {len(months)} months the average "
+              "error was smaller.",
+              "error: 90% of the draws with whole months drawn again. If 100 lies inside, these months can't tell the "
+              "two rules apart.",
+              "worst: the error of the worst month. moves: how much the forecast changes from one day to the next.", "",
               f"{'rule':24}{'better':>8}{'error':>7}{'from':>7}{'to':>6}{'worst':>7}{'moves':>7}"]
     for rule in order:
         own, used = errors[rule], errors[IN_USE]
