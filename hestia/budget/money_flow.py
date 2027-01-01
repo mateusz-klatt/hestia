@@ -113,9 +113,20 @@ class _Ledger:
         """Whether the payments are known since ``boundary``. An account that was empty before the first one was new."""
         return self.first_day is not None and (base == _ZERO or self.first_day <= boundary)
 
-    def covers(self, since: str, cutoff: str) -> bool:
-        """Whether a clean transaction sync covered every day from ``since`` through ``cutoff``."""
-        return self._covered is not None and self._covered[0] <= since and self._covered[1] >= cutoff
+    def covers(self, since: str, until: str) -> bool:
+        """Whether a clean transaction sync covered every day from ``since`` through ``until``."""
+        return self._covered is not None and self._covered[0] <= since and self._covered[1] >= until
+
+    def agrees(self, since: str, cutoff: str) -> bool:
+        """Whether one base fits all balances from ``since`` to ``cutoff`` and the closest one before and after them.
+
+        If none does, the balances changed without a payment that explains it, so a payment is missing.
+        """
+        days = [day for day in self._bases if since <= day <= cutoff]
+        for nearby in (_close_to(_shifted(since, -_DAY), later=False), _close_to(cutoff, later=True)):
+            days.extend([day for day in nearby if day in self._bases][:1])
+        reads = [set(self._bases[day]) for day in days]
+        return not reads or bool(set.intersection(*reads))
 
     def balance(self, boundary: str, base: str | None, *, told: bool) -> str | None:
         """The balance at the start of ``boundary``. If the bank didn't tell one close to it, it is calculated."""
@@ -136,6 +147,8 @@ class _Account:
         self.row, self.kind, self.currency = row, kind, currency
         self.sides: list[Side] = []
         self._ledger, self._start, self._cutoff, self._after = ledger, start, cutoff, _shifted(cutoff, _DAY)
+        # A read on the last day of an ended month can miss what was booked after it. Only a later one is proof.
+        self._read_until = cutoff if running else self._after
         # In the first days of a month, a balance from before it must not check itself.
         last_days = [day for day in _close_to(cutoff, later=not running) if day >= start]
         opening, closing = ledger.bases(self._before(start)), ledger.bases(last_days)
@@ -157,10 +170,13 @@ class _Account:
     @property
     def known_from(self) -> str | None:
         """The first known payment, if earlier ones of this month can be missing."""
-        if (self.check == "matches" or self._ledger.reaches(self._start, self._base)
-                or self._ledger.covers(self._start, self._cutoff)):
+        if self.check == "matches" or self._ledger.reaches(self._start, self._base) or self._is_proven(self._start):
             return None
         return self._ledger.first_day
+
+    def _is_proven(self, since: str) -> bool:
+        """Whether a clean read has every payment from ``since`` to the cutoff, and no balance says otherwise."""
+        return self._ledger.covers(since, self._read_until) and self._ledger.agrees(since, self._cutoff)
 
     def change(self, since: str) -> tuple[str | None, bool]:
         """What changed from ``since`` to the end of the month, and whether this is everything. ``None`` if unknown."""
@@ -170,10 +186,10 @@ class _Account:
             start = self._ledger.balance(since, told[0] if told else self._base, told=bool(told))
         if start is not None and self.closing is not None:
             return month._sub_money(self.closing, start), True
-        covered = self._ledger.covers(since, self._cutoff)
+        proven = self._is_proven(since)
         if self._ledger.first_day is None:
-            return None, covered
-        return self._ledger.moved(since, self._after), self._ledger.reaches(since) or covered
+            return None, proven
+        return self._ledger.moved(since, self._after), self._ledger.reaches(since) or proven
 
 
 class MoneyFlow:
