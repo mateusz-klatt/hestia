@@ -143,9 +143,9 @@ The window ends yesterday, because today isn't over. Banks book almost all purch
 - A series is paid on its usual day of the month, the day that most of its last six payments share. A payment counts for the closest usual day: October's payment on Monday 2 November is still October's, and November's on Friday 30 October is already November's.
 - It is due when this month's payment is missing. If the usual day has passed, it is overdue, and the forecast adds it today.
 - A subscription that always comes after exactly 28 or exactly 30 days is expected that many days after its last payment, even twice in one month.
-- When a subscription moves to another account, its payments there are recognised by name and amount (choosing the closest amount when several series share the name), so it doesn't count twice. That also holds when it returns to its first account and pays within five days of the expected day. Another purchase at the same shop doesn't take the place of a payment that comes on time.
+- When a subscription moves to another account, its payments there are recognised by name and amount (choosing the closest amount when several series share the name), so it doesn't count twice. That also holds when it returns to its first account and pays within five days of the expected day. Another purchase at the same shop doesn't take the place of a payment that comes on time. A payment marked as one-off never continues a series.
 - A series that only closed accounts paid has ended.
-- If the new account pays more than five days off the usual day, only its payments tell the usual day from then on. A single payment that is late doesn't change it.
+- If the new account pays more than five days off the usual day, only its payments tell the usual day from its second payment on. A single one can also be late or a purchase.
 - The new account's third payment gives it a series of its own. That one replaces the old one, so the old one doesn't stay due while nobody reads its account.
 - A series has ended when there was no payment for over 45 days before its account was last read. This also holds for an account whose bank consent has expired.
 

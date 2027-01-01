@@ -653,6 +653,21 @@ class RecurringTests(ForecastCase):
                 self.assertEqual((projected.last_date, projected.amount, projected.account_ids),
                                  (payment[1], "300", (payment[0],)))
 
+    def test_a_payment_marked_as_one_off_never_continues_a_series(self):
+        gym, hint = series("Gym", "300", "2026-07-01", "2026-08-01", "2026-09-01")
+        moved = tx("gym-october", "300", "2026-10-01", account="acc-b", name="Gym")
+        for account_id in ("acc-a", "acc-b"):
+            # Without the mark the same purchase is the payment of November.
+            for label, due, last_date, payer in ((None, [], "2026-11-01", account_id),
+                                                 ("Gift", [("Gym", "300", "2026-11-01")], "2026-10-01", "acc-b")):
+                with self.subTest(account=account_id, label=label):
+                    purchase = tx("purchase", "300", "2026-11-01", account=account_id, name="Gym", label=label)
+                    rows = [*gym, moved, purchase]
+                    result = self.forecast(*BASE, *EVERYDAY, *rows, hints=[hint], today="2026-11-10")
+                    self.assertEqual(self.due(result), due)
+                    projected, = moved_series([hint], rows, frozenset())
+                    self.assertEqual((projected.last_date, projected.account_ids), (last_date, (payer,)))
+
     def test_the_first_account_goes_on_with_a_series_only_on_time(self):
         gym, hint = series("Gym", "300", "2026-07-01", "2026-08-01", "2026-09-01")
         moved = tx("moved", "300", "2026-10-01", account="acc-b", name="Gym")
@@ -683,19 +698,19 @@ class RecurringTests(ForecastCase):
             return [item["expected_date"] for item in result["fixed"]["items"]]
 
         late = ("2026-08-25", "2026-09-25", "2026-10-25")
-        self.assertEqual(due(*late, moved=["2026-11-08"], today="2026-11-10"), [])
-        self.assertEqual(due(*late, moved=["2026-11-08"], today="2026-12-02"), ["2026-12-08"])
-        self.assertEqual(due("2026-08-05", "2026-09-05", "2026-10-05", moved=["2026-10-28"], today="2026-11-10"),
-                         ["2026-11-28"])
+        self.assertEqual(due(*late, moved=["2026-11-08", "2026-12-08"], today="2026-12-10"), [])
+        self.assertEqual(due(*late, moved=["2026-11-08", "2026-12-08"], today="2027-01-02"), ["2027-01-08"])
+        early = ("2026-08-05", "2026-09-05", "2026-10-05")
+        self.assertEqual(due(*early, moved=["2026-10-28", "2026-11-28"], today="2026-12-10"), ["2026-12-28"])
+        # A single payment can also be late or a purchase at the same shop, so it doesn't change the usual day.
+        self.assertEqual(due(*late, moved=["2026-11-08"], today="2026-11-10"), ["2026-11-25"])
+        self.assertEqual(due(*late, moved=["2026-12-02"], today="2026-12-10"), ["2026-12-25"])
+        # A payment that a weekend moved doesn't change it, either.
+        self.assertEqual(due("2026-07-01", "2026-08-01", "2026-09-01", moved=["2026-10-01", "2026-10-30"],
+                             today="2026-11-10"), [])
         # A payment every 28 days keeps its rhythm.
         self.assertEqual(due("2026-08-10", "2026-09-07", "2026-10-05", moved=["2026-11-02"], today="2026-11-10"),
                          ["2026-11-30"])
-        # Payments that weekends move, or a single one that is late, don't make a new usual day. Two of them do.
-        first = ("2026-07-01", "2026-08-01", "2026-09-01")
-        self.assertEqual(due(*first, moved=["2026-10-01", "2026-10-30"], today="2026-11-10"), [])
-        unpaid = ("2026-07-25", "2026-08-25", "2026-09-25")
-        self.assertEqual(due(*unpaid, moved=["2026-11-02"], today="2026-11-10"), ["2026-11-25"])
-        self.assertEqual(due(*unpaid, moved=["2026-11-02", "2026-12-02"], today="2026-12-10"), [])
 
     def test_a_moved_payment_joins_the_series_with_the_closest_amount(self):
         mobile_50, hint_50 = series("Mobile", "50", "2026-08-10", "2026-09-10", "2026-10-10")

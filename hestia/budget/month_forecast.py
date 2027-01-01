@@ -406,12 +406,11 @@ class MonthForecast:
         usual = _usual_day(days)
         cycle = _day_cycle(days, usual)
         if cycle is None:
-            # Another account can have another usual day. Then only the payments since the move tell it.
-            # A single payment more than a month after the one before can also just be late.
+            # Another account can have another usual day, and then only its own payments tell it. A single one can also
+            # be late or a purchase at the same shop.
             since_move = takewhile(lambda item: item.account_id == payments[-1].account_id, reversed(payments))
             moved = days[-sum(1 for _ in since_move):]
-            if (min(_misses(usual, moved)) > _MATCH_DAYS
-                    and (len(moved) > 1 or (days[-1] - days[-2]).days <= _MONTH_DAYS)):
+            if len(moved) > 1 and min(_misses(usual, moved)) > _MATCH_DAYS:
                 usual = _usual_day(moved)
             # The last payment belongs to the closest usual day. That can be one of the month before or after.
             if _closest(usual, days[-1]).isoformat()[:7] < self._month:
@@ -918,7 +917,7 @@ def _moved_by_series(entries: Sequence[tuple[recurring.RecurringHint, str]],
         groups[hint.currency, hint.normalized_label].append(series)
     for (currency, name), group in groups.items():
         for item in by_name.get(currency, {}).get(name, ()):
-            if item.key in taken:
+            if item.key in taken or item.is_one_off:
                 continue
             similar = sorted((series for series in group if series.is_like(item)),
                              key=lambda series: series.drift(item))
