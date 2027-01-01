@@ -49,7 +49,7 @@ class RegistryTests(unittest.TestCase):
                 with self.assertLogs("hestia.registry", "WARNING"):
                     registry = Registry.load(path)
                 registry.set_user(7, name="Synthetic lamp")
-                with mock.patch("hestia.registry.shutil.copy2", side_effect=OSError("no space")):
+                with mock.patch("hestia.registry.os.fsync", side_effect=OSError("no space")):
                     self.assertRaises(OSError, registry.save)   # no copy, no save
                 self.assertEqual({file.name: file.read_bytes() for file in Path(folder).iterdir()},
                                  {"registry.json": raw})
@@ -59,6 +59,15 @@ class RegistryTests(unittest.TestCase):
                 self.assertEqual([file.read_bytes() for file in Path(folder).glob("registry.json.damaged-*")], [raw])
                 self.assertEqual(Registry.load(path).nodes["7"]["name"], "Synthetic lamp")
 
+    def test_the_copy_of_a_damaged_file_is_never_overwritten(self):
+        self.path.write_bytes(b"not json")
+        with self.assertLogs("hestia.registry", "WARNING"):
+            both = [Registry.load(self.path), Registry.load(self.path)]
+        for registry in both:
+            registry.save()
+        copies = [copy.read_bytes() for copy in self.dir.glob("registry.json.damaged-*")]
+        self.assertEqual((len(copies), copies.count(b"not json")), (2, 1))
+
     def test_a_damaged_file_that_was_moved_away_does_not_stop_the_save(self):
         self.path.write_bytes(b"not json")
         with self.assertLogs("hestia.registry", "WARNING"):
@@ -66,6 +75,25 @@ class RegistryTests(unittest.TestCase):
         self.path.unlink()
         registry.save()
         self.assertEqual(list(self.dir.iterdir()), [self.path])
+
+    def test_an_entry_under_another_form_of_the_number_belongs_to_the_device(self):
+        """Otherwise nothing finds the entry, and its marks no longer keep a command away."""
+        marked = {"type": "light", "inactive": True, "exclude_from_all": True}
+        plain = {"name": "Synthetic lamp", "endpoint_exclude": {"1": False}}
+        older = {"name": "Synthetic old", "assistant": True, "inactive": True, "endpoint_exclude": {"2": True}}
+        klima = {"assistant": True}
+        for first, second in (("7", "07"), ("07", "7")):
+            stored = {"05": marked, "0x06": marked, first: plain if first == "7" else older,
+                      second: plain if second == "7" else older, "8": marked, " 08": {}, "klima": klima, "lamp": {}}
+            self.path.write_text(json.dumps({"nodes": stored}), encoding="utf-8")
+            with self.subTest(first=first), self.assertLogs("hestia.registry", "WARNING") as logs:
+                nodes = Registry.load(self.path).nodes
+                # Of two entries the one under the plain number counts. Only what protects the device comes along.
+                self.assertEqual(nodes, {
+                    "5": marked, "6": marked, "8": marked, "klima": klima, "lamp": {},
+                    "7": {"name": "Synthetic lamp", "inactive": True, "endpoint_exclude": {"1": False, "2": True}}})
+                self.assertEqual({record.args for record in logs.records},
+                                 {("05", "5"), ("0x06", "6"), ("07", "7"), (" 08", "8")})
 
     def test_load_leaves_out_damaged_parts_and_keeps_the_rest(self):
         whole = {"name": "Synthetic lamp", "endpoint_names": {"1": "Synthetic left"}, "endpoint_exclude": {"2": True}}

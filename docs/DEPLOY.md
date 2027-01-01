@@ -83,7 +83,7 @@ Future migrations that batch-alter `budget_receipts`, which lines reference, nee
 Hestia starts even if a saved device entry is damaged. It leaves out what it can't read and logs a warning. The next save replaces the stored data, so the original is kept for a repair:
 
 - **SQLite:** at the start, the text of each damaged entry is copied to `app_meta`, under the key `damaged_node:<device>:<checksum>` that the warning names. To bring an entry back, stop Hestia, correct the text and write it to `entry_json` in the table `nodes`.
-- **JSON file:** the first save copies the whole file to `registry.json.damaged-<date>T<time>` in the same folder. If that fails, the save fails too, and the damaged file stays.
+- **JSON file:** the first save copies the whole file to `registry.json.damaged-…` in the same folder, with a new name each time. If that fails, the save fails too, and the damaged file stays.
 
 The one-time import of `registry.json` into SQLite stops the start if the file is damaged. Repair the file, or move it away to start without any devices.
 

@@ -15,7 +15,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -104,18 +103,40 @@ def _usable_entry(key, stored: dict) -> dict:
     return entry
 
 
+def _stored_key(key: str) -> str:
+    """The key under which everything looks for a stored entry: ``"5"`` also for ``"05"`` or ``"0x05"``."""
+    for base in (10, 0):
+        try:
+            return str(int(key, base))
+        except ValueError:
+            continue
+    return key    # not a node, such as KLIMA_KEY
+
+
+def _with_marks_of(entry: dict, other: dict) -> dict:
+    """``entry`` with what keeps a command away in ``other``, a second entry of the same device."""
+    marks = {mark: True for mark in ("inactive", "exclude_from_all", "multi_channel") if other.get(mark)}
+    excluded = {channel: True for channel, out in other.get("endpoint_exclude", {}).items() if out}
+    if excluded:
+        marks["endpoint_exclude"] = entry.get("endpoint_exclude", {}) | excluded
+    return entry | marks
+
+
 def usable_nodes(nodes) -> dict:
-    """The stored entries without their damaged parts, each of them logged. One of those would stop the start, or take
-    all devices off the list."""
+    """The stored entries under their plain keys and without their damaged parts, each of them logged. One of those
+    would stop the start, or take all devices off the list, or no command would see the marks of the entry."""
     if not isinstance(nodes, dict):
         log.warning("the nodes of the registry are not an object — starting empty")
         return {}
     usable = {}
-    for key, entry in nodes.items():
-        if isinstance(entry, dict):
-            usable[key] = _usable_entry(key, entry)
-        else:
+    for key in sorted(nodes, key=lambda key: _stored_key(key) != key):    # the plain key first: its entry counts
+        if not isinstance(nodes[key], dict):
             log.warning("ignoring registry entry %r: not an object", key)
+            continue
+        entry, node = _usable_entry(key, nodes[key]), _stored_key(key)
+        if node != key:
+            log.warning("registry entry %r belongs to device %s", key, node)
+        usable[node] = _with_marks_of(usable[node], entry) if node in usable else entry
     return usable
 
 
@@ -206,19 +227,28 @@ class Registry:
             self._writer(payload)
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=str(self.path.parent), suffix=".tmp")
+        if self.damaged and self.path.exists():    # without the copy nobody could repair it, so no copy, no save
+            self._write_beside(self.path.read_bytes(), prefix=f"{self.path.name}.damaged-")
+        self.damaged = False
+        tmp = self._write_beside(payload, suffix=".tmp")
         try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
-            if self.damaged and self.path.exists():  # without the copy nobody could repair it, so no copy, no save
-                shutil.copy2(self.path, f"{self.path}.damaged-{time.strftime('%Y%m%dT%H%M%S')}")
-            self.damaged = False
             os.replace(tmp, self.path)
         except OSError:
             Path(tmp).unlink(missing_ok=True)
             raise
+
+    def _write_beside(self, content: bytes, **name) -> str:
+        """Write ``content`` to disk next to the registry, in a file with a new name. It is gone again if that fails."""
+        fd, path = tempfile.mkstemp(dir=str(self.path.parent), **name)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+        except OSError:
+            Path(path).unlink(missing_ok=True)
+            raise
+        return path
 
     def save(self) -> None:
         """Atomically persist the registry: serialise, write a temp file,

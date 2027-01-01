@@ -27,6 +27,7 @@ htmlcov/
 # configuration they live on the bind-mounted data/ volume
 # (HESTIA_REGISTRY / HESTIA_AUTOMATIONS point at /data/).
 registry.json
+registry.json.damaged-*
 automations.json
 data/
 

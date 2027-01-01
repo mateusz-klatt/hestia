@@ -2989,6 +2989,26 @@ class AutosaveTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(proxy._feed_discovery(rt, report))
         self.assertTrue(rt.registry.nodes["200"]["multi_channel"])
 
+    async def test_marks_under_another_form_of_the_number_hold_after_the_discovery(self):
+        """A device stored as "05" reports as 5. Its marks keep the scenes and every other command away (#769)."""
+        report = Frame(build_frame(0x1E, 0x09, tlv(0x0047, b"\x05") + tlv(0x0046, b"\x25\x03\xff"))[1:-1])
+        command = {"op": "switch", "node": 5, "on": True}
+        for marks in ({}, {"exclude_from_all": True}, {"inactive": True}, {"inactive": True, "exclude_from_all": True}):
+            with self.subTest(marks=marks), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "registry.json"
+                path.write_text(json.dumps({"nodes": {"05": {"type": "light", "type_confirmed": True, **marks}}}))
+                with self.assertLogs("hestia.registry", "WARNING"):
+                    rt = proxy.ProxyRuntime(registry=proxy.Registry.load(path))
+                rt.sessions.append(make_session(rt))
+                proxy._feed_discovery(rt, report)
+                self.assertEqual(list(rt.registry.nodes), ["5"])
+                self.assertEqual(web._scene_ops(rt, "lights_on"), [] if marks else [command])
+                if "inactive" in marks:
+                    with self.assertRaises(ValueError):
+                        await proxy.process_control_op(rt, command)
+                else:
+                    self.assertTrue((await proxy.process_control_op(rt, command))["ok"])
+
     async def test_a_command_to_one_channel_does_not_add_a_device(self):
         rt = proxy.ProxyRuntime()
         rt.registry.nodes = {"6": {"type": "light"}}
