@@ -310,23 +310,22 @@ def report(found):
 
     chance = random.Random(1)
     draws = [chance.choices(months, k=len(months)) for _ in range(DRAWS)]
-    still = _moves(found, IN_USE) or 1
     lines += ["",
               f"Compared with {IN_USE}, the rule in use. better: in how many of the {len(months)} months the average "
               "error was smaller.",
               "error: 90% of the draws with whole months drawn again. If 100 lies inside, these months can't tell the "
               "two rules apart.",
-              "worst: the error of the worst month. moves: how much the forecast changes from one day to the next.", "",
-              f"{'rule':24}{'better':>8}{'error':>7}{'from':>7}{'to':>6}{'worst':>7}{'moves':>7}"]
+              "worst: the error of the worst month. moves: how much the forecast changes from one day to the next.",
+              "-: the rule in use had no error there, so there is nothing to compare with.", "",
+              f"{'rule':24}{'better':>8}{'error':>7}{'from':>7}{'to':>7}{'worst':>7}{'moves':>7}"]
     for rule in order:
         own, used = errors[rule], errors[IN_USE]
-        ratios = sorted(100 * sum(own[item] for item in draw) / (sum(used[item] for item in draw) or 1)
-                        for draw in draws)
-        lines.append(f"{rule:24}{sum(own[item] < used[item] for item in months):8}"
-                     f"{100 * sum(own.values()) / (sum(used.values()) or 1):7.0f}"
-                     f"{ratios[DRAWS // 20]:7.0f}{ratios[-DRAWS // 20]:6.0f}"
-                     f"{100 * max(own.values()) / (max(used.values()) or 1):7.0f}"
-                     f"{float(100 * _moves(found, rule) / still):7.0f}")
+        drawn = [(sum(own[item] for item in draw), sum(used[item] for item in draw)) for draw in draws]
+        drawn = sorted((pair for pair in drawn if pair[1]), key=lambda pair: pair[0] / pair[1]) or [(0, 0)]
+        lines.append(f"{rule:24}{sum(own[item] < used[item] for item in months):8}" + "".join(
+            f"{float(100 * value / reference):7.0f}" if reference else f"{'-':>7}" for value, reference in (
+                (sum(own.values()), sum(used.values())), drawn[len(drawn) // 20], drawn[-len(drawn) // 20],
+                (max(own.values()), max(used.values())), (_moves(found, rule), _moves(found, IN_USE)))))
     return "\n".join(lines)
 
 
