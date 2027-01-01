@@ -196,7 +196,9 @@ TOOLS = {tool.name: tool for tool in (
                  "overview", {"period": _PERIOD, "currency": _CURRENCY}, required=("period",)),
     _budget_tool("budget_month", "Month budget",
                  "The month budget: planned versus actual spending and what remains. For the current month, forecast "
-                 "says how the month will end and how much can go to savings (savings.spare). month_result is what an "
+                 "shows how the month will end. savings.left_now is available now, at_pace assumes no more income, "
+                 "and in_budget is the lowest expected balance on lowest_on with dated income and capped spending. "
+                 "Positive spare can go to savings. Negative spare is the projected shortfall. month_result is what an "
                  "ended month left over or was missing: the past month you ask for, otherwise the month before. Its "
                  "move is the suggested transfer, and amount_now is the part that has to be moved now. savings.spare "
                  "already counts that money, so don't add the two. savings_transfers is what went to and from savings. "
@@ -438,6 +440,7 @@ _MONTH_PARTS = {
     "include_in_transit": True,
     "include_left_out": True,
     "include_allowance": True,
+    "include_liquidity": True,
 }
 
 

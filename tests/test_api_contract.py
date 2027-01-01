@@ -62,6 +62,25 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.141.0 (#771): two liquidity scenarios for the aggregate, with unchanged holder rows.
+        savings = schemas["BudgetAnalyticsMonthForecastSavings"]
+        for field in ("at_pace", "in_budget", "lowest_on", "expected_income", "rent_cover", "everyday_in_budget",
+                      "shortfall_is_minor"):
+            self.assertNotIn(field, savings["required"])
+            added = savings["properties"].pop(field)
+            self.assertIn(api_contract.LIQUIDITY_VERSION_LABEL, added["description"])
+            self.assertNotIn("default", added)
+        for field in ("spare", "holders"):
+            self.assertIn(api_contract.LIQUIDITY_VERSION_LABEL, savings["properties"][field]["description"])
+        savings["properties"]["spare"]["description"] = (
+            schemas["BudgetAnalyticsMonthForecastHolder"]["properties"]["spare"]["description"])
+        savings["properties"]["holders"]["description"] = (
+            "The same by holder, adding up to the total. Everyday spending is divided by whose accounts it "
+            "left. Empty while no account has a holder.")
+        document["info"]["version"] = "0.140.0"
+        canonical_0_140 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_140).hexdigest(),
+                         "345d5a79c36ccce177d668137d0e8233e29b3183eed8fec229993a860ccd4f51")
         # 0.140.0: what is left after the fixed payments, per day and per week.
         forecast = schemas["BudgetAnalyticsMonthForecast"]
         self.assertNotIn("allowance", forecast["required"])

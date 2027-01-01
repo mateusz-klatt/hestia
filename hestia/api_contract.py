@@ -416,7 +416,11 @@ LEFT_OUT_VERSION = tuple(int(part) for part in LEFT_OUT_VERSION_LABEL.split(".")
 #          X-Hestia-Contract-Version. No migration.
 ALLOWANCE_VERSION_LABEL = "0.140.0"
 ALLOWANCE_VERSION = tuple(int(part) for part in ALLOWANCE_VERSION_LABEL.split("."))
-CONTRACT_VERSION = ALLOWANCE_VERSION_LABEL
+# 0.141.0: dated liquidity on forecast.savings of the monthly budget (#771). Only clients that negotiate this
+#          version via X-Hestia-Contract-Version receive the new scenarios and the revised aggregate spare.
+LIQUIDITY_VERSION_LABEL = "0.141.0"
+LIQUIDITY_VERSION = tuple(int(part) for part in LIQUIDITY_VERSION_LABEL.split("."))
+CONTRACT_VERSION = LIQUIDITY_VERSION_LABEL
 _HOUSEHOLD_RULES_NOTE = (
     f" From {HOUSEHOLD_RULES_VERSION_LABEL}, rules that read whole-household presence "
     "(trigger or condition type household) also require alarm.view.")
@@ -4491,6 +4495,10 @@ class BudgetAnalyticsMonthForecastHolder(BudgetAnalyticsMonthForecastSpare):
 
 
 class BudgetAnalyticsMonthForecastSavings(BudgetAnalyticsMonthForecastSpare):
+    spare: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(description=(
+        f"Before {LIQUIDITY_VERSION_LABEL}, left_now minus still_to_pay. From {LIQUIDITY_VERSION_LABEL}, "
+        "max(at_pace, 0) + min(in_budget, 0). A positive amount can go to savings. A negative amount is a "
+        "projected shortfall even within budget. Null when left_now is unknown."))]
     status: Annotated[Literal["available", "partial"], Field(
         description="partial: a balance is out of date, or an amount is unknown.")]
     in_transit: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
@@ -4498,8 +4506,39 @@ class BudgetAnalyticsMonthForecastSavings(BudgetAnalyticsMonthForecastSpare):
             "The part of left_now that is still on the way between own accounts. "
             f"Omitted before {IN_TRANSIT_VERSION_LABEL}."))] = None
     holders: Annotated[list[BudgetAnalyticsMonthForecastHolder], Field(
-        description="The same by holder, adding up to the total. Everyday spending is divided by whose accounts it "
-                    "left. Empty while no account has a holder.")]
+        description="By holder, each spare is left_now minus still_to_pay. Everyday spending is divided by whose "
+                    "accounts it left. Empty while no account has a holder. "
+                    f"From {LIQUIDITY_VERSION_LABEL}, empty unless the aggregate spare is positive.")]
+    shortfall_is_minor: Annotated[bool, Field(
+        default=None, json_schema_extra=_OMIT, description=(
+            "Use neutral text for a month-end gap smaller than one day of planned everyday spending when "
+            "current funds and every fixed payment are covered. This never changes the amount. "
+            f"Omitted before {LIQUIDITY_VERSION_LABEL}."))] = None
+    at_pace: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        default=None, json_schema_extra=_OMIT, description=(
+            "Month-end balance at the current spending pace without further income, equal to left_now minus "
+            f"still_to_pay. Null when left_now is unknown. Omitted before {LIQUIDITY_VERSION_LABEL}."))] = None
+    in_budget: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(
+        default=None, json_schema_extra=_OMIT, description=(
+            "Lowest of the opening balance and each daily closing balance through month end, counting expected "
+            "income, rent cover and fixed payments on their dates and limiting everyday spending to the budget. "
+            f"Null when left_now is unknown. Omitted before {LIQUIDITY_VERSION_LABEL}."))] = None
+    lowest_on: Annotated[Annotated[str, Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")] | None, Field(
+        default=None, json_schema_extra=_OMIT, description=(
+            "First date the balance reaches in_budget, today for the opening balance. "
+            f"Null when left_now is unknown. Omitted before {LIQUIDITY_VERSION_LABEL}."))] = None
+    expected_income: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        default=None, json_schema_extra=_OMIT, description=(
+            "Expected income applied on its due dates when calculating in_budget, excluding rent cover. "
+            f"Omitted before {LIQUIDITY_VERSION_LABEL}."))] = None
+    rent_cover: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        default=None, json_schema_extra=_OMIT, description=(
+            "Expected rent that covers mortgage payments and has yet to arrive. "
+            f"Omitted before {LIQUIDITY_VERSION_LABEL}."))] = None
+    everyday_in_budget: Annotated[BudgetAnalyticsMonthlyBudgetMoney, Field(
+        default=None, json_schema_extra=_OMIT, description=(
+            "Everyday spending still expected, capped at the nonnegative amount left after fixed payments. "
+            f"Omitted before {LIQUIDITY_VERSION_LABEL}."))] = None
 
 
 class BudgetAnalyticsMonthForecast(BaseModel):

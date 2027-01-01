@@ -217,12 +217,45 @@ const rentCoversMortgage = (forecast: AnalyticsMonthForecast, passThrough: Analy
   isPositiveDecimal(passThrough?.unapplied_rent ?? "0")
   && forecast.fixed.items.some((item) => item.source === "mortgage" && item.budget_amount !== item.amount);
 
-/** The accounts cover the full payments. The separate budget forecast can count future income. */
+/** The low point can precede a deposit. The whole-month totals below it need not add up to that day's balance. */
+function accountOutlook(savings: AnalyticsMonthForecastSavings, locale: string, money: (amount: string) => string) {
+  const { in_budget: minimum, lowest_on: lowestOn, spare } = savings;
+  if (minimum == null || lowestOn == null || spare === null) return null;
+
+  const date = formatShortDate(lowestOn, locale);
+  let advice = null;
+  if (isZero(spare)) {
+    advice = <p>{t("budget.monthBudget.accountNoMove")}</p>;
+  } else if (isNegative(spare)) {
+    const colour = savings.shortfall_is_minor === true ? "budget-muted" : "budget-warn";
+    advice = <p className={colour}>{t("budget.monthBudget.accountGap", { date, amount: money(opposite(spare)) })}</p>;
+  }
+
+  const parts = [
+    { label: t("budget.monthBudget.accountMinimum", { date }), amount: minimum, always: true },
+    { label: t("budget.monthBudget.expectedIncomeTitle"), amount: savings.expected_income },
+    { label: t("budget.monthBudget.matchedRent"), amount: savings.rent_cover },
+    { label: t("budget.monthBudget.accountEveryday"), amount: savings.everyday_in_budget, always: true },
+  ];
+  return {
+    advice,
+    details: (
+      <dl>
+        {parts.map(({ label, amount, always }) => amount === undefined || (!always && isZero(amount)) ? null : (
+          <Fragment key={label}><dt>{label}</dt><dd>{money(amount)}</dd></Fragment>
+        ))}
+      </dl>
+    ),
+  };
+}
+
+/** Before 0.141.0 spare itself was the projection without further income. Explicit null means unknown. */
 function SavingsTile({ savings, rentCovers, end, currency, locale }: {
   savings: AnalyticsMonthForecastSavings; rentCovers: boolean; end: string; currency: string; locale: string;
 }) {
   const money = (amount: string) => formatAmount(amount, currency, locale);
-  const { spare, left_now: leftNow, in_transit: inTransit = "0" } = savings;
+  const { spare, at_pace: atPace = spare, left_now: leftNow, in_transit: inTransit = "0" } = savings;
+  const outlook = accountOutlook(savings, locale, money);
   return (
     <Tile title={t("budget.monthBudget.accountFunds")}
       chips={savings.status === "partial" ? [t("budget.money.partial")] : []}>
@@ -241,19 +274,21 @@ function SavingsTile({ savings, rentCovers, end, currency, locale }: {
           {rentCovers ? <small className="budget-muted"> ({t("budget.monthBudget.alsoCoveredByRent")})</small> : null}
         </dt>
         <dd>{money(savings.still_to_pay)}</dd>
-        {spare === null ? null : (
+        {atPace === null ? null : (
           <>
             <dt>
               {t("budget.monthBudget.accountProjection", { date: formatShortDate(end, locale) })}
-              {isPositiveDecimal(spare) ? <small> · {t("budget.monthBudget.moveToSavings")}</small> : null}
+              {spare !== null && isPositiveDecimal(spare) ? <small> · {t("budget.monthBudget.moveToSavings")}</small> : null}
             </dt>
-            <dd><strong>{money(spare)}</strong></dd>
+            <dd><strong>{money(atPace)}</strong></dd>
           </>
         )}
       </dl>
+      {outlook?.advice}
       <details className="budget-recurring-evidence">
         <summary>{t("budget.monthBudget.forecastDetails")}</summary>
         <p>{t("budget.money.leftNote")}</p>
+        {outlook?.details}
         {savings.holders.length === 0 ? null : (
           <dl className="budget-holders" aria-label={t("budget.money.whose")}>
             {savings.holders.map((row) => (

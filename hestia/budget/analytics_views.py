@@ -1968,12 +1968,14 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             raise AnalyticsError(_DATA_ERROR, 500) from None
         return balances, credit_limits, balance_timestamps
 
-    def _month_forecast(self, session, owner, snapshot, *, settings, evaluated_at, currency, key_context):
+    def _month_forecast(self, session, owner, snapshot, *, settings, evaluated_at, currency, key_context,
+                        include_liquidity):
         """The month-end forecast with everything it needs besides the ledger, from the same snapshot."""
         accounts = self._money_accounts(session, owner)
         # The money overview uses income only. The month evaluation checks every row itself.
         income = [row for row in snapshot["transactions"] if row["effective"]["kind"] == "income"]
         return month_forecast_mod.MonthForecast(
+            include_liquidity=include_liquidity,
             owner=owner, evaluation_date=month_budget_mod.warsaw_date(evaluated_at)[0],
             currency=month_budget_mod.validate_monthly_budget_query(None, currency)[1],
             hints=_forecast_recurring(_merchant_snapshot(session, owner, snapshot)),
@@ -2015,7 +2017,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                                           include_expected_rent_pass_through=False, include_forecast=False,
                                           include_month_result=False, include_income_suggestions=False,
                                           include_in_transit=False, include_left_out=False,
-                                          include_allowance=False):
+                                          include_allowance=False, include_liquidity=False):
         key_context = self._rule_key_context(required=False) if include_forecast else None
         try:
             with _read_lock, self._read(owner) as session:
@@ -2041,7 +2043,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 if include_forecast and settings is not None and period in (None, current_month):
                     forecast = self._month_forecast(
                         session, owner, snapshot, settings=settings, evaluated_at=evaluated_at, currency=currency,
-                        key_context=key_context)
+                        key_context=key_context, include_liquidity=include_liquidity)
                 month_result = None if not include_month_result else self._month_result(
                     session, owner, snapshot, period=period, currency=currency, evaluated_at=evaluated_at,
                     settings=settings)
@@ -2081,7 +2083,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
     def monthly_budget(self, owner, *, period=None, currency=None, include_pass_through_evidence=False,
                        include_expected_rent_pass_through=False, include_forecast=False, include_month_result=False,
                        include_income_suggestions=False, include_in_transit=False, include_left_out=False,
-                       include_allowance=False):
+                       include_allowance=False, include_liquidity=False):
         """Evaluate owner-private monthly budget dashboard in one read-only SQLite snapshot."""
         period, currency = _monthly_budget_query(period, currency)
         return self._evaluate_monthly_budget_snapshot(
@@ -2090,14 +2092,14 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             include_expected_rent_pass_through=include_expected_rent_pass_through, include_forecast=include_forecast,
             include_month_result=include_month_result, include_income_suggestions=include_income_suggestions,
             include_in_transit=include_in_transit, include_left_out=include_left_out,
-            include_allowance=include_allowance,
+            include_allowance=include_allowance, include_liquidity=include_liquidity,
         )
 
     def monthly_budget_charts(self, owner, *, period=None, currency=None, history=None, include_pass_through_evidence=False,
                               include_expected_rent_pass_through=False, include_forecast=False,
                               include_month_result=False, include_income_suggestions=False,
                               include_in_transit=False, include_left_out=False,
-                              include_allowance=False):
+                              include_allowance=False, include_liquidity=False):
         """Evaluate owner-private monthly budget dashboard and chart series in one read-only SQLite snapshot."""
         period, currency, history_months = _monthly_budget_charts_query(period, currency, history)
         return self._evaluate_monthly_budget_snapshot(
@@ -2109,7 +2111,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             include_expected_rent_pass_through=include_expected_rent_pass_through, include_forecast=include_forecast,
             include_month_result=include_month_result, include_income_suggestions=include_income_suggestions,
             include_in_transit=include_in_transit, include_left_out=include_left_out,
-            include_allowance=include_allowance,
+            include_allowance=include_allowance, include_liquidity=include_liquidity,
         )
 
     _ANY = object()

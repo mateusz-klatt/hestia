@@ -106,6 +106,8 @@ const IN_TRANSIT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.138.0" } as 
 const LEFT_OUT_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.139.0" } as const;
 /** Adds what is left of the month's budget after the fixed payments, per day and per week. */
 const ALLOWANCE_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.140.0" } as const;
+/** Adds the lowest dated balance and distinguishes it from the projection without deposits. */
+const LIQUIDITY_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.141.0" } as const;
 const INCOME_MONTH_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.116.0" } as const;
 /** Adds whether the check of the links between receipts and payments keeps failing (#620). */
 const RECEIPT_LINK_CHECK_CONTRACT_HEADERS = { [RECEIPT_CONTRACT_HEADER]: "0.121.0" } as const;
@@ -521,8 +523,9 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot. */
   monthlyBudget: (period?: string, currency?: string) =>
     readVersionedAnalytics<AnalyticsMonthlyBudget>(
-      url("analytics/monthly-budget", { period, currency }), ALLOWANCE_CONTRACT_HEADERS,
-      undefined, LEFT_OUT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER], IN_TRANSIT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER], INCOME_MONTH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+      url("analytics/monthly-budget", { period, currency }), LIQUIDITY_CONTRACT_HEADERS,
+      undefined, ALLOWANCE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER], LEFT_OUT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+      IN_TRANSIT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER], INCOME_MONTH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       MONTH_RESULT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       MONTH_FORECAST_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       EXPECTED_RENT_PASS_THROUGH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
@@ -530,8 +533,9 @@ export function createBudgetApi(expectedActor: string | null = null) {
   /** Read-only owner-private monthly budget dashboard and chart series evaluated from one snapshot. */
   monthlyBudgetCharts: (period?: string, currency?: string, history?: 6 | 12) =>
     readVersionedAnalytics<AnalyticsMonthlyBudgetCharts>(
-      url("analytics/monthly-budget/charts", { period, currency, history }), ALLOWANCE_CONTRACT_HEADERS,
-      undefined, LEFT_OUT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER], IN_TRANSIT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER], INCOME_MONTH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+      url("analytics/monthly-budget/charts", { period, currency, history }), LIQUIDITY_CONTRACT_HEADERS,
+      undefined, ALLOWANCE_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER], LEFT_OUT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
+      IN_TRANSIT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER], INCOME_MONTH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       MONTH_RESULT_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       MONTH_FORECAST_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],
       EXPECTED_RENT_PASS_THROUGH_CONTRACT_HEADERS[RECEIPT_CONTRACT_HEADER],

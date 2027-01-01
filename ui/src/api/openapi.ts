@@ -5885,10 +5885,30 @@ export interface components {
         /** BudgetAnalyticsMonthForecastSavings */
         BudgetAnalyticsMonthForecastSavings: {
             /**
+             * At Pace
+             * @description Month-end balance at the current spending pace without further income, equal to left_now minus still_to_pay. Null when left_now is unknown. Omitted before 0.141.0.
+             */
+            at_pace?: string | null;
+            /**
+             * Everyday In Budget
+             * @description Everyday spending still expected, capped at the nonnegative amount left after fixed payments. Omitted before 0.141.0.
+             */
+            everyday_in_budget?: string;
+            /**
+             * Expected Income
+             * @description Expected income applied on its due dates when calculating in_budget, excluding rent cover. Omitted before 0.141.0.
+             */
+            expected_income?: string;
+            /**
              * Holders
-             * @description The same by holder, adding up to the total. Everyday spending is divided by whose accounts it left. Empty while no account has a holder.
+             * @description By holder, each spare is left_now minus still_to_pay. Everyday spending is divided by whose accounts it left. Empty while no account has a holder. From 0.141.0, empty unless the aggregate spare is positive.
              */
             holders: components["schemas"]["BudgetAnalyticsMonthForecastHolder"][];
+            /**
+             * In Budget
+             * @description Lowest of the opening balance and each daily closing balance through month end, counting expected income, rent cover and fixed payments on their dates and limiting everyday spending to the budget. Null when left_now is unknown. Omitted before 0.141.0.
+             */
+            in_budget?: string | null;
             /**
              * In Transit
              * @description The part of left_now that is still on the way between own accounts. Omitted before 0.138.0.
@@ -5900,8 +5920,23 @@ export interface components {
              */
             left_now: string | null;
             /**
+             * Lowest On
+             * @description First date the balance reaches in_budget, today for the opening balance. Null when left_now is unknown. Omitted before 0.141.0.
+             */
+            lowest_on?: string | null;
+            /**
+             * Rent Cover
+             * @description Expected rent that covers mortgage payments and has yet to arrive. Omitted before 0.141.0.
+             */
+            rent_cover?: string;
+            /**
+             * Shortfall Is Minor
+             * @description Use neutral text for a month-end gap smaller than one day of planned everyday spending when current funds and every fixed payment are covered. This never changes the amount. Omitted before 0.141.0.
+             */
+            shortfall_is_minor?: boolean;
+            /**
              * Spare
-             * @description left_now minus still_to_pay: what can go to savings. Below 0: so much is missing.
+             * @description Before 0.141.0, left_now minus still_to_pay. From 0.141.0, max(at_pace, 0) + min(in_budget, 0). A positive amount can go to savings. A negative amount is a projected shortfall even within budget. Null when left_now is unknown.
              */
             spare: string | null;
             /**
