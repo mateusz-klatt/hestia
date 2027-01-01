@@ -92,6 +92,7 @@ class _IncomeCredit:
     amount: str
     day: int
     norm_name: str
+    payer_accounts: frozenset[tuple[str, str]] = frozenset()
 
 
 @dataclass(frozen=True, repr=False)
@@ -611,6 +612,17 @@ def _normalize_debtor_name(metadata: Mapping | None) -> str:
     return " ".join(_CONTROL_RE.sub(" ", unicodedata.normalize("NFC", raw)).split()).casefold()
 
 
+def _payer_accounts(metadata: Mapping | None) -> frozenset[tuple[str, str]]:
+    """The bank accounts that an income came from. An account looks the same however the bank writes it."""
+    accounts = set()
+    for value in (metadata or {}).get("debtor_accounts", ()):
+        try:
+            accounts.add(core.canonical_counterparty_account(value["identification"], value["scheme"]))
+        except core.AnalyticsError:
+            continue
+    return frozenset(accounts)
+
+
 def _calendar_expected_date(day: int, period: str) -> str:
     year, month = int(period[:4]), int(period[5:7])
     last_day = calendar.monthrange(year, month)[1]
@@ -623,10 +635,33 @@ def _window_expected_date(day: int, income_start: str, income_end: str) -> str:
     return expected if expected >= income_start else _calendar_expected_date(day, income_end[:7])
 
 
-def _paid_as_often(name: str, window: Sequence[_IncomeCredit], current_rows: Sequence[_IncomeCredit]) -> bool:
-    """Whether the payer has paid at least as often now as in ``window``, on each account of that window."""
-    before, now = (Counter(row.account_id for row in rows if row.norm_name == name) for rows in (window, current_rows))
-    return bool(before) and before <= now
+def _older_payments(name: str, earlier: Sequence[_IncomeCredit], prior: Sequence[_IncomeCredit],
+                    current: Sequence[_IncomeCredit]) -> list[_IncomeCredit]:
+    """The payer's payments in the window before the last one.
+
+    A bank may begin to write a payer in another way, with an address (#768). Payments under an old name count too, if
+    a bank account has paid into the same account in all three windows. The old name must be gone, and nobody else may
+    use the bank accounts of these payments.
+    """
+    later = (*prior, *current)
+    mine, others = ({account for row in later if (row.norm_name == name) == own for account in row.payer_accounts}
+                    for own in (True, False))
+    old_names = {row.norm_name for row in earlier if mine & row.payer_accounts} - {name}
+    renamed = [row for row in earlier if row.norm_name in old_names]
+    routes = ({(row.account_id, account) for row in rows for account in row.payer_accounts}
+              for rows in (renamed, prior, current))
+    in_use = old_names & {"", *(row.norm_name for row in later)} or any(others & row.payer_accounts for row in renamed)
+    if in_use or not set.intersection(*routes):
+        renamed = []
+    return [row for row in earlier if row.norm_name == name] + renamed
+
+
+def _paid_as_often(name: str, earlier: Sequence[_IncomeCredit], prior: Sequence[_IncomeCredit],
+                   current: Sequence[_IncomeCredit]) -> bool:
+    """Whether the payer has paid as often now as in one of the two windows before, on each account of that window."""
+    now = Counter(row.account_id for row in current if row.norm_name == name)
+    windows = [row for row in prior if row.norm_name == name], _older_payments(name, earlier, prior, current)
+    return any(window and Counter(row.account_id for row in window) <= now for window in windows)
 
 
 def _expected_income_for_category(
@@ -718,8 +753,8 @@ def _expected_income_for_category(
     rem_prior_names = {row.norm_name for row in rem_prior if row.norm_name}
     if earlier_rows is not None:
         # A payer who has paid as often as in one of the two windows before has nothing open.
-        complete = {row.norm_name for row in rem_curr if row.norm_name in rem_prior_names and any(
-            _paid_as_often(row.norm_name, window, current_rows) for window in (prior_rows, earlier_rows))}
+        complete = {name for name in rem_prior_names & {row.norm_name for row in rem_curr}
+                    if _paid_as_often(name, earlier_rows, prior_rows, current_rows)}
         rem_prior = [row for row in rem_prior if row.norm_name not in complete]
         rem_curr = [row for row in rem_curr if row.norm_name not in complete]
         if not rem_prior:
@@ -979,7 +1014,8 @@ class IncomeMonths:
             payer = _normalize_debtor_name(row["metadata"])
             pay_date = self._pay_date(category_id, period, posting_date, payer)
             credits.append(_IncomeCredit(
-                row["account_id"], row["entry_reference"], amount, date.fromisoformat(pay_date).day, payer))
+                row["account_id"], row["entry_reference"], amount, date.fromisoformat(pay_date).day, payer,
+                _payer_accounts(row["metadata"])))
         return credits
 
     def _in_window(self, period: str, posting_date: str) -> bool:
