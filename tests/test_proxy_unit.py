@@ -2956,6 +2956,7 @@ class AutosaveTests(unittest.IsolatedAsyncioTestCase):
     def test_seed_device_state_loads_cached_blob_when_present(self):
         rt = proxy.ProxyRuntime()
         rt.registry.nodes = {
+            "7": {"type": "light"},
             "8": {"endpoint_names": {"1": "Hall"}},
             "9": {"endpoint_exclude": {"2": True}},
             "10": {"name": "Single"},
@@ -2978,6 +2979,52 @@ class AutosaveTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("11", rt.registry.nodes)
         self.assertFalse(rt.state.dirty)
 
+    def test_damaged_state_and_keys_neither_stop_the_start_nor_add_devices(self):
+        rt = proxy.ProxyRuntime()
+        rt.registry.nodes = {"05": {"endpoint_names": {"1": "Synthetic"}}, "6": {"type": "light"}}
+        with mock.patch("hestia.store_sql.load_device_state", return_value={
+                "levels": {"6": 10 ** 400, "7": 40}, "gang": {"200": {"1": True}, "201": {"1": "off"}}}):
+            proxy.seed_device_state(rt)
+        self.assertEqual(rt.registry.nodes, {"05": {"endpoint_names": {"1": "Synthetic"}}, "6": {"type": "light"}})
+        self.assertEqual((rt.state.levels, rt.state.gang), ({7: 40}, {200: {1: True}}))
+        # If the device exists after all, it gets the mark with its first report.
+        report = Frame(build_frame(0x1E, 0x09, tlv(0x0047, b"\xc8") + tlv(0x0046, b"\x25\x03\xff"))[1:-1])
+        self.assertTrue(proxy._feed_discovery(rt, report))
+        self.assertTrue(rt.registry.nodes["200"]["multi_channel"])
+
+    async def test_marks_under_another_form_of_the_number_hold_after_the_discovery(self):
+        """A device stored as "05" reports as 5. Its marks keep the scenes and every other command away (#769)."""
+        report = Frame(build_frame(0x1E, 0x09, tlv(0x0047, b"\x05") + tlv(0x0046, b"\x25\x03\xff"))[1:-1])
+        command = {"op": "switch", "node": 5, "on": True}
+        for marks in ({}, {"exclude_from_all": True}, {"inactive": True}, {"inactive": True, "exclude_from_all": True}):
+            with self.subTest(marks=marks), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "registry.json"
+                path.write_text(json.dumps({"nodes": {"05": {"type": "light", "type_confirmed": True, **marks}}}))
+                with self.assertLogs("hestia.registry", "WARNING"):
+                    rt = proxy.ProxyRuntime(registry=proxy.Registry.load(path))
+                rt.sessions.append(make_session(rt))
+                proxy._feed_discovery(rt, report)
+                self.assertEqual(list(rt.registry.nodes), ["5"])
+                self.assertEqual(web._scene_ops(rt, "lights_on"), [] if marks else [command])
+                if "inactive" in marks:
+                    with self.assertRaises(ValueError):
+                        await proxy.process_control_op(rt, command)
+                else:
+                    self.assertTrue((await proxy.process_control_op(rt, command))["ok"])
+
+    async def test_a_command_to_one_channel_does_not_add_a_device(self):
+        rt = proxy.ProxyRuntime()
+        rt.registry.nodes = {"6": {"type": "light"}}
+        rt.sessions.append(make_session(rt))
+        answer = await proxy.process_control_op(rt, {"op": "switch", "node": 200, "endpoint": 1, "on": True})
+        self.assertTrue(answer["ok"])
+        self.assertEqual(rt.registry.nodes, {"6": {"type": "light"}})
+        self.assertFalse(rt.registry.dirty)
+        # So an event from that node still has to be seen a few times, as from any node that nobody knows.
+        event = Frame(build_frame(0x1E, 0x09, tlv(0x0047, b"\xc8") + tlv(0x0046, b"\x25\x03\xff"))[1:-1])
+        with self.assertLogs("hestia.proxy", "WARNING"):
+            self.assertFalse(proxy._admit_event_node(rt, event))
+
     def test_gang_frame_and_command_echo_latch_multi_channel(self):
         from hestia.protocol import Frame, build_frame, tlv
         rt = proxy.ProxyRuntime()
@@ -2990,6 +3037,7 @@ class AutosaveTests(unittest.IsolatedAsyncioTestCase):
         # Second identical gang report does not re-trigger identity_changed once latched.
         self.assertFalse(proxy._feed_discovery(rt, frame))
         # Command echo for an endpoint switch also latches multi_channel.
+        rt.registry.nodes["8"] = {"type": "light"}
         proxy._publish_command_state(rt, {"op": "switch", "node": 8, "endpoint": 2, "on": True})
         self.assertTrue(rt.registry.nodes["8"]["multi_channel"])
 
@@ -3593,6 +3641,16 @@ class DiscoveryChangedHookTests(unittest.IsolatedAsyncioTestCase):
         for ep in ("x", 0, True):
             with self.assertRaises(ValueError):
                 await proxy.process_control_op(rt, {"op": "whole_home_set", "node": 7, "ep": ep, "exclude": True})
+
+    async def test_a_demote_keeps_a_gang_out_that_never_reported(self):
+        """Otherwise the next "all lights" would drive the whole switch, and with it the silent gang (#769)."""
+        for gangs in ({}, {1: False}):
+            with self.subTest(gangs=gangs), tempfile.TemporaryDirectory() as folder:
+                rt = proxy.ProxyRuntime(registry=proxy.Registry(Path(folder) / "r.json"))
+                rt.registry.set_user(7, exclude_from_all=True)
+                rt.state.gang[7] = gangs
+                await proxy.process_control_op(rt, {"op": "whole_home_set", "node": 7, "ep": 1, "exclude": False})
+                self.assertEqual(rt.registry.nodes["7"]["endpoint_exclude"], {"1": False, "2": True})
 
     async def test_demote_preserves_a_gang_known_only_from_its_opt_out_record(self):
         """A gang with no live state and no label, known only from a historic endpoint_exclude

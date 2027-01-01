@@ -79,6 +79,76 @@ def is_multi_channel(registry, key) -> bool:
     return nodes.get(_key(key), {}).get("multi_channel") is True
 
 
+def _by_channel(channels) -> "tuple[dict, list]":
+    """The values of ``channels`` under the plain number of their channel (``"1"``, also if it is stored as ``"+1"``),
+    and the values whose channel can't be read. If two keys are the same channel, a value that is set wins over an
+    empty one, so an exclusion stays one."""
+    if not isinstance(channels, dict):
+        return {}, [channels] if channels else []
+    known, lost = {}, []
+    for key, value in channels.items():
+        try:
+            channel = str(int(key))
+        except ValueError:
+            lost.append(value)
+        else:
+            known[channel] = channels.get(channel) or known.get(channel) or value
+    return known, lost
+
+
+def _usable_entry(key, stored: dict) -> dict:
+    """``stored`` without the channels that can't be read. That must not let a command reach more than before: the
+    device counts as a switch with channels, and if such a channel was excluded from the whole-home scenes, the whole
+    device is. An administrator can undo both on the page."""
+    entry = dict(stored)
+    for field in [name for name in ("endpoint_names", "endpoint_exclude") if name in entry]:
+        entry[field], lost = _by_channel(entry[field])
+        if lost:
+            log.warning("ignoring %s without a channel number in registry entry %r", field, key)
+            entry["multi_channel"] = True
+        if field == "endpoint_exclude" and any(lost):
+            log.warning("excluding the whole device %r from the whole-home scenes, not only one channel", key)
+            entry["exclude_from_all"] = True
+    return entry
+
+
+def _stored_key(key: str) -> str:
+    """The key under which everything looks for a stored entry: ``"5"`` also for ``"05"`` or ``"0x05"``."""
+    for base in (10, 0):
+        try:
+            return str(int(key, base))
+        except ValueError:
+            continue
+    return key    # not a node, such as KLIMA_KEY
+
+
+def _with_marks_of(entry: dict, other: dict) -> dict:
+    """``entry`` with what keeps a command away in ``other``, a second entry of the same device."""
+    marks = {mark: True for mark in ("inactive", "exclude_from_all", "multi_channel") if other.get(mark)}
+    excluded = {channel: True for channel, out in other.get("endpoint_exclude", {}).items() if out}
+    if excluded:
+        marks["endpoint_exclude"] = entry.get("endpoint_exclude", {}) | excluded
+    return entry | marks
+
+
+def usable_nodes(nodes) -> dict:
+    """The stored entries under their plain keys and without their damaged parts, each of them logged. One of those
+    would stop the start, or take all devices off the list, or no command would see the marks of the entry."""
+    if not isinstance(nodes, dict):
+        log.warning("the nodes of the registry are not an object — starting empty")
+        return {}
+    usable = {}
+    for key in sorted(nodes, key=lambda key: _stored_key(key) != key):    # the plain key first: its entry counts
+        if not isinstance(nodes[key], dict):
+            log.warning("ignoring registry entry %r: not an object", key)
+            continue
+        entry, node = _usable_entry(key, nodes[key]), _stored_key(key)
+        if node != key:
+            log.warning("registry entry %r belongs to device %s", key, node)
+        usable[node] = _with_marks_of(usable[node], entry) if node in usable else entry
+    return usable
+
+
 def _user_edit_is_noop(*, name, room, dtype, exclude_from_all, ep) -> bool:
     """True when :meth:`Registry.set_user` has nothing to write: an ``ep`` edit
     carrying neither a ``name`` nor a flag, or a node edit with every field ``None``.
@@ -92,7 +162,7 @@ class Registry:
     SCHEMA = 2
     MODES = ("proxy", "standalone")          # persisted runtime mode (Phase-3 graduation target)
 
-    def __init__(self, path, nodes=None, mode="proxy", *, writer=None):
+    def __init__(self, path, nodes=None, mode="proxy", *, writer=None, damaged=False):
         self.path = Path(path)
         self.nodes = nodes if nodes is not None else {}
         self.mode = mode if mode in self.MODES else "proxy"   # coerce anything unknown → proxy
@@ -102,6 +172,7 @@ class Registry:
         # atomic JSON file below; the SQLite cutover (#57 P3) injects a DB writer that consumes the
         # SAME serialized payload, so all the cancel-safe machinery (_write_and_settle) is reused.
         self._writer = writer
+        self.damaged = damaged    # a part of the file couldn't be read, so the next save keeps a copy of it
 
     @classmethod
     def load(cls, path) -> "Registry":
@@ -110,10 +181,16 @@ class Registry:
             return cls(path)
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError) as exc:
-            log.warning("registry %s unreadable (%r) — starting empty", p, exc)
-            return cls(path)
-        return cls(path, data.get("nodes", {}), data.get("mode", "proxy"))   # schema-1 files lack mode → proxy
+        except (ValueError, OSError) as exc:  # not %r: for text that isn't UTF-8 that is the whole file
+            log.warning("registry %s unreadable (%s) — starting empty", p, exc)
+            return cls(path, damaged=True)
+        if not isinstance(data, dict):
+            log.warning("registry %s: top level is not an object — starting empty", p)
+            return cls(path, damaged=True)
+        stored = data.get("nodes", {})
+        nodes = usable_nodes(stored)
+        # schema-1 files lack mode → proxy
+        return cls(path, nodes, data.get("mode", "proxy"), damaged=nodes != stored)
 
     def payload_for_mode(self, mode) -> bytes:
         """Serialize the registry AS IF its mode were ``mode``, WITHOUT mutating ``self`` — this lets
@@ -159,16 +236,28 @@ class Registry:
             self._writer(payload)
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=str(self.path.parent), suffix=".tmp")
+        if self.damaged and self.path.exists():    # without the copy nobody could repair it, so no copy, no save
+            self._write_beside(self.path.read_bytes(), prefix=f"{self.path.name}.damaged-")
+        self.damaged = False
+        tmp = self._write_beside(payload, suffix=".tmp")
         try:
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(payload)
-                handle.flush()
-                os.fsync(handle.fileno())
             os.replace(tmp, self.path)
         except OSError:
             Path(tmp).unlink(missing_ok=True)
             raise
+
+    def _write_beside(self, content: bytes, **name) -> str:
+        """Write ``content`` to disk next to the registry, in a file with a new name. It is gone again if that fails."""
+        fd, path = tempfile.mkstemp(dir=str(self.path.parent), **name)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+        except OSError:
+            Path(path).unlink(missing_ok=True)
+            raise
+        return path
 
     def save(self) -> None:
         """Atomically persist the registry: serialise, write a temp file,
