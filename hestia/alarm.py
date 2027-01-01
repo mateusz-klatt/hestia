@@ -97,7 +97,8 @@ _NOTICE_KEYS = {
 }
 # ``app_meta``, for the notice tried last: its id, when it was first tried, and the phones reached.
 _PROGRESS_KEYS = {target: f"alarm_notice_progress:{target}" for target in _NOTICE_KEYS}
-# The registrations that the last try went to. Apart, because 2.6.0 refuses a fourth field in the progress.
+# The same notice, and the registrations that its last try went to. Apart, because 2.6.0 refuses a fourth field in the
+# progress. It leaves this key alone, so the registrations only count for the notice that they are stored with.
 _ASKED_KEYS = {target: f"alarm_notice_asked:{target}" for target in _NOTICE_KEYS}
 # ``app_meta``: who was last noted as dropped out of the count, each with the id of the notice that tells of it, ""
 # if none is due, or null while they don't block.
@@ -1515,11 +1516,15 @@ class AlarmEngine:
 
     def notice_progress(self, target: str) -> "tuple[str, float | None, list[str], list[str]] | None":
         """What :meth:`store_notice_progress` stored last, perhaps for an older notice."""
-        with self._factory()() as session:
-            progress, asked = (session.get(AppMeta, keys[target]) for keys in (_PROGRESS_KEYS, _ASKED_KEYS))
-            if progress is None:
-                return None
-            return *json.loads(progress.value), [] if asked is None else json.loads(asked.value)
+        keys = _PROGRESS_KEYS[target], _ASKED_KEYS[target]
+        with self._factory()() as session:  # both in one statement, so that they fit together
+            rows = session.execute(select(AppMeta.key, AppMeta.value).where(AppMeta.key.in_(keys)))
+            stored = {key: value for key, value in rows}
+        if keys[0] not in stored:
+            return None
+        progress = json.loads(stored[keys[0]])
+        notice, asked = json.loads(stored.get(keys[1], "[null, []]"))
+        return *progress, asked if notice == progress[0] else []
 
     def store_notice_progress(self, target: str, notice: str, since: float | None, reached: Iterable[str],
                               asked: Iterable[str]) -> None:
@@ -1528,7 +1533,7 @@ class AlarmEngine:
         that the last try went to: any other one is new."""
         with self._factory().begin() as session:
             session.merge(AppMeta(key=_PROGRESS_KEYS[target], value=json.dumps([notice, since, sorted(reached)])))
-            session.merge(AppMeta(key=_ASKED_KEYS[target], value=json.dumps(sorted(asked))))
+            session.merge(AppMeta(key=_ASKED_KEYS[target], value=json.dumps([notice, sorted(asked)])))
 
     def credential_warnings(self) -> list:
         """The warnings still to be sent that a phone must be paired again (#541)."""

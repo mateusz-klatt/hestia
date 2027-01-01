@@ -1076,6 +1076,23 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
                     notifier = worker()
                 await self._assert_a_whole_first_day(notifier, engine, at, sent, start=2 * DAY + 299, token=token)
 
+    async def test_the_registrations_of_another_notice_do_not_count(self):
+        """2.6.0 stores the progress of a notice alone. It leaves the registrations of an earlier one behind, if a newer
+        version ran before it. After the update they must not take the first day of tries away."""
+        kind = alarm.PUSH_AUTO_STALE
+        for behind in (False, True):
+            with self.subTest(behind=behind), self._days(kind, {"new": 403}) as (engine, worker, at, sent, _audit):
+                push.register_token("manager", registration("new"))
+                if behind:
+                    await self._tell(worker(), engine)
+                    self.assertEqual(len(engine.notice_progress(kind)[3]), 1)
+                with self.sessions.begin() as session:
+                    session.merge(db.AppMeta(key=alarm._NOTICE_KEYS[kind], value="next-notice"))
+                    session.merge(db.AppMeta(key=alarm._PROGRESS_KEYS[kind],
+                                             value=json.dumps(["next-notice", NOW, []])))
+                self.assertEqual(engine.notice_progress(kind), ("next-notice", NOW, [], []))
+                await self._assert_a_whole_first_day(worker(), engine, at, sent, start=2 * DAY)
+
     async def test_that_a_notice_waits_is_written_again_after_a_failure(self):
         """Otherwise a restart would go on with the first day of a registration that is gone."""
         with self._days(alarm.PUSH_AUTO_STALE, {"old": 403}) as (engine, worker, at, _sent, _audit):
