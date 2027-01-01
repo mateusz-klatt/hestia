@@ -3652,6 +3652,16 @@ class DiscoveryChangedHookTests(unittest.IsolatedAsyncioTestCase):
         finally:
             shutil.rmtree(tmp)
 
+    async def test_a_demote_keeps_a_gang_out_that_never_reported(self):
+        """Otherwise the next "all lights" would drive the whole switch, and with it the silent gang (#769)."""
+        for gangs in ({}, {1: False}):
+            with self.subTest(gangs=gangs), tempfile.TemporaryDirectory() as folder:
+                rt = proxy.ProxyRuntime(registry=proxy.Registry(Path(folder) / "r.json"))
+                rt.registry.set_user(7, exclude_from_all=True)
+                rt.state.gang[7] = gangs
+                await proxy.process_control_op(rt, {"op": "whole_home_set", "node": 7, "ep": 1, "exclude": False})
+                self.assertEqual(rt.registry.nodes["7"]["endpoint_exclude"], {"1": False, "2": True})
+
     async def test_whole_home_set_op_reports_save_failure(self):
         rt = proxy.ProxyRuntime()
         with mock.patch.object(rt.registry, "write_payload", side_effect=OSError("disk")):

@@ -2055,9 +2055,10 @@ async def _control_whole_home(rt, op):
     if ep is not None and entry.get("exclude_from_all"):
         # A per-gang write arrives while the whole NODE is opted out (set via the older node-level
         # panel): demote the node flag to per-gang flags so the user's intent is preserved — every
-        # OTHER known gang stays excluded, and only the addressed gang follows this request.
+        # OTHER gang stays excluded, also one of a 2-gang switch that never reported, and only the
+        # addressed gang follows this request.
         rt.registry.set_user(node, exclude_from_all=False)
-        for other in _known_endpoints(rt, node, entry) - {ep}:
+        for other in (_known_endpoints(rt, node, entry) | {1, 2}) - {ep}:
             rt.registry.set_user(node, ep=other, exclude_from_all=True)
     rt.registry.set_user(node, ep=ep, exclude_from_all=exclude)
     try:

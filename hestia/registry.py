@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -131,7 +132,7 @@ class Registry:
     SCHEMA = 2
     MODES = ("proxy", "standalone")          # persisted runtime mode (Phase-3 graduation target)
 
-    def __init__(self, path, nodes=None, mode="proxy", *, writer=None):
+    def __init__(self, path, nodes=None, mode="proxy", *, writer=None, damaged=False):
         self.path = Path(path)
         self.nodes = nodes if nodes is not None else {}
         self.mode = mode if mode in self.MODES else "proxy"   # coerce anything unknown → proxy
@@ -141,6 +142,7 @@ class Registry:
         # atomic JSON file below; the SQLite cutover (#57 P3) injects a DB writer that consumes the
         # SAME serialized payload, so all the cancel-safe machinery (_write_and_settle) is reused.
         self._writer = writer
+        self.damaged = damaged    # a part of the file couldn't be read, so the next save keeps a copy of it
 
     @classmethod
     def load(cls, path) -> "Registry":
@@ -151,12 +153,14 @@ class Registry:
             data = json.loads(p.read_text(encoding="utf-8"))
         except (ValueError, OSError) as exc:  # not %r: for text that isn't UTF-8 that is the whole file
             log.warning("registry %s unreadable (%s) — starting empty", p, exc)
-            return cls(path)
+            return cls(path, damaged=True)
         if not isinstance(data, dict):
             log.warning("registry %s: top level is not an object — starting empty", p)
-            return cls(path)
+            return cls(path, damaged=True)
+        stored = data.get("nodes", {})
+        nodes = usable_nodes(stored)
         # schema-1 files lack mode → proxy
-        return cls(path, usable_nodes(data.get("nodes", {})), data.get("mode", "proxy"))
+        return cls(path, nodes, data.get("mode", "proxy"), damaged=nodes != stored)
 
     def payload_for_mode(self, mode) -> bytes:
         """Serialize the registry AS IF its mode were ``mode``, WITHOUT mutating ``self`` — this lets
@@ -208,6 +212,9 @@ class Registry:
                 handle.write(payload)
                 handle.flush()
                 os.fsync(handle.fileno())
+            if self.damaged and self.path.exists():  # without the copy nobody could repair it, so no copy, no save
+                shutil.copy2(self.path, f"{self.path}.damaged-{time.strftime('%Y%m%dT%H%M%S')}")
+            self.damaged = False
             os.replace(tmp, self.path)
         except OSError:
             Path(tmp).unlink(missing_ok=True)

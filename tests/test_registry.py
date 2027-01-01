@@ -39,6 +39,34 @@ class RegistryTests(unittest.TestCase):
                 self.assertEqual((registry.nodes, registry.mode), ({}, mode))
                 self.assertNotIn("Synthetic", "".join(logs.output))
 
+    def test_the_first_save_keeps_a_copy_of_a_damaged_file(self):
+        """What can't be read is left out, so the next save would delete it for good (#769)."""
+        for raw in (b"not json", b"[]", b'{"nodes": null}', b'{"nodes": {"5": {"name": "Synthetic \xff"}}}',
+                    b'{"nodes": {"5": null}}', b'{"nodes": {"5": {"endpoint_exclude": {"left": true}}}}'):
+            with self.subTest(raw=raw), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "registry.json"
+                path.write_bytes(raw)
+                with self.assertLogs("hestia.registry", "WARNING"):
+                    registry = Registry.load(path)
+                registry.set_user(7, name="Synthetic lamp")
+                with mock.patch("hestia.registry.shutil.copy2", side_effect=OSError("no space")):
+                    self.assertRaises(OSError, registry.save)   # no copy, no save
+                self.assertEqual({file.name: file.read_bytes() for file in Path(folder).iterdir()},
+                                 {"registry.json": raw})
+                registry.save()
+                registry.save()
+                Registry.load(path).save()   # the file is healthy now, so there is no second copy
+                self.assertEqual([file.read_bytes() for file in Path(folder).glob("registry.json.damaged-*")], [raw])
+                self.assertEqual(Registry.load(path).nodes["7"]["name"], "Synthetic lamp")
+
+    def test_a_damaged_file_that_was_moved_away_does_not_stop_the_save(self):
+        self.path.write_bytes(b"not json")
+        with self.assertLogs("hestia.registry", "WARNING"):
+            registry = Registry.load(self.path)
+        self.path.unlink()
+        registry.save()
+        self.assertEqual(list(self.dir.iterdir()), [self.path])
+
     def test_load_leaves_out_damaged_parts_and_keeps_the_rest(self):
         whole = {"name": "Synthetic lamp", "endpoint_names": {"1": "Synthetic left"}, "endpoint_exclude": {"2": True}}
         self.path.write_text(json.dumps({"nodes": {

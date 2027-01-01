@@ -246,15 +246,26 @@ class Phase3CutoverTests(unittest.TestCase):
         with Session(engine) as session, session.begin():
             session.add_all([db.Node(key=key, entry_json=row) for key, row in rows.items()])
         with self.assertLogs("hestia", "WARNING") as logs:
+            store_sql.load_registry(engine, self.reg_path, writer=None)   # a start without a save changes nothing
             loaded = store_sql.load_registry(engine, self.reg_path, writer=store_sql.registry_db_writer(engine))
         usable = {"7": healthy, "6": {"type": "light", "endpoint_exclude": {"1": True}, "multi_channel": True,
                                       "exclude_from_all": True}}
         self.assertEqual(loaded.nodes, usable)
         self.assertIn("'4'", logs.output[0])
         self.assertNotIn("Synth", "".join(logs.output))
-        loaded.save()  # this also deletes the rows that were left out, so the next load has nothing to complain about
+        # An unrelated edit saves everything: that deletes row 5, and replaces 4, because this device reports again.
+        loaded.set_user(7, room="Synthetic room")
+        loaded.observe(4, "light", "inferred")
+        loaded.save()
         with self.assertNoLogs("hestia", "WARNING"):
-            self.assertEqual(store_sql.load_registry(engine, self.reg_path, writer=None).nodes, usable)
+            self.assertEqual(set(store_sql.load_registry(engine, self.reg_path, writer=None).nodes), {"4", "6", "7"})
+        with Session(engine) as session:   # what was there stays, for a repair
+            kept = {row.key: row.value for row in session.scalars(
+                select(db.AppMeta).where(db.AppMeta.key.startswith("damaged_node:")))}
+        self.assertEqual({key.split(":")[1]: text for key, text in kept.items()}, {key: rows[key] for key in "456"})
+        self.assertEqual(len(kept), 3)
+        for key in kept:
+            self.assertIn(key, "".join(logs.output))
 
     def test_automations_db_writer_roundtrips(self):
         engine, _ = db.init_db(self.db)
@@ -316,6 +327,27 @@ class Phase3CutoverTests(unittest.TestCase):
                                             users_path=self.users_path, persist="sqlite")
             self.assertEqual(reg2.nodes["7"]["name"], "NewFromDB")  # from DB, not the rewritten JSON
             self.assertEqual(reg2.mode, "standalone")
+
+    def test_a_damaged_registry_is_not_imported(self):
+        """The import runs once: what it left out would never come in, and no devices would count as the real state."""
+        self._seed_json()
+        whole = self.reg_path.read_bytes()
+        for name, good, nodes in (("whole", whole, {"5"}), ("empty on purpose", b'{"nodes": {}}', set())):
+            database = self.db.with_name(f"{name}.db")
+            with self.subTest(name), mock.patch.dict(os.environ, {"HESTIA_DB": str(database)}):
+                engine, _ = db.init_db(database)
+                for raw in (b"not json", b"[]", b'{"nodes": {"5": null}}'):
+                    self.reg_path.write_bytes(raw)
+                    with self.assertLogs("hestia.registry", "WARNING"), self.assertRaisesRegex(ValueError, "Repair it"):
+                        store_sql.open_stores(registry_path=self.reg_path, automations_path=self.auto_path,
+                                              users_path=self.users_path, persist="sqlite")
+                    self.assertFalse(store_sql.is_db_authoritative(engine))
+                    self.assertEqual(self.reg_path.read_bytes(), raw)
+                self.reg_path.write_bytes(good)
+                registry, _ = store_sql.open_stores(registry_path=self.reg_path, automations_path=self.auto_path,
+                                                    users_path=self.users_path, persist="sqlite")
+                self.assertTrue(store_sql.is_db_authoritative(engine))
+                self.assertEqual(set(registry.nodes), nodes)
 
     def test_export_rebuilds_registry_automations_but_leaves_users(self):
         self._seed_json()
