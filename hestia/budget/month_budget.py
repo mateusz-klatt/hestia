@@ -966,9 +966,9 @@ class IncomeMonths:
         self._entries: dict[tuple[str, str], list[_Income]] = defaultdict(list)
 
     def add(self, row: Mapping, category_id: str, posting_date: str, amount: str) -> str:
-        """Take one income and return its month."""
+        """Take one income and return its month. One with a one-off label says nothing about another month."""
         period = income_period(row, posting_date, self._start_day)
-        if core.compare_money(amount, _ZERO) > 0:
+        if core.compare_money(amount, _ZERO) > 0 and core.active_one_off_label(row.get("annotation"), amount) is None:
             self._entries[category_id, period].append(_Income(posting_date, amount, row))
         return period
 
@@ -976,8 +976,6 @@ class IncomeMonths:
         """The income of one month, as the evidence for what the next one can expect."""
         credits = []
         for posting_date, amount, row in self._entries.get((category_id, period), ()):
-            if core.active_one_off_label(row.get("annotation"), amount) is not None:
-                continue
             payer = _normalize_debtor_name(row["metadata"])
             pay_date = self._pay_date(category_id, period, posting_date, payer)
             credits.append(_IncomeCredit(

@@ -98,7 +98,7 @@ Use qualifying booked credits from the previous income window. For start day `d 
 Two things come before these rules:
 
 - A payment in `income_suggestions` may belong to another month, so the month is `partial` while the question is open.
-- A credit with a one-off label is booked income, but no evidence: it matches no estimate, and nothing like it is expected in the next window.
+- A credit with a one-off label is booked income, but no evidence: it matches no estimate, nothing like it is expected in the next window, it doesn't count for the payer's usual day, and `income_suggestions` never lists it.
 
 Two limits are known. A second regular payment that has just begun looks like an extra one, so nobody is warned if it is missing in the next window. A configured category without a prior credit still makes the month `partial`. The cash-flow projection leaves out rule 3.
 

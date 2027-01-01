@@ -173,8 +173,8 @@ class CompleteIncomeTests(IncomeMonthCase):
                 self.assertEqual((found["status"], found["total"]), ("partial", total))
 
     def test_a_one_off_payment_says_nothing_about_the_next_month(self):
-        def bonus(day, **options):
-            return paid(day, "1500", label="Synthetic bonus", **options)
+        def bonus(day, amount="1500", **options):
+            return paid(day, amount, label="Synthetic bonus", **options)
 
         self.check((
             ("last month, and the salary is here", (*USUAL, bonus("2026-12-10"), self.NOW), ("none", "0")),
@@ -182,7 +182,15 @@ class CompleteIncomeTests(IncomeMonthCase):
             ("this month, and the salary isn't here", (*USUAL, bonus("2027-01-04")), ("estimated", "8000")),
             ("another payer's", (*USUAL, bonus("2026-12-10", payer=self.OFFICE), self.NOW), ("none", "0")),
             ("only a one-off payment so far", (bonus("2026-12-10"),), ("unavailable", None)),
+            # As large as a salary, so without the label it could be February's.
+            ("this month, and large", (*USUAL, self.NOW, bonus("2027-01-04", "7900")), ("none", "0")),
         ))
+
+    def test_a_one_off_payment_does_not_move_the_usual_pay_day(self):
+        # The owner has given December's salary to January, so its day comes from the payer's other payments.
+        rows = (*USUAL, paid(EARLY, chosen="2027-01"), paid("2026-12-27", "1500", label="Synthetic bonus"))
+        found = self.evaluate(*rows, today="2027-02-01")["expected_income"]
+        self.assertEqual([(item["amount"], item["expected_date"]) for item in found["items"]], [("8000", "2027-01-27")])
 
 
 class SuggestionTests(IncomeMonthCase):
