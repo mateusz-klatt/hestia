@@ -118,6 +118,8 @@ A notice that could not be sent to every one of those phones is tried again abou
 phones it hasn't reached, until it is no longer true. After a day without success it is tried once a day, and at each
 start. The journal records the first attempt and each later one that reaches or removes a phone. A crash while a
 notice is being sent, or a provider's answer that gets lost, can repeat it.
+As long as nobody has the notice, it waits, also while no phone of those users is registered. A phone that registers
+then gets it within about five minutes, and the day of frequent tries starts anew, also after a restart.
 
 A notice that is no longer true is dropped. It counts as told if it has reached at least one phone. If the same
 silence, or the same blocked departure, matters again later, only the phones that missed the notice get it. A phone
@@ -154,6 +156,8 @@ The same managers get three more notices, also without names, sent and retried l
   a member out was taken back. One each time, until the alarm is armed again or a counted member is home. If a counted
   member returns and leaves again within ten minutes of the notice, the next one waits until those ten minutes are over,
   and is sent only if the alarm is still kept unarmed then. It replaces `member_missing` when both have the same cause.
+  If a counted member's last report gets too old before anybody has got the notice, `auto_stale` or `auto_idle` takes
+  its place: it isn't known any more then whether everyone is away.
 - `auto_stale`, when a counted member's phone went quiet and so keeps Auto mode from being armed: it has sent nothing for
   longer than `presence_stale_s`, or its sign-in has expired. A new sign-in that never reports counts as quiet once it
   is `presence_stale_s` old. It is sent while nobody counted is known to be home, also when the last phone that reported

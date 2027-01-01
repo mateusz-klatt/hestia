@@ -117,7 +117,7 @@ class CredentialWarning:
             return progress[0], progress[1], sorted(set(progress[2]) | extra)
         return (f"{base}.shared", 0.0, sorted(extra)) if extra else None
 
-    def store_notice_progress(self, _target: str, notice: str, since: float, reached) -> None:
+    def store_notice_progress(self, _target: str, notice: str, since: float, reached, _asked=()) -> None:
         progress_field = self._progress_field()
         base = alarm.notice_base(notice)
         phones = sorted(reached)
