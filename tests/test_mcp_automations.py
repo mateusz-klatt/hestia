@@ -22,6 +22,7 @@ from hestia.registry import KLIMA_KEY, Registry
 from tests.mcp_fixture import (ALL_SCOPES, RESOURCE, SECRET, McpHttpBase, McpServiceBase, authorize_params,
                                fragment_request, query_value)
 from tests.test_mcp_rpc import _Rpc
+from tests.test_proxy_unit import make_session
 
 READ, WRITE = "hestia.automations.read", "hestia.automations.write"
 SCOPES = f"{READ} {WRITE}"
@@ -608,10 +609,17 @@ class UpdateTests(_Automations):
                                {"actions": [{"op": "switch", "node": 50, "on": True}]}, "actions[0]")
             await self.saved(EVENING, {"actions": [COVER, gang]})
         # A double switch with only whole-device switch state and a stored multi_channel mark still refuses whole-node actions.
-        self.rt.registry.set_multi_channel(12, True)
+        self.rt.registry.set_multi_channel(12, True, both=True)
         await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "switch", "node": 12, "on": True}]}, "actions[0]")
         await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "level", "node": 12, "value": 50}]}, "actions[0]")
         await self.saved(EVENING, {"actions": [COVER, {"op": "switch", "node": 12, "on": True, "endpoint": 1}]})
+        # A command to one channel makes only that one known by its state. The other one stays known by the mark.
+        self.rt.sessions.append(make_session(self.rt))
+        await proxy.process_control_op(self.rt, {"op": "switch", "node": 12, "endpoint": 1, "on": True})
+        self.rt.sessions.clear()
+        self.assertEqual(self.rt.state.gang[12], {1: True})
+        await self.saved(EVENING, {"actions": [COVER, {"op": "switch", "node": 12, "on": True, "endpoint": 2}]})
+        del self.rt.state.gang[12]
         listed_12 = next(item for item in (await self.result("automations_list"))["devices"] if item["node"] == 12)
         self.assertTrue(listed_12["multi_channel"])
         self.rt.registry.set_multi_channel(12, False)

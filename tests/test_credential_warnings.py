@@ -181,11 +181,10 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
     async def test_silent_phone_is_not_suppressed_when_auto_stale_reached_nobody(self):
         self._pair()
         self._register("member", "first")
-        # Queue an auto_stale notice with no manager phones reachable, then settle it via idle_notice_sent(reached=False).
+        # An auto_stale notice waits, because no manager gets alerts.
         with self.sessions.begin() as session:
             session.merge(db.AppMeta(key=alarm._NOTICE_KEYS[alarm.PUSH_AUTO_STALE], value="stale-0"))
             session.merge(db.AppMeta(key=alarm._STALE_NOTED_KEY, value=json.dumps([{"member": "stale-0"}, None])))
-        self.engine.idle_notice_sent("stale-0", alarm.PUSH_AUTO_STALE, reached=False)
         # Because nobody received auto_stale, the silent-phone warning still goes out (to member fallback here).
         await self._left(20 * DAY, report=False)
         self.assertEqual(self.sent, [("first", OWN)])
@@ -194,7 +193,7 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         with self.sessions.begin() as session:
             session.merge(db.AppMeta(key=alarm._NOTICE_KEYS[alarm.PUSH_AUTO_STALE], value="stale-2"))
             session.merge(db.AppMeta(key=alarm._STALE_NOTED_KEY, value=json.dumps([{"member": "stale-2"}, None])))
-        self.engine.idle_notice_sent("stale-2", alarm.PUSH_AUTO_STALE, reached=True)
+        self.engine.idle_notice_sent("stale-2", alarm.PUSH_AUTO_STALE)
         with self.sessions() as session:
             self.assertEqual(json.loads(session.get(db.AppMeta, alarm._STALE_REACHED_KEY).value), ["stale-2"])
         await self._left(2 * DAY, report=False)
@@ -210,7 +209,7 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         with self.sessions.begin() as session:
             session.merge(db.AppMeta(key=alarm._NOTICE_KEYS[alarm.PUSH_AUTO_STALE], value="stale-3"))
             session.merge(db.AppMeta(key=alarm._STALE_NOTED_KEY, value=json.dumps([{}, None])))
-        self.engine.idle_notice_sent("stale-3", alarm.PUSH_AUTO_STALE, reached=True)
+        self.engine.idle_notice_sent("stale-3", alarm.PUSH_AUTO_STALE)
         with self.sessions() as session:
             self.assertIsNone(session.get(db.AppMeta, alarm._STALE_REACHED_KEY))
 

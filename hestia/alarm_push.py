@@ -198,10 +198,18 @@ def _phone_key(destination) -> str:
     return _registration_key(destination.provider, destination.username, destination.device_install_id, None)
 
 
+def _row_key(destination) -> str:
+    """This very registration: a new sign-in or a new token has another key."""
+    return sha256(json.dumps((destination.id, destination.token)).encode()).hexdigest()
+
+
 @dataclass
 class _NoticeTry:
     notice: str
-    since: float | None = None  # the first attempt
+    since: float | None = None  # when the first day of tries began, or None while nobody gets alerts
+    noted: bool = False  # the journal has a row about it
+    stored: bool = True  # False while the newest progress is only in memory, because a write failed
+    asked: set[str] = field(default_factory=set)  # the registrations that the last try went to
     reached: set[str] = field(default_factory=set)
     tried: float | None = None  # the last attempt of this process, on the monotonic clock
     day_ends: float = 0.0  # the first day lasts at least until then on the monotonic clock: the other one can jump
@@ -707,13 +715,23 @@ class PushAlarmNotifier:
             )
 
     async def _try_notice(self, engine, alert, providers, notice, *, key=None, recipients=()) -> bool:
-        """Send a notice to each phone that doesn't have it yet. It stays stored until none is left."""
+        """Send a notice to each phone that doesn't have it yet. It stays stored until none is left and one has it."""
         key = key or alert.kind
         state = self._notice_tries.get(key)
         already_cached = state is not None and state.notice == notice
         if not already_cached:
             state = await self._load_notice_progress(engine, key, notice)
             self._notice_tries[key] = state
+        destinations = None
+        if key == alert.kind and not state.reached:
+            destinations = await self._run(_destinations, tuple(providers), managers_only=True)
+            if not destinations:
+                await self._wait_for_a_phone(engine, alert, state)
+                return False
+            registrations = {_row_key(destination) for destination in destinations}
+            if not registrations <= state.asked:  # no try went to one of them: its whole first day starts now (#769)
+                state.since = state.tried = None
+            state.asked = registrations
         now, moment = self._clock(), _monotonic()
         due = state.due(now)
         if not due and moment >= state.day_ends:
@@ -722,30 +740,37 @@ class PushAlarmNotifier:
             stored = await asyncio.to_thread(engine.notice_progress, key)
             if stored is not None and alarm.notice_base(stored[0]) == alarm.notice_base(notice):
                 state.reached.update(stored[2])
-        retry = state.since is not None
-        if not retry:
+        if state.since is None:
             state.since = now
         if state.tried is None:
             state.day_ends = moment + _NOTICE_RETRY_S - max(now - state.since, 0)
         if due:  # after a jump of the clock, the rest of the first day comes on top and moves no daily try
             state.tried = moment
+        retry, state.noted = state.noted, True
         delivered = False
         try:
             delivered = await self._deliver(
                 alert.kind, alert, providers, partial(_idle_notice_wanted, engine, notice, key),
-                reached=state.reached, retry=retry,
+                destinations=destinations, reached=state.reached, retry=retry,
                 note_reached=partial(self._store_notice_progress, engine, key, state), recipients=recipients,
-            )
+            ) and (key != alert.kind or bool(state.reached))  # a notice of the engine stays until somebody has it
         finally:
             if not delivered:
                 await self._store_notice_progress(engine, key, state)
         if delivered:
-            if key == alert.kind:
-                await asyncio.to_thread(engine.idle_notice_sent, notice, key, reached=bool(state.reached))
-            elif state.reached:
+            if state.reached:
                 await asyncio.to_thread(engine.idle_notice_sent, notice, key)
             del self._notice_tries[key]
         return delivered
+
+    async def _wait_for_a_phone(self, engine, alert, state) -> None:
+        """Nobody has a notice of the engine, and nobody gets alerts now. That is no try: the first day of tries starts
+        when somebody registers, also after a restart or a jump of the clock (#769)."""
+        if not state.noted:
+            self.audit(alert.kind, sent=0, failed=0, revoked=0)
+        if state.since is not None or not (state.noted and state.stored):
+            state.since, state.tried, state.noted = None, None, True
+            await self._store_notice_progress(engine, alert.kind, state)
 
     async def _load_notice_progress(self, engine, kind, notice) -> _NoticeTry:
         """A dropped notice that is stored again starts anew, but spares the phones that have it."""
@@ -757,16 +782,19 @@ class PushAlarmNotifier:
         elif stored is not None and alarm.notice_base(stored[0]) == alarm.notice_base(notice):
             state.reached = set(stored[2])
         if stored is not None and stored[0] == notice:
-            state.since = stored[1]
+            state.since, state.noted, state.asked = stored[1], True, set(*stored[3:])
         return state
 
     async def _store_notice_progress(self, engine, kind, state) -> None:
         try:
             async with state.storing:  # the newest set last
                 await asyncio.to_thread(engine.store_notice_progress, kind, state.notice, state.since,
-                                        tuple(state.reached))
+                                        tuple(state.reached), tuple(state.asked))
         except Exception as exc:  # this process still knows it
+            state.stored = False
             log.warning("Alarm notice progress not stored (%s)", type(exc).__name__)
+        else:
+            state.stored = True
 
     async def _send(self, provider, destination, alert, wanted=None, *, pending=None) -> tuple[str, Destination]:
         """The outcome, and the registration as it was at the last attempt."""

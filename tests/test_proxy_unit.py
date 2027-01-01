@@ -2959,6 +2959,7 @@ class AutosaveTests(unittest.IsolatedAsyncioTestCase):
             "8": {"endpoint_names": {"1": "Hall"}},
             "9": {"endpoint_exclude": {"2": True}},
             "10": {"name": "Single"},
+            "12": {"multi_channel": True},
             "klima": {"assistant": True},
             "bad": {"endpoint_names": {"1": "Skip"}},
         }
@@ -2966,6 +2967,8 @@ class AutosaveTests(unittest.IsolatedAsyncioTestCase):
         with mock.patch("hestia.store_sql.load_device_state",
                         return_value={"switches": {"14": True}, "gang": {"7": {"1": False}}}):
             proxy.seed_device_state(rt)
+        # Nobody can tell where an older mark came from: the cache may just have forgotten its only channel.
+        self.assertFalse(any("channels" in entry for entry in rt.registry.nodes.values()))
         self.assertEqual(rt.state.switches, {14: True})
         self.assertEqual(rt.state.gang, {7: {1: False}, 11: {}})
         self.assertTrue(rt.registry.nodes["7"]["multi_channel"])
@@ -3621,6 +3624,20 @@ class DiscoveryChangedHookTests(unittest.IsolatedAsyncioTestCase):
             entry = rt.registry.nodes["7"]
             self.assertIs(entry["exclude_from_all"], False)                 # node flag demoted
             self.assertEqual(entry["endpoint_exclude"], {"1": True, "2": False})
+        finally:
+            shutil.rmtree(tmp)
+
+    async def test_demote_keeps_the_silent_gang_of_a_marked_switch_excluded(self):
+        """Only gang 1 has a state, because only gang 1 got a command. Gang 2 must not join the sweep unasked."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            rt = proxy.ProxyRuntime(registry=proxy.Registry(tmp / "r.json"))
+            rt.registry.set_multi_channel(7, True, both=True)
+            rt.registry.set_user(7, exclude_from_all=True)
+            rt.sessions.append(make_session(rt))
+            await proxy.process_control_op(rt, {"op": "switch", "node": 7, "endpoint": 1, "on": True})
+            await proxy.process_control_op(rt, {"op": "whole_home_set", "node": 7, "ep": 1, "exclude": False})
+            self.assertEqual(rt.registry.nodes["7"]["endpoint_exclude"], {"1": False, "2": True})
         finally:
             shutil.rmtree(tmp)
 
