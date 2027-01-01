@@ -217,57 +217,56 @@ const rentCoversMortgage = (forecast: AnalyticsMonthForecast, passThrough: Analy
   isPositiveDecimal(passThrough?.unapplied_rent ?? "0")
   && forecast.fixed.items.some((item) => item.source === "mortgage" && item.budget_amount !== item.amount);
 
-const isMissing = (spare: string | null) => spare !== null && isNegative(spare);
-const savingsTitle = ({ spare }: AnalyticsMonthForecastSavings) =>
-  t(isMissing(spare) ? "budget.monthBudget.missingOnAccounts" : "budget.monthBudget.moveToSavings");
-
-function SavingsTile({ savings, rentCovers, currency, locale }: {
-  savings: AnalyticsMonthForecastSavings; rentCovers: boolean; currency: string; locale: string;
+/** The accounts cover the full payments. The separate budget forecast can count future income. */
+function SavingsTile({ savings, rentCovers, end, currency, locale }: {
+  savings: AnalyticsMonthForecastSavings; rentCovers: boolean; end: string; currency: string; locale: string;
 }) {
   const money = (amount: string) => formatAmount(amount, currency, locale);
   const { spare, left_now: leftNow, in_transit: inTransit = "0" } = savings;
-  const missing = isMissing(spare);
-  // Below a title about missing money, a plus marks what somebody has to spare.
-  const share = (amount: string) => `${missing && isPositiveDecimal(amount) ? "+" : ""}${money(amount)}`;
   return (
-    <Tile title={savingsTitle(savings)}
+    <Tile title={t("budget.monthBudget.accountFunds")}
       chips={savings.status === "partial" ? [t("budget.money.partial")] : []}>
-      {spare === null
+      {leftNow === null
         ? <p className="budget-muted">{t("budget.money.leftUnknown")}</p>
-        : <Headline amount={missing ? opposite(spare) : spare} alarm={missing} currency={currency} locale={locale} />}
+        : <Headline amount={leftNow} currency={currency} locale={locale} />}
+      {isZero(inTransit) ? null : (
+        <p className="budget-muted">{t("budget.money.inTransit")}: {money(inTransit)}</p>
+      )}
       <dl>
-        {leftNow === null ? null : (
-          <>
-            <dt>
-              {t("budget.money.leftNow")}
-              {isZero(inTransit) ? null : (
-                <small className="budget-muted"> ({t("budget.money.inTransit")}: {money(inTransit)})</small>
-              )}
-            </dt>
-            <dd>{money(leftNow)}</dd>
-          </>
-        )}
         <dt>
-          {t("budget.monthBudget.stillToPay")}
+          {t("budget.monthBudget.accountSpending")}
           {rentCovers ? <small className="budget-muted"> ({t("budget.monthBudget.alsoCoveredByRent")})</small> : null}
         </dt>
         <dd>{money(savings.still_to_pay)}</dd>
+        {spare === null ? null : (
+          <>
+            <dt>
+              {t("budget.monthBudget.accountProjection", { date: formatShortDate(end, locale) })}
+              {isPositiveDecimal(spare) ? <small> · {t("budget.monthBudget.moveToSavings")}</small> : null}
+            </dt>
+            <dd><strong>{money(spare)}</strong></dd>
+          </>
+        )}
       </dl>
-      {savings.holders.length === 0 ? null : (
-        <dl className="budget-holders" aria-label={t("budget.money.whose")}>
-          {savings.holders.map((row) => (
-            <Fragment key={`${row.holder?.kind ?? ""}|${row.holder?.name ?? ""}`}>
-              <dt>{holderName(row.holder)}</dt>
-              <dd data-alarm={row.spare !== null && isNegative(row.spare)}>
-                {row.spare === null ? "—" : share(row.spare)}
-                {row.left_now === null ? null : (
-                  <small className="budget-muted"><bdi dir="ltr">{money(row.left_now)} − {money(row.still_to_pay)}</bdi></small>
-                )}
-              </dd>
-            </Fragment>
-          ))}
-        </dl>
-      )}
+      <details className="budget-recurring-evidence">
+        <summary>{t("budget.monthBudget.forecastDetails")}</summary>
+        <p>{t("budget.money.leftNote")}</p>
+        {savings.holders.length === 0 ? null : (
+          <dl className="budget-holders" aria-label={t("budget.money.whose")}>
+            {savings.holders.map((row) => (
+              <Fragment key={`${row.holder?.kind ?? ""}|${row.holder?.name ?? ""}`}>
+                <dt>{holderName(row.holder)}</dt>
+                <dd>
+                  {row.spare === null ? "—" : money(row.spare)}
+                  {row.left_now === null ? null : (
+                    <small className="budget-muted"><bdi dir="ltr">{money(row.left_now)} − {money(row.still_to_pay)}</bdi></small>
+                  )}
+                </dd>
+              </Fragment>
+            ))}
+          </dl>
+        )}
+      </details>
     </Tile>
   );
 }
@@ -422,7 +421,7 @@ export function MonthSummary({ data, summary, locale, settling }: {
   const result = data.month_result ?? null;
   const resultProps = result === null ? null : {
     result, settling, locale, currency: data.currency,
-    countedIn: savings === null || savings.spare === null ? null : savingsTitle(savings),
+    countedIn: savings === null || savings.spare === null ? null : t("budget.monthBudget.accountFunds"),
   };
   // A month that has ended shows its own result: that is the same amount as what remains, so one tile says both.
   const own = result?.period === data.period ? resultProps : null;
@@ -443,7 +442,7 @@ export function MonthSummary({ data, summary, locale, settling }: {
           chips={[...provisional, ...partialIncome]} />
       )}
       {forecast?.savings ? (
-        <SavingsTile savings={forecast.savings} currency={data.currency} locale={locale}
+        <SavingsTile savings={forecast.savings} end={data.end} currency={data.currency} locale={locale}
           rentCovers={rentCoversMortgage(forecast, data.pass_through)} />
       ) : null}
       {resultProps === null || own !== null ? null : <ResultTile {...resultProps} />}
