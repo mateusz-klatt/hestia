@@ -150,6 +150,22 @@ class BudgetRequestContractTests(unittest.TestCase):
 
 
 class BudgetReadContractTests(unittest.TestCase):
+    def test_savings_liquidity_keeps_old_replies_and_distinguishes_null_from_absent(self):
+        model = contract.BudgetAnalyticsMonthForecastSavings
+        legacy = {"status": "available", "left_now": "700", "still_to_pay": "900", "spare": "-200",
+                  "holders": [{"holder": None, "left_now": "700", "still_to_pay": "900", "spare": "-200"}]}
+        dated = {**legacy, "holders": [], "spare": "0", "at_pace": "-200", "in_budget": "50",
+                 "lowest_on": "2026-11-06", "expected_income": "200", "rent_cover": "50", "everyday_in_budget": "300"}
+        unknown = {**dated, "status": "partial", "left_now": None, "spare": None, "at_pace": None,
+                   "in_budget": None, "lowest_on": None}
+        for example in (legacy, dated, unknown):
+            self.assertEqual(model.model_validate(example).model_dump(exclude_unset=True), example)
+        for invalid in ({"shortfall_is_minor": None}, {"expected_income": None}, {"rent_cover": None}, {"everyday_in_budget": None},
+                        {"lowest_on": "06/11/2026"}, {"holders": None},
+                        {"holders": [{**legacy["holders"][0], "at_pace": "-200"}]}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                model.model_validate({**dated, **invalid})
+
     def test_display_additions_are_optional_typed_and_forward_compatible(self):
         legacy = contract.BudgetAccount.model_validate(ACCOUNT)
         self.assertIsNone(legacy.display)
@@ -684,9 +700,11 @@ class BudgetOpenApiTests(unittest.TestCase):
                 self.assertEqual(set(schema["properties"]), keys)
                 self.assertEqual(set(schema["required"]), keys - optional_keys.get(suffix, set()))
                 self.assertNotIn("additionalProperties", schema)
-        # The month-end forecast (#561). Null says that a value isn't known. Only in_transit (#758), left_out (#760)
-        # and allowance (0.140.0) can be absent.
+        # Null means unknown. Negotiated additions may also be absent on older replies.
         spare = {"left_now", "still_to_pay", "spare"}
+        liquidity = {"at_pace", "in_budget", "lowest_on", "expected_income", "rent_cover", "everyday_in_budget",
+                     "shortfall_is_minor"}
+        forecast_optional = {"": {"allowance"}, "Everyday": {"left_out"}, "Savings": {"in_transit"} | liquidity}
         for suffix, keys in {
             "": {"status", "budget", "expected_income", "spent", "unsettled", "fixed", "everyday", "month_end",
                  "runs_out_on", "days", "savings", "allowance"},
@@ -700,14 +718,21 @@ class BudgetOpenApiTests(unittest.TestCase):
             "MonthEnd": {"spent", "remaining"},
             "Allowance": {"after_fixed", "days", "daily", "weekly"},
             "Day": {"date", "before", "after"},
-            "Savings": spare | {"status", "in_transit", "holders"},
+            "Savings": spare | {"status", "in_transit", "holders"} | liquidity,
             "Holder": spare | {"holder"},
         }.items():
             with self.subTest(forecast=suffix):
                 schema = schemas["BudgetAnalyticsMonthForecast" + suffix]
                 self.assertEqual((set(schema["properties"]), set(schema["required"])),
-                                 (keys, keys - {"in_transit", "left_out", "allowance"}))
+                                 (keys, keys - forecast_optional.get(suffix, set())))
                 self.assertNotIn("additionalProperties", schema)
+        savings = schemas["BudgetAnalyticsMonthForecastSavings"]["properties"]
+        for key in ("at_pace", "in_budget"):
+            self.assertEqual(savings[key]["anyOf"], savings["left_now"]["anyOf"])
+        self.assertEqual(savings["lowest_on"]["anyOf"], [
+            {"type": "string", "pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, {"type": "null"}])
+        for key in ("expected_income", "rent_cover", "everyday_in_budget"):
+            self.assertEqual((savings[key]["type"], savings[key]["maxLength"]), ("string", 192))
         # The result of an ended month and the savings transfers (#560).
         for name, keys in {
             "MonthResult": {"period", "amount", "move", "status", "waiting_for", "final_on", "settled"},

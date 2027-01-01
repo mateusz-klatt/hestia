@@ -266,6 +266,119 @@ describe("MonthSummary", () => {
     ]);
   });
 
+  it("dates the cash gap before a deposit even when the month-end budget is positive", async () => {
+    await showForecast({
+      expected_income: "450",
+      unsettled: { amount: "20", complete: true },
+      month_end: { spent: "5300", remaining: "150" },
+      savings: {
+        status: "available", left_now: "500", still_to_pay: "1000", spare: "-100", holders: [],
+        at_pace: "-500", in_budget: "-100", lowest_on: "2026-11-22",
+        expected_income: "450", rent_cover: "200", everyday_in_budget: "400",
+      },
+    });
+    const title = "Available on accounts now";
+    expect(lines("Remaining now")).toContainEqual(["Not booked yet", "20.00 PLN"]);
+    expect(headline("Forecast for the month end")).toEqual({ text: "150.00 PLN", alarm: false });
+    expect(headline(title)).toEqual({ text: "500.00 PLN", alarm: false });
+    expect(textOf(tile(title).querySelector(":scope > .budget-warn")))
+      .toBe("On Nov 22 you may be 100.00 PLN short even if you stay within budget.");
+    expect(lines(title)).toEqual([
+      ["Expected spending", "1,000.00 PLN"],
+      ["Forecast for Nov 30 without further income", "−500.00 PLN"],
+      ["Lowest projected balance with expected income · Nov 22", "−100.00 PLN"],
+      ["Expected income", "450.00 PLN"],
+      ["Covered by rent", "200.00 PLN"],
+      ["Everyday spending within budget", "400.00 PLN"],
+    ]);
+    expect(tile(title).querySelector("details:not([open]) .budget-holders")).toBeNull();
+    expect(tile(title).querySelectorAll("details:not([open]) dt")).toHaveLength(4);
+  });
+
+  it("keeps the conservative forecast visible when staying within budget needs no transfer", async () => {
+    await show(monthlyBudgetOf({
+      forecast: monthForecastOf({
+        month_end: { spent: "5300", remaining: "-300" },
+        savings: {
+          status: "available", left_now: "500", still_to_pay: "800", spare: "0", holders: [],
+          at_pace: "-300", in_budget: "0", lowest_on: "2026-11-30",
+          expected_income: "0", rent_cover: "0", everyday_in_budget: "500",
+        },
+      }),
+    }), "pl");
+    const title = "Dostępne teraz na kontach";
+    expect(headline(title)).toEqual({ text: "500,00 PLN", alarm: false });
+    expect(lines(title)).toEqual([
+      ["Przewidywane wydatki", "800,00 PLN"],
+      ["Prognoza na 30 lis bez nowych wpływów", "−300,00 PLN"],
+      ["Najniższe prognozowane saldo z oczekiwanymi wpływami · 30 lis", "0,00 PLN"],
+      ["Codzienne wydatki w ramach budżetu", "500,00 PLN"],
+    ]);
+    expect(sentences(title)).toContain("Jeśli zmieścisz się w budżecie i wpływy dotrą na czas, przelew nie będzie potrzebny.");
+    expect(tile(title).querySelector(".budget-warn")).toBeNull();
+  });
+
+  it("names the day of a shortfall in Polish without inventing omitted monthly totals", async () => {
+    await show(monthlyBudgetOf({
+      configuration: {
+        status: "ready", source: "bootstrap",
+        income_window: { start: "2026-10-20", end: "2026-11-19", start_day: 20 },
+      },
+      forecast: monthForecastOf({
+        savings: {
+          status: "available", left_now: "550", still_to_pay: "800", spare: "-25.5", holders: [],
+          at_pace: "-250", in_budget: "-25.5", lowest_on: "2026-11-25",
+        },
+      }),
+    }), "pl");
+    expect(lines("Pozostało teraz")[0]?.[0]).toContain("20 paź – 19 lis");
+    const title = "Dostępne teraz na kontach";
+    expect(textOf(tile(title).querySelector(":scope > .budget-warn")))
+      .toBe("25 lis może zabraknąć 25,50 PLN, nawet jeśli zmieścisz się w budżecie.");
+    expect(lines(title).slice(2)).toEqual([
+      ["Najniższe prognozowane saldo z oczekiwanymi wpływami · 25 lis", "−25,50 PLN"],
+    ]);
+  });
+
+  it("keeps a small projected gap visible without an alarm when the fixed payments are covered", async () => {
+    await showForecast({
+      savings: {
+        status: "available", left_now: "799.99", still_to_pay: "800", spare: "-0.01", holders: [],
+        at_pace: "-0.01", in_budget: "-0.01", lowest_on: "2026-11-30", shortfall_is_minor: true,
+      },
+    });
+    const accounts = tile("Available on accounts now");
+    expect(textOf(accounts)).toContain("On Nov 30 you may be 0.01 PLN short even if you stay within budget.");
+    expect(accounts.querySelector(".budget-warn")).toBeNull();
+  });
+
+  it("only offers the surplus that does not depend on future income", async () => {
+    await showForecast({
+      savings: {
+        status: "available", left_now: "1000", still_to_pay: "800", spare: "200", holders: [],
+        at_pace: "200", in_budget: "350", lowest_on: "2026-11-30",
+        expected_income: "150", rent_cover: "0", everyday_in_budget: "800",
+      },
+    });
+    expect(lines("Available on accounts now")[1])
+      .toEqual(["Forecast for Nov 30 without further income · You can move to savings", "200.00 PLN"]);
+    expect(tile("Available on accounts now").querySelector(".budget-warn")).toBeNull();
+  });
+
+  it("never substitutes a transfer amount for an explicitly unknown projection", async () => {
+    await showForecast({
+      savings: {
+        status: "partial", left_now: null, still_to_pay: "800", spare: "0", holders: [],
+        at_pace: null, in_budget: null, lowest_on: null,
+        expected_income: "0", rent_cover: "0", everyday_in_budget: "0",
+      },
+    });
+    const title = "Available on accounts now";
+    expect(lines(title)).toEqual([["Expected spending", "800.00 PLN"]]);
+    expect(textOf(tile(title))).not.toContain("transfer");
+    expect(tile(title).querySelector(".budget-headline")).toBeNull();
+  });
+
   it("uses the supplied month end for the no-income scenario even when the budget expects income", async () => {
     await show(monthlyBudgetOf({
       end: "2026-11-30",

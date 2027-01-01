@@ -230,7 +230,8 @@ class MonthForecast:
     def __init__(self, *, owner: str, evaluation_date: str, currency: str, hints: Sequence[recurring.RecurringHint],
                  schedules: Sequence[MortgageSchedule], account_timestamps: Mapping, accounts: Sequence[Mapping],
                  money: Mapping, mortgage_category_id: str | None = None,
-                 closed_accounts: frozenset[str] = frozenset(), reference_secret: bytes | None = None):
+                 closed_accounts: frozenset[str] = frozenset(), reference_secret: bytes | None = None,
+                 include_liquidity: bool = False):
         self._owner = owner
         self._today = date.fromisoformat(evaluation_date)
         self._month = evaluation_date[:7]
@@ -245,6 +246,7 @@ class MonthForecast:
         self._account_timestamps = account_timestamps
         self._accounts = {row["id"]: row for row in accounts}
         self._money = money
+        self._include_liquidity = include_liquidity
         self._mortgage_category_id = mortgage_category_id
         self._closed_accounts = closed_accounts
         self._reference_secret = reference_secret
@@ -305,7 +307,7 @@ class MonthForecast:
         else:
             runs_out_on = next((day["date"] for day in days if core.compare_money(day["after"], available) >= 0), None)
             status = "within_budget" if runs_out_on is None else "runs_out"
-        return {
+        result = {
             "status": status,
             "budget": available,
             "expected_income": expected_income,
@@ -333,6 +335,9 @@ class MonthForecast:
             "days": days,
             "savings": self._savings(pace, everyday, due, blocked, free),
         }
+        if self._include_liquidity and result["savings"] is not None:
+            self._apply_liquidity(result, budget, due)
+        return result
 
     @staticmethod
     def _allowance(after_fixed: str, days: int) -> dict:
@@ -720,6 +725,71 @@ class MonthForecast:
             "in_transit": totals[0]["in_transit"],
             "holders": self._holders(pace, everyday, fixed),
         }
+
+    def _rent_cover(self, pass_through, due) -> str:
+        """Only rent still expected against a net eligible mortgage can fund this month's plan."""
+        if not pass_through or "expected_rent" not in pass_through:
+            return _ZERO
+        eligible = month._sum_money_checked(
+            item.amount for item in due if item.like.in_budget and self._is_mortgage(item.like.category_id))
+        debits = month._add_money(pass_through["mortgage_debits"], eligible)
+        net = month._sub_money(debits, pass_through["mortgage_refunds"])
+        return month._min_money(pass_through["expected_rent"], month._max_money(net, _ZERO))
+
+    def _apply_liquidity(self, forecast, budget, due) -> None:
+        """Separate the amount safe without further deposits from a gap before a deposit arrives."""
+        savings = forecast["savings"]
+        at_pace = savings["spare"]
+        rent = self._rent_cover(budget["pass_through"], due)
+        cap = month._max_money(forecast["allowance"]["after_fixed"], _ZERO)
+        everyday = month._min_money(forecast["everyday"]["expected"], cap)
+        savings.update(at_pace=at_pace, expected_income=forecast["expected_income"], rent_cover=rent,
+                       everyday_in_budget=everyday, in_budget=None, lowest_on=None, shortfall_is_minor=False)
+        if at_pace is not None:
+            low, day, minor = self._lowest_balance(forecast, budget, due)
+            savings.update(in_budget=low, lowest_on=day, shortfall_is_minor=minor,
+                           spare=month._add_money(month._max_money(at_pace, _ZERO), month._min_money(low, _ZERO)))
+        if at_pace is None or core.compare_money(at_pace, _ZERO) <= 0:
+            savings["holders"] = []
+
+    def _lowest_balance(self, forecast, budget, due) -> tuple[str, str, bool]:
+        """Compare the opening balance with the close of each date after its payments and deposits."""
+        savings = forecast["savings"]
+        dates = [entry["date"] for entry in forecast["days"]]
+        today, end = dates[0], dates[-1]
+        changes = defaultdict(list)
+        rent_category = (budget["pass_through"] or {}).get("rent_category_id")
+        for item in budget["expected_income"]["items"]:
+            # An undated or overdue deposit cannot cover an earlier bill with any certainty.
+            day = item["expected_date"] or end
+            amount = savings["rent_cover"] if item["category_id"] == rent_category else item["amount"]
+            changes[day if today <= day <= end else end].append(amount)
+
+        # Only payments due by today can already be blocked. Use the same net fixed total as the accounts,
+        # moving each future debit to its due date. This also keeps full payments excluded from the budget.
+        fixed_now = month._sub_money(savings["still_to_pay"], forecast["everyday"]["expected"])
+        for payment in due:
+            if payment.expected_date > today:
+                fixed_now = month._sub_money(fixed_now, payment.amount)
+                changes[payment.expected_date].append(core.negate_money(payment.amount))
+        changes[today].append(core.negate_money(fixed_now))
+
+        balance = lowest = savings["left_now"]
+        lowest_on = today
+        fixed_low = balance
+        everyday = savings["everyday_in_budget"]
+        daily = Fraction(everyday) / len(dates)
+        for index, day in enumerate(dates, 1):
+            balance = month._sum_money_checked((balance, *changes[day]))
+            fixed_low = month._min_money(fixed_low, balance)
+            # Round cumulative spending, retaining the exact cap on the last day even for sub-cent amounts.
+            spent = everyday if day == end else month._min_money(everyday, _cents(daily * index))
+            close = month._sub_money(balance, spent)
+            if core.compare_money(close, lowest) < 0:
+                lowest, lowest_on = close, day
+        # Tone down only a small end-of-month estimate. A shortfall against a fixed bill always matters.
+        minor = lowest_on == end and core.compare_money(fixed_low, _ZERO) >= 0 and -daily < Fraction(lowest) < 0
+        return lowest, lowest_on, minor
 
     @staticmethod
     def _spare(left_now, still_to_pay):

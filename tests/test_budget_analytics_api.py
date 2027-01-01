@@ -18,6 +18,7 @@ from hestia.budget.loan_references import extract_reference_hashes
 from hestia.budget.normalize import AccountSnapshot, Snapshot
 from hestia.budget.recurring import RecurringHint, RecurringOccurrence
 from tests import test_budget_api as fixture
+from tests.test_budget_money import balance
 from tests.test_budget_store import prepare_selected, transaction
 
 PREFIX = analytics_api.PREFIX
@@ -709,6 +710,10 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
             "rent_category_id": categories["rent"], "mortgage_category_id": categories["mortgage"],
         }}})
         now = datetime(2026, 11, 15, 12, 0, tzinfo=timezone.utc).timestamp()
+        with self.sessions.begin() as session:
+            account = session.get(db.BudgetAccount, self.alice_id)
+            account.kind, account.kind_confirmed_at = "current", now
+            account.balances_json = json.dumps([balance("ITAV", "1000"), balance("ITBD", "1000")])
         with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: cfg}), \
                 mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=now):
             for operation in ("monthly-budget", "monthly-budget/charts"):
@@ -719,6 +724,7 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
                     (api_contract.INCOME_MONTH_VERSION_LABEL, True, True),
                     (api_contract.LEFT_OUT_VERSION_LABEL, True, True),
                     (api_contract.ALLOWANCE_VERSION_LABEL, True, True),
+                    (api_contract.LIQUIDITY_VERSION_LABEL, True, True),
                 ):
                     with self.subTest(operation=operation, version=version):
                         negotiated = {} if version is None else {header: version}
@@ -728,13 +734,22 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual("forecast" in budget, present)
                         self.assertEqual({"month_result", "savings_transfers"} & set(budget),
                                          {"month_result", "savings_transfers"} if with_result else set())
-                        newer = version in (api_contract.INCOME_MONTH_VERSION_LABEL, api_contract.LEFT_OUT_VERSION_LABEL,
-                                            api_contract.ALLOWANCE_VERSION_LABEL)
+                        liquidity = version == api_contract.LIQUIDITY_VERSION_LABEL
+                        allowance = liquidity or version == api_contract.ALLOWANCE_VERSION_LABEL
+                        newer = allowance or version in (api_contract.INCOME_MONTH_VERSION_LABEL,
+                                                         api_contract.LEFT_OUT_VERSION_LABEL)
                         self.assertEqual("income_suggestions" in budget, newer)
                         if present:
                             # 0.140.0: only a client that knows it gets what is left after the fixed payments.
-                            self.assertEqual("allowance" in budget["forecast"],
-                                             version == api_contract.ALLOWANCE_VERSION_LABEL)
+                            self.assertEqual("allowance" in budget["forecast"], allowance)
+                            savings = budget["forecast"]["savings"]
+                            added = {"at_pace", "in_budget", "lowest_on", "expected_income", "rent_cover",
+                                     "everyday_in_budget", "shortfall_is_minor"}
+                            self.assertEqual(added.intersection(savings), added if liquidity else set())
+                            if liquidity:
+                                self.assertEqual(savings["rent_cover"], "2000")
+                                self.assertEqual(savings["expected_income"], "0")
+                                api_contract.BudgetAnalyticsMonthlyBudget.model_validate(budget)
                             self.assertEqual(budget["forecast"]["everyday"]["end"], "2026-11-14")
                             self.assertEqual(budget["forecast"]["spent"], budget["summary"]["spent"])
             for operation in ("monthly-budget", "monthly-budget/charts"):
