@@ -1595,7 +1595,7 @@ const messages: Partial<Messages> = {
   "budget.money.unavailable": "Banka nav norādījusi atlikumu",
   "budget.money.stale": "Novecojis",
   "budget.money.partial": "Nepilnīgs",
-  "budget.money.countsFor": "tiek ieskaitīts {month}",
+  "budget.money.countsFor": "ieskaitīts mēnesī: {month}",
   "budget.money.inTransit": "Ceļā starp saviem kontiem",
   "budget.money.inTransitNotCounted": "{amount} nosūtīts {date} uz citu jūsu kontu: tur vēl nav redzams un šeit nav ieskaitīts.",
   "budget.money.leftNow": "Atlikums bez nākamā mēneša ienākumiem",

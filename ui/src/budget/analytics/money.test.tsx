@@ -75,7 +75,7 @@ describe("MoneyPanel", () => {
     expect(text[5]).not.toMatch(/blocked|owed|without/);
     expect(text[7]).toContain("No balance from the bank——");
     expect(host.textContent).toContain("Current balances as of 2026-12-19 · income shown for December 2026");
-    expect(host.querySelector("dl")?.textContent).toBe("Left without next month's income−10.00 PLN"
+    expect(host.querySelector("dl")?.textContent).toBe("Left, not counting next month's income−10.00 PLN"
       + "Current accounts90.00 PLNCard debt40.00 PLNIncome for the next month60.00 PLNSavings90.00 PLNOther accounts5.00 PLN");
   });
 
@@ -83,7 +83,7 @@ describe("MoneyPanel", () => {
     const transfer = { from_account_id: "a", to_account_id: "b", currency: "PLN", date: "2026-12-18" };
     await show(ok({ ...moneyOf([account()], [total({ in_transit: "600", after_cards: "690", left_now: "690" })]),
       in_transit: [{ ...transfer, amount: "600", counted: true }, { ...transfer, amount: "25", counted: false }] }));
-    expect(host.querySelector("dl")?.textContent).toBe("Left without next month's income690.00 PLN"
+    expect(host.querySelector("dl")?.textContent).toBe("Left, not counting next month's income690.00 PLN"
       + "Current accounts90.00 PLNOn the way between own accounts600.00 PLN");
     const notes = [...host.querySelectorAll("p")].map((item) => item.textContent).filter((item) => item.includes("sent on"));
     expect(notes).toHaveLength(1);
@@ -94,7 +94,7 @@ describe("MoneyPanel", () => {
     await show(ok(moneyOf([], [total({ status: "partial", after_cards: null, left_now: null })])));
     expect(host.textContent).toContain("Incomplete");
     expect(host.querySelector("table")).toBeNull();
-    expect(host.querySelector("dl")?.textContent).toBe("Left without next month's income"
+    expect(host.querySelector("dl")?.textContent).toBe("Left, not counting next month's income"
       + "Unknown: an account balance, card limit, or up-to-date transaction list is missingCurrent accounts90.00 PLN");
     expect(host.querySelector("dl dd small")).toBeNull();
 
@@ -207,14 +207,14 @@ describe("MoneyPanel", () => {
     ])));
 
     const known = host.querySelector('article[aria-label="PLN"]');
-    expect(known?.querySelector("dt")?.textContent).toBe("Left without next month's income");
+    expect(known?.querySelector("dt")?.textContent).toBe("Left, not counting next month's income");
     expect(known?.querySelector("dd strong")?.textContent).toBe("0.00 PLN");
     expect(known?.querySelector("dd small")).toBeNull();
     expect(known?.querySelector(".budget-chip")?.textContent).toBe("Incomplete");
     expect(known?.textContent).toContain("Income for the next month90.00 PLN");
 
     const unknown = host.querySelector('article[aria-label="EUR"]');
-    expect(unknown?.querySelector("dt")?.textContent).toBe("Left without next month's income");
+    expect(unknown?.querySelector("dt")?.textContent).toBe("Left, not counting next month's income");
     expect(unknown?.querySelector("dd")?.textContent)
       .toBe("Unknown: an account balance, card limit, or up-to-date transaction list is missing");
     expect(unknown?.querySelector("dd small")).toBeNull();

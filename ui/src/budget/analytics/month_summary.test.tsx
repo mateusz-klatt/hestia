@@ -166,7 +166,7 @@ describe("MonthSummary", () => {
       .toEqual(["Remaining now", "Everyday spending at this pace", "Forecast for the month end"]);
     expect(headline("Available on accounts now")).toEqual({ text: "6,000.00 PLN", alarm: false });
     expect(textOf(tile("Available on accounts now").querySelector(".budget-headline + p")))
-      .toBe("Left without next month's income");
+      .toBe("Left, not counting next month's income");
     expect(lines("Available on accounts now")).toEqual([
       ["Expected spending", "800.00 PLN"],
       ["Forecast for Nov 30 without further income · You can move to savings", "5,200.00 PLN"],

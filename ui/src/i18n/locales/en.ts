@@ -1636,7 +1636,7 @@ const en = {
   "budget.money.countsFor": "counts for {month}",
   "budget.money.inTransit": "On the way between own accounts",
   "budget.money.inTransitNotCounted": "{amount} sent on {date} to your other account: not shown there yet and not counted here.",
-  "budget.money.leftNow": "Left without next month's income",
+  "budget.money.leftNow": "Left, not counting next month's income",
   "budget.money.leftUnknown": "Unknown: an account balance, card limit, or up-to-date transaction list is missing",
   "budget.money.afterCards": "Current balance after card debt",
   "budget.money.nextMonthIncomePending": "There’s not enough data to tell how much of this balance is for next month.",
