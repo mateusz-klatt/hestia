@@ -5,8 +5,8 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadLocale } from "../../i18n";
 import { monthAllowanceOf, monthForecastOf, monthForecastPayment, monthResultOf, monthlyBudgetExpectedIncome, monthlyBudgetOf,
-  monthlyBudgetPassThrough, savingsTransfersOf } from "./fixtures";
-import type { AnalyticsMonthForecast, AnalyticsMonthResult, AnalyticsMonthlyBudget } from "./model";
+  monthlyBudgetPassThrough, savingsRunwayOf, savingsTransfersOf } from "./fixtures";
+import type { AnalyticsMonthForecast, AnalyticsMonthResult, AnalyticsMonthlyBudget, AnalyticsSavingsRunway } from "./model";
 import { MonthSummary } from "./month_summary";
 import type { MonthSettling } from "./month_summary";
 
@@ -38,6 +38,9 @@ async function show(data: AnalyticsMonthlyBudget, language: "en" | "pl" = "en", 
 }
 
 const showForecast = (changes: Partial<AnalyticsMonthForecast>) => show(monthlyBudgetOf({ forecast: monthForecastOf(changes) }));
+const RUNWAY = "Savings cover this many months of spending";
+const showRunway = (changes: Partial<AnalyticsSavingsRunway> = {}, language: "en" | "pl" = "en") =>
+  show(monthlyBudgetOf({ forecast: monthForecastOf({}), savings_runway: savingsRunwayOf(changes) }), language);
 /** A result next to accounts that fit it: money that has to come from savings is missing on them. */
 const showResult = (changes: Partial<AnalyticsMonthResult>, settling?: MonthSettling) => {
   const result = monthResultOf(changes);
@@ -426,6 +429,82 @@ describe("MonthSummary", () => {
     });
     expect(lines("Forecast for the month end")).toContainEqual(["Everyday spending at this pace", "0.00 PLN"]);
     expect(lines("Available on accounts now").at(-1)).toEqual(["Joint", "6,000.00 PLN6,000.00 PLN − 0.00 PLN"]);
+  });
+
+  it("says for how many months the savings cover the spending, without an alarm", async () => {
+    await showRunway();
+    // Next to the money on the accounts.
+    expect(titles().slice(-2)).toEqual(["Available on accounts now", RUNWAY]);
+    expect(headline(RUNWAY)).toEqual({ text: "3.0", alarm: false });
+    expect(chips(RUNWAY)).toEqual([]);
+    expect(lines(RUNWAY)).toEqual([
+      ["Savings (Nov 21)", "6,000.00 PLN"],
+      ["Average monthly spending (Aug 2026 – Oct 2026)", "2,000.00 PLN"],
+    ]);
+    expect(sentences(RUNWAY)).toEqual([
+      "No income is counted, so no salary, rent or benefit. Loan instalments count in full.",
+    ]);
+
+    // Savings that are used up are no alarm either: this is a ratio, and the other tiles warn.
+    await showRunway({ savings: "0", months: "0.0" });
+    expect(headline(RUNWAY)).toEqual({ text: "0.0", alarm: false });
+    expect(tile(RUNWAY).textContent).not.toContain("⚠");
+    await showRunway({ savings: "250000", months: "1250.5", balance_date: null });
+    expect(headline(RUNWAY).text).toBe("1,250.5");
+    expect(lines(RUNWAY)[0]).toEqual(["Savings", "250,000.00 PLN"]);
+  });
+
+  it("writes the months and the period as the language of the page does", async () => {
+    await showRunway({ from: "2026-11", to: "2027-01", months: "12.4" }, "pl");
+    const title = "Oszczędności pokryją tyle miesięcy wydatków";
+    expect(headline(title)).toEqual({ text: "12,4", alarm: false });
+    expect(lines(title).map(([term]) => term)).toEqual([
+      "Oszczędności (21 lis)", "Średnie miesięczne wydatki (lis 2026 – sty 2027)",
+    ]);
+    expect(sentences(title)).toEqual([
+      "Bez żadnych wpływów, czyli bez pensji, czynszu i świadczeń. Raty kredytów są liczone w całości.",
+    ]);
+  });
+
+  it("marks a figure from incomplete data and gives a sentence where there is no figure", async () => {
+    await showRunway({ status: "partial" });
+    expect(chips(RUNWAY)).toEqual(["Incomplete"]);
+    expect(headline(RUNWAY).text).toBe("3.0");
+
+    const note = "No income is counted, so no salary, rent or benefit. Loan instalments count in full.";
+    const spending = ["Average monthly spending (Aug 2026 – Oct 2026)", "2,000.00 PLN"];
+    // An unknown balance is never shown as zero.
+    await showRunway({ status: "no_balance", savings: null, balance_date: null, months: null });
+    expect(tile(RUNWAY).querySelector(".budget-headline")).toBeNull();
+    expect(sentences(RUNWAY)).toEqual(["No balance from the bank", note]);
+    expect(lines(RUNWAY)).toEqual([spending]);
+
+    await showRunway({ status: "no_history", monthly_spending: null, months: null });
+    expect(tile(RUNWAY).querySelector(".budget-headline")).toBeNull();
+    expect(sentences(RUNWAY)).toEqual(["Not enough history: three complete months are needed.", note]);
+    expect(lines(RUNWAY)).toEqual([["Savings (Nov 21)", "6,000.00 PLN"]]);
+
+    await showRunway({ status: "no_spending", monthly_spending: "0", months: null });
+    expect(tile(RUNWAY).querySelector(".budget-headline")).toBeNull();
+    expect(sentences(RUNWAY)).toEqual(["No spending was recorded in these months.", note]);
+    expect(lines(RUNWAY)).toEqual([
+      ["Savings (Nov 21)", "6,000.00 PLN"], ["Average monthly spending (Aug 2026 – Oct 2026)", "0.00 PLN"],
+    ]);
+    expect(chips(RUNWAY)).toEqual([]);
+
+    // A newer server may know another reason. This page then shows what it has, and invents no sentence.
+    await showRunway({ status: "later" as AnalyticsSavingsRunway["status"], months: null });
+    expect(tile(RUNWAY).querySelector(".budget-headline")).toBeNull();
+    expect(sentences(RUNWAY)).toEqual([note]);
+    expect(lines(RUNWAY)).toEqual([["Savings (Nov 21)", "6,000.00 PLN"], spending]);
+  });
+
+  it("has no such tile when the server gives no figure", async () => {
+    // An older server, and a month or a household without the figure.
+    await show(monthlyBudgetOf({ forecast: monthForecastOf({}) }));
+    expect(titles()).not.toContain(RUNWAY);
+    await show(monthlyBudgetOf({ forecast: monthForecastOf({}), savings_runway: null }));
+    expect(titles()).not.toContain(RUNWAY);
   });
 
   it("keeps an unknown balance unknown", async () => {

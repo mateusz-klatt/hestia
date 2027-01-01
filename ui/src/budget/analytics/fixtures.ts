@@ -6,7 +6,7 @@ import type { AnalyticsAnnotation, AnalyticsCategory, AnalyticsCountsTowards, An
   AnalyticsInboxMarkSaved, AnalyticsInboxMortgageItem, AnalyticsInboxSpendingLimitItem,
   AnalyticsMonthForecast, AnalyticsMonthForecastAllowance, AnalyticsMonthForecastPayment, AnalyticsMonthResult,
   AnalyticsMonthlyBudget,
-  AnalyticsSavingsTransfers,
+  AnalyticsSavingsRunway, AnalyticsSavingsTransfers,
   AnalyticsMonthlyBudgetCategoryLimit, AnalyticsMonthlyBudgetCategorySpend,
   AnalyticsMonthlyBudgetCharts, AnalyticsMonthlyBudgetExpectedIncome, AnalyticsMonthlyBudgetPace,
   AnalyticsMonthlyBudgetPassThrough, AnalyticsMonthlyBudgetSeries, AnalyticsMortgageReminder, AnalyticsMortgages,
@@ -483,6 +483,15 @@ export function savingsTransfersOf(changes: Partial<AnalyticsSavingsTransfers> =
   return {
     status: "available", to_savings: "2000", from_savings: "500", net: "1500",
     unknown: { outgoing: "0", incoming: "0" },
+    ...changes,
+  };
+}
+
+/** Savings of 6000 against 1000, 2000 and 3000 spent in the three months before. */
+export function savingsRunwayOf(changes: Partial<AnalyticsSavingsRunway> = {}): AnalyticsSavingsRunway {
+  return {
+    status: "available", savings: "6000", balance_date: "2026-11-21", monthly_spending: "2000", months: "3.0",
+    from: "2026-08", to: "2026-10",
     ...changes,
   };
 }

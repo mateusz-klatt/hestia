@@ -311,7 +311,7 @@ describe("budget api", () => {
     const { url, init } = sent(fetchMock);
     expect(url.pathname).toMatch(/\/api\/budget\/analytics\/monthly-budget$/);
     expect(url.search).toBe("");
-    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.141.0");
+    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.142.0");
     expect(init).toMatchObject({ credentials: "same-origin", cache: "no-store" });
     expect(init.signal).toBeInstanceOf(AbortSignal);
 
@@ -330,7 +330,7 @@ describe("budget api", () => {
     const { url, init } = sent(fetchMock);
     expect(url.pathname).toMatch(/\/api\/budget\/analytics\/monthly-budget\/charts$/);
     expect(url.search).toBe("");
-    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.141.0");
+    expect(new Headers(init.headers).get("X-Hestia-Contract-Version")).toBe("0.142.0");
     expect(init).toMatchObject({ credentials: "same-origin", cache: "no-store" });
     expect(init.signal).toBeInstanceOf(AbortSignal);
 
@@ -368,7 +368,7 @@ describe("budget api", () => {
     });
   });
 
-  it("retries monthly budget reads from 0.141.0 down to 0.80.0 on older servers", async () => {
+  it("retries monthly budget reads from 0.142.0 down to 0.80.0 on older servers", async () => {
     const contractHeader = "X-Hestia-Contract-Version";
     const rejectVersion = () => Promise.resolve(
       new Response(JSON.stringify({ error: "budget_analytics_contract_version_invalid" }), { status: 400 }),
@@ -377,9 +377,11 @@ describe("budget api", () => {
     fetchMock.mockImplementationOnce(rejectVersion);
     expect(await budgetApi.monthlyBudget()).toEqual({ ok: true, data: {} });
     expect([0, 1].map((index) => new Headers(sent(fetchMock, index).init.headers).get(contractHeader)))
-      .toEqual(["0.141.0", "0.140.0"]);
+      .toEqual(["0.142.0", "0.141.0"]);
 
-    const chartVersions = ["0.141.0", "0.140.0", "0.139.0", "0.138.0", "0.116.0", "0.113.0", "0.111.0", "0.89.0", "0.80.0"];
+    const chartVersions = [
+      "0.142.0", "0.141.0", "0.140.0", "0.139.0", "0.138.0", "0.116.0", "0.113.0", "0.111.0", "0.89.0", "0.80.0",
+    ];
     fetchMock.mockClear();
     for (let index = 0; index < chartVersions.length; index++) fetchMock.mockImplementationOnce(rejectVersion);
     expect(await budgetApi.monthlyBudgetCharts()).toEqual({ ok: true, data: {} });

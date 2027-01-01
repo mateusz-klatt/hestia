@@ -62,6 +62,17 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.142.0 (#772): for how many months the savings cover the recent spending.
+        budget = schemas["BudgetAnalyticsMonthlyBudget"]
+        self.assertNotIn("savings_runway", budget["required"])
+        added = budget["properties"].pop("savings_runway")
+        self.assertIn(api_contract.SAVINGS_RUNWAY_VERSION_LABEL, added["description"])
+        self.assertNotIn("default", added)
+        del schemas["BudgetAnalyticsSavingsRunway"]
+        document["info"]["version"] = "0.141.0"
+        canonical_0_141 = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(hashlib.sha256(canonical_0_141).hexdigest(),
+                         "2747a1d58d1742dd971cc17fddd9cf98a8694ace1c387ee45ad9a1f69c1b68db")
         # 0.141.0 (#771): two liquidity scenarios for the aggregate, with unchanged holder rows.
         savings = schemas["BudgetAnalyticsMonthForecastSavings"]
         for field in ("at_pace", "in_budget", "lowest_on", "expected_income", "rent_cover", "everyday_in_budget",
