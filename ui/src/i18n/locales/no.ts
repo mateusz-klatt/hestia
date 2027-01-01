@@ -1717,7 +1717,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.accountFunds": "Tilgjengelig på kontoene nå",
   "budget.monthBudget.accountSpending": "Forventede utgifter",
   "budget.monthBudget.accountProjection": "Prognose for {date} uten flere inntekter",
-  "budget.monthBudget.accountGap": "Selv om du holder budsjettet, kan du mangle {amount} den {date}.",
+  "budget.monthBudget.accountGap": "Den {date} kan du mangle {amount}, selv om du holder budsjettet.",
   "budget.monthBudget.accountNoMove": "Du trenger ikke overføre penger hvis du holder budsjettet og inntektene kommer i tide.",
   "budget.monthBudget.accountMinimum": "Laveste beregnede saldo med forventede inntekter · {date}",
   "budget.monthBudget.accountEveryday": "Daglige utgifter innenfor budsjettet",

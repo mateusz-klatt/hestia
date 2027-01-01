@@ -1717,7 +1717,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.accountFunds": "Tileillä käytettävissä nyt",
   "budget.monthBudget.accountSpending": "Arvioidut menot",
   "budget.monthBudget.accountProjection": "Ennuste päivälle {date} ilman lisätuloja",
-  "budget.monthBudget.accountGap": "Vaikka pysyisit budjetissa, sinulta voi puuttua {amount} päivänä {date}.",
+  "budget.monthBudget.accountGap": "{date} sinulta voi puuttua {amount}, vaikka pysyisit budjetissa.",
   "budget.monthBudget.accountNoMove": "Siirtoa ei tarvita, jos pysyt budjetissa ja tulot saapuvat ajoissa.",
   "budget.monthBudget.accountMinimum": "Pienin arvioitu saldo odotetut tulot huomioiden · {date}",
   "budget.monthBudget.accountEveryday": "Arjen menot budjetin rajoissa",
