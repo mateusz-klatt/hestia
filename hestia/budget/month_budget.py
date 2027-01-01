@@ -14,7 +14,7 @@ from __future__ import annotations
 import calendar
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 import json
@@ -635,24 +635,33 @@ def _window_expected_date(day: int, income_start: str, income_end: str) -> str:
     return expected if expected >= income_start else _calendar_expected_date(day, income_end[:7])
 
 
-def _with_later_names(rows: Sequence[_IncomeCredit], later: Sequence[_IncomeCredit]) -> list[_IncomeCredit]:
-    """``rows`` under the names of ``later``. A bank may begin to write a payer in another way, with an address (#768).
+def _older_payments(name: str, earlier: Sequence[_IncomeCredit], prior: Sequence[_IncomeCredit],
+                    current: Sequence[_IncomeCredit]) -> list[_IncomeCredit]:
+    """The payer's payments in the window before the last one.
 
-    It is the same payer if the old name is gone, and only one payer in ``later`` uses the same bank account.
+    A bank may begin to write a payer in another way, with an address (#768). Payments under an old name count too, if
+    a bank account has paid into the same account in all three windows. The old name must be gone, and nobody else may
+    use the bank accounts of these payments.
     """
-    known = {row.norm_name for row in later}
-    renamed = []
-    for row in rows:
-        names = {other.norm_name for other in later if row.payer_accounts & other.payer_accounts}
-        same = row.norm_name not in known and len(names) == 1
-        renamed.append(replace(row, norm_name=names.pop()) if same else row)
-    return renamed
+    later = (*prior, *current)
+    mine, others = ({account for row in later if (row.norm_name == name) == own for account in row.payer_accounts}
+                    for own in (True, False))
+    old_names = {row.norm_name for row in earlier if mine & row.payer_accounts} - {name}
+    renamed = [row for row in earlier if row.norm_name in old_names]
+    routes = ({(row.account_id, account) for row in rows for account in row.payer_accounts}
+              for rows in (renamed, prior, current))
+    in_use = old_names & {"", *(row.norm_name for row in later)} or any(others & row.payer_accounts for row in renamed)
+    if in_use or not set.intersection(*routes):
+        renamed = []
+    return [row for row in earlier if row.norm_name == name] + renamed
 
 
-def _paid_as_often(name: str, window: Sequence[_IncomeCredit], current_rows: Sequence[_IncomeCredit]) -> bool:
-    """Whether the payer has paid at least as often now as in ``window``, on each account of that window."""
-    before, now = (Counter(row.account_id for row in rows if row.norm_name == name) for rows in (window, current_rows))
-    return bool(before) and before <= now
+def _paid_as_often(name: str, earlier: Sequence[_IncomeCredit], prior: Sequence[_IncomeCredit],
+                   current: Sequence[_IncomeCredit]) -> bool:
+    """Whether the payer has paid as often now as in one of the two windows before, on each account of that window."""
+    now = Counter(row.account_id for row in current if row.norm_name == name)
+    windows = [row for row in prior if row.norm_name == name], _older_payments(name, earlier, prior, current)
+    return any(window and Counter(row.account_id for row in window) <= now for window in windows)
 
 
 def _expected_income_for_category(
@@ -743,10 +752,9 @@ def _expected_income_for_category(
     # Step 3: resolve ambiguities and retain independently supported estimates.
     rem_prior_names = {row.norm_name for row in rem_prior if row.norm_name}
     if earlier_rows is not None:
-        earlier_rows = _with_later_names(earlier_rows, (*prior_rows, *current_rows))
         # A payer who has paid as often as in one of the two windows before has nothing open.
-        complete = {row.norm_name for row in rem_curr if row.norm_name in rem_prior_names and any(
-            _paid_as_often(row.norm_name, window, current_rows) for window in (prior_rows, earlier_rows))}
+        complete = {name for name in rem_prior_names & {row.norm_name for row in rem_curr}
+                    if _paid_as_often(name, earlier_rows, prior_rows, current_rows)}
         rem_prior = [row for row in rem_prior if row.norm_name not in complete]
         rem_curr = [row for row in rem_curr if row.norm_name not in complete]
         if not rem_prior:

@@ -159,34 +159,42 @@ class CompleteIncomeTests(IncomeMonthCase):
     def test_a_payer_with_a_new_name_is_known_by_the_bank_account(self):
         # Since November the bank adds an address to the employer's name. In December the employer paid a bonus.
         payroll = number("payroll"), {"scheme": "BBAN", "identification": "0000-PAYROLL"}
-        benefits = (number("benefits"),)
-        full = f"{self.OFFICE} PL 00-001 Town Main Street 1"
+        benefits, other = [number("benefits")], [number("other")]
+        old, full, club = self.OFFICE, f"{self.OFFICE} PL 00-001 Town Main Street 1", "Synthetic Club"
 
-        def rows(*others, source=payroll, **options):
-            return (paid("2026-10-28", payer=self.OFFICE, source=source, **options),
+        def rows(*others, payer=old, source=payroll, now=payroll, **options):
+            return (paid("2026-10-28", payer=payer, source=source, **options),
                     paid(SALARY, payer=full, source=payroll), paid("2026-12-10", "1500", full, source=benefits),
-                    paid("2026-12-28", payer=full, source=payroll), *others)
+                    paid("2026-12-28", payer=full, source=now), *others)
 
-        def every_month(payer, *days):
-            return [paid(day, "900", payer, source=payroll) for day in days]
+        def second(payer, source):
+            """Another payment in the window before the last one."""
+            return rows(paid("2026-11-10", "1500", payer, source=source))
 
-        self.check((
-            ("the same account", rows(), ("none", "0")),
-            ("only one of its identifiers", rows(source=payroll[1:]), ("none", "0")),
-            ("another spelling of it", rows(source=[{"scheme": "iban", "identification": "synthetic payroll"}]),
-             ("none", "0")),
-            ("another account", rows(source=[number("other")]), ("partial", None)),
-            ("no account", rows(source=()), ("partial", None)),
-            ("no usable account", rows(source=[{"scheme": "IBAN", "identification": "?"}]), ("partial", None)),
-            ("it was paid into another account", rows(account="joint"), ("partial", None)),
-            # The earlier payment belongs to the payer who still has that name.
-            ("the old name is still there", rows(*every_month(self.OFFICE, "2026-11-28", "2026-12-29")),
-             ("partial", None)),
-            ("two payers use the account now", rows(*every_month("Synthetic Club", "2026-11-28", "2026-12-29")),
-             ("partial", None)),
-            # Two payments each month, one of them under the new name from the beginning. Now one is missing.
-            ("one of two regular payments", rows(paid("2026-11-10", "1500", full, source=benefits)),
-             ("partial", None)),
+        def every_month(payer):
+            return [paid(day, "900", payer, source=payroll) for day in ("2026-11-28", "2026-12-29")]
+
+        self.check((name, found, ("none", "0")) for name, found in (
+            ("the same account", rows()),
+            ("only one of its identifiers", rows(source=payroll[1:])),
+            ("another spelling of it", rows(source=[{"scheme": "iban", "identification": "synthetic payroll"}])),
+            # Nothing from the second account this month, so nobody knows whether that was the same payer.
+            ("somebody else's old payment", rows(paid("2026-11-10", "1500", club, source=benefits), payer=full)),
+        ))
+        self.check((name, found, ("partial", None)) for name, found in (
+            ("another account", rows(source=other)),
+            ("no account", rows(source=())),
+            ("no usable account", rows(source=[{"scheme": "IBAN", "identification": "?"}])),
+            ("no name", rows(payer=None)),
+            ("the account doesn't pay any more", rows(now=other)),
+            ("it paid into another account", rows(account="joint")),
+            ("the old name is still there", rows(*every_month(old))),
+            ("another payer uses the account too", rows(*every_month(club))),
+            # The payer paid twice in each window before, and only once now.
+            ("both payments under the old name", second(old, benefits)),
+            ("both under the old name, one from an unknown account", second(old, other)),
+            ("one under each name", second(full, benefits)),
+            ("both under an old name, but not the same one", second(club, benefits)),
         ))
 
     def test_the_other_payers_are_judged_on_their_own(self):
