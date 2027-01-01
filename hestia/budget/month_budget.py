@@ -14,7 +14,7 @@ from __future__ import annotations
 import calendar
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 import json
@@ -92,6 +92,7 @@ class _IncomeCredit:
     amount: str
     day: int
     norm_name: str
+    payer_accounts: frozenset[tuple[str, str]] = frozenset()
 
 
 @dataclass(frozen=True, repr=False)
@@ -611,6 +612,17 @@ def _normalize_debtor_name(metadata: Mapping | None) -> str:
     return " ".join(_CONTROL_RE.sub(" ", unicodedata.normalize("NFC", raw)).split()).casefold()
 
 
+def _payer_accounts(metadata: Mapping | None) -> frozenset[tuple[str, str]]:
+    """The bank accounts that an income came from. An account looks the same however the bank writes it."""
+    accounts = set()
+    for value in (metadata or {}).get("debtor_accounts", ()):
+        try:
+            accounts.add(core.canonical_counterparty_account(value["identification"], value["scheme"]))
+        except core.AnalyticsError:
+            continue
+    return frozenset(accounts)
+
+
 def _calendar_expected_date(day: int, period: str) -> str:
     year, month = int(period[:4]), int(period[5:7])
     last_day = calendar.monthrange(year, month)[1]
@@ -621,6 +633,20 @@ def _window_expected_date(day: int, income_start: str, income_end: str) -> str:
     """The date in the income window that falls on ``day``. A shorter month ends earlier."""
     expected = _calendar_expected_date(day, income_start[:7])
     return expected if expected >= income_start else _calendar_expected_date(day, income_end[:7])
+
+
+def _with_later_names(rows: Sequence[_IncomeCredit], later: Sequence[_IncomeCredit]) -> list[_IncomeCredit]:
+    """``rows`` under the names of ``later``. A bank may begin to write a payer in another way, with an address (#768).
+
+    It is the same payer if the old name is gone, and only one payer in ``later`` uses the same bank account.
+    """
+    known = {row.norm_name for row in later}
+    renamed = []
+    for row in rows:
+        names = {other.norm_name for other in later if row.payer_accounts & other.payer_accounts}
+        same = row.norm_name not in known and len(names) == 1
+        renamed.append(replace(row, norm_name=names.pop()) if same else row)
+    return renamed
 
 
 def _paid_as_often(name: str, window: Sequence[_IncomeCredit], current_rows: Sequence[_IncomeCredit]) -> bool:
@@ -717,6 +743,7 @@ def _expected_income_for_category(
     # Step 3: resolve ambiguities and retain independently supported estimates.
     rem_prior_names = {row.norm_name for row in rem_prior if row.norm_name}
     if earlier_rows is not None:
+        earlier_rows = _with_later_names(earlier_rows, (*prior_rows, *current_rows))
         # A payer who has paid as often as in one of the two windows before has nothing open.
         complete = {row.norm_name for row in rem_curr if row.norm_name in rem_prior_names and any(
             _paid_as_often(row.norm_name, window, current_rows) for window in (prior_rows, earlier_rows))}
@@ -979,7 +1006,8 @@ class IncomeMonths:
             payer = _normalize_debtor_name(row["metadata"])
             pay_date = self._pay_date(category_id, period, posting_date, payer)
             credits.append(_IncomeCredit(
-                row["account_id"], row["entry_reference"], amount, date.fromisoformat(pay_date).day, payer))
+                row["account_id"], row["entry_reference"], amount, date.fromisoformat(pay_date).day, payer,
+                _payer_accounts(row["metadata"])))
         return credits
 
     def _in_window(self, period: str, posting_date: str) -> bool:

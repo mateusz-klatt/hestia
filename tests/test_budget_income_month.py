@@ -27,7 +27,7 @@ from tests.migration_head import HEAD
 from tests.test_budget_analytics_store import AnalyticsCase
 from tests.test_budget_analytics_views import ProjectionCase
 from tests.test_budget_month import _tx
-from tests.test_budget_month_result import ResultCase, at, moving, spend
+from tests.test_budget_month_result import ResultCase, at, moving, number, spend
 from tests.test_budget_store import transaction
 
 # A salary of 8000 comes on the 28th. From the 26th on, an income is for the next month.
@@ -42,11 +42,12 @@ def annotated(chosen=None, stale=False, label=None):
 
 
 def paid(day, amount="8000", payer="Synthetic Employer", *, account="daily", chosen=None, stale=False,
-         category="cat-salary", kind="income", label=None):
-    """A booked income. ``chosen`` is the month that the owner picked for it, ``label`` marks it as one-off."""
+         category="cat-salary", kind="income", label=None, source=()):
+    """A booked income. ``chosen`` is the month that the owner picked for it, ``label`` marks it as one-off.
+    ``source`` has the identifiers of the payer's bank account."""
     return _tx(account, f"{payer}-{day}-{amount}", amount=amount, direction="CRDT", booking_date=day, kind=kind,
-               category_id=category, metadata={"debtor_name": payer}, annotation=annotated(chosen, stale, label),
-               observed_at=at("2026-09-01"))
+               category_id=category, metadata={"debtor_name": payer, "debtor_accounts": list(source)},
+               annotation=annotated(chosen, stale, label), observed_at=at("2026-09-01"))
 
 
 USUAL = (paid("2026-10-28"), paid(SALARY))
@@ -153,6 +154,39 @@ class CompleteIncomeTests(IncomeMonthCase):
             ("one payment instead of two accounts", elsewhere, ("partial", None)),
             ("only another payer", (*USUAL, paid("2026-12-28", payer=self.OFFICE)), ("partial", None)),
             ("nobody's name is known", (paid(SALARY, payer=None),), ("partial", "8000")),
+        ))
+
+    def test_a_payer_with_a_new_name_is_known_by_the_bank_account(self):
+        # Since November the bank adds an address to the employer's name. In December the employer paid a bonus.
+        payroll = number("payroll"), {"scheme": "BBAN", "identification": "0000-PAYROLL"}
+        benefits = (number("benefits"),)
+        full = f"{self.OFFICE} PL 00-001 Town Main Street 1"
+
+        def rows(*others, source=payroll, **options):
+            return (paid("2026-10-28", payer=self.OFFICE, source=source, **options),
+                    paid(SALARY, payer=full, source=payroll), paid("2026-12-10", "1500", full, source=benefits),
+                    paid("2026-12-28", payer=full, source=payroll), *others)
+
+        def every_month(payer, *days):
+            return [paid(day, "900", payer, source=payroll) for day in days]
+
+        self.check((
+            ("the same account", rows(), ("none", "0")),
+            ("only one of its identifiers", rows(source=payroll[1:]), ("none", "0")),
+            ("another spelling of it", rows(source=[{"scheme": "iban", "identification": "synthetic payroll"}]),
+             ("none", "0")),
+            ("another account", rows(source=[number("other")]), ("partial", None)),
+            ("no account", rows(source=()), ("partial", None)),
+            ("no usable account", rows(source=[{"scheme": "IBAN", "identification": "?"}]), ("partial", None)),
+            ("it was paid into another account", rows(account="joint"), ("partial", None)),
+            # The earlier payment belongs to the payer who still has that name.
+            ("the old name is still there", rows(*every_month(self.OFFICE, "2026-11-28", "2026-12-29")),
+             ("partial", None)),
+            ("two payers use the account now", rows(*every_month("Synthetic Club", "2026-11-28", "2026-12-29")),
+             ("partial", None)),
+            # Two payments each month, one of them under the new name from the beginning. Now one is missing.
+            ("one of two regular payments", rows(paid("2026-11-10", "1500", full, source=benefits)),
+             ("partial", None)),
         ))
 
     def test_the_other_payers_are_judged_on_their_own(self):
