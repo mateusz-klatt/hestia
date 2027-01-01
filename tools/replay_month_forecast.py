@@ -1,10 +1,9 @@
-"""Replay past months to compare rules for the month-end forecast (#760).
+"""Replay past months to compare rules for the everyday spending in the month-end forecast (#760).
 
 For several days of each past month, the forecast is made from what was booked by then and compared with what the month
 really cost. Every rule sees the same days. Nothing is written, and the report has no amounts, names or dates: errors
-are relative to the rule before #760 ("before"), whose average error is 100. The forecast now uses
-cut-top2; the replay switches that off and applies each rule itself. The forecast had bills-totals as well, but it took
-shops visited once to three times a month for bills, so the bills rules are kept here only for further research.
+are relative to a plain average of 30 days ("mean30"), whose average error is 100. The forecast now uses cut-top2; the
+replay switches that off and applies each rule itself.
 
     python -m tools.replay_month_forecast                              # a made-up ledger
     python -m tools.replay_month_forecast --db hestia.db --owner NAME  # works on a temporary copy
@@ -13,15 +12,16 @@ A real ledger needs the server's HESTIA_BUDGET_MONTH_CONFIG and rule key setting
 key, mortgages aren't matched by their reference.
 
 Limits: labels, categories and rules are those of today. Blocked purchases aren't replayed, because nobody stored them.
+The large purchases that come after the day of a forecast are part of what it is compared with. No rule can know them,
+so the rules differ more in their bias than in their error.
 """
 from __future__ import annotations
 
 import argparse
 from collections import defaultdict
 from contextlib import closing
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
 from fractions import Fraction
 from itertools import pairwise
 import json
@@ -40,11 +40,14 @@ from hestia.budget import analytics_core as core
 from hestia.budget import month_forecast
 from hestia.budget.analytics_views import BudgetAnalyticsViews
 
-DAYS = (3, 7, 11, 15, 19, 23, 26, 28)
-PARTS = (("early", 1, 10), ("middle", 11, 20), ("late", 21, 31))
+DAYS = (1, 2, 3, 7, 11, 15, 19, 23, 26, 28)
+PARTS = (("start", 1, 2), ("early", 3, 10), ("middle", 11, 20), ("late", 21, 31))
 HISTORY_DAYS = month_forecast.LARGE_HISTORY_DAYS  # What a limit for large purchases is taken from.
 MIN_HISTORY_DAYS = month_forecast.MIN_LARGE_HISTORY_DAYS
+BLOCK_DAYS = 30
 SETTLED_DAYS = 10  # Late bookings of a month are in the ledger by then.
+IN_USE = "cut-top2"  # The rule of the forecast today. The others are compared with it month by month.
+DRAWS = 2000
 SYNTHETIC_OWNER = "synthetic-owner"
 
 
@@ -68,57 +71,40 @@ def far_above_the_usual(amounts, _days):
 
 LIMITS = {"top1": largest_by_frequency(1), "top2": largest_by_frequency(2), "top4": largest_by_frequency(4),
           "outlier": far_above_the_usual}
-# name: (limit for large purchases, what to do with the part above it, how to find bills, days of the average)
-# cut: forget it. drop: forget the whole purchase. spread: average it over the whole history instead of 30 days.
-RULES = {"before": (None, "cut", None, 30)}
-for _limit in (None, *LIMITS):
-    for _bills in (None, "lanes", "totals"):
-        RULES["+".join(filter(None, (_limit and f"cut-{_limit}", _bills and f"bills-{_bills}"))) or "before"] = (
-            _limit, "cut", _bills, 30)
-RULES |= {"drop-top1": ("top1", "drop", None, 30), "drop-outlier": ("outlier", "drop", None, 30),
-          "days60": (None, "cut", None, 60), "days90": (None, "cut", None, 90),
-          "days90+bills-totals": (None, "cut", "totals", 90)}
-for _limit in LIMITS:
-    RULES |= {f"spread-{_limit}": (_limit, "spread", None, 30),
-              f"spread-{_limit}+bills-totals": (_limit, "spread", "totals", 30)}
 
 
-def monthly_lanes(items):
-    """The payments of one payer as up to four monthly series, or nothing if any of them comes at another time.
+@dataclass(frozen=True)
+class Rule:
+    """How the everyday spending of one day is estimated.
 
-    Somebody who simply buys often has payments between the monthly ones, so that such a payer has no series.
+    average: "mean" of the last ``days``, "median" of their blocks of 30 days, "fading", where a day counts half as much
+    as one ``days`` later, or "blend", the middle between the mean of ``days`` and that of the whole history.
+    limit: what a large purchase is. excess: what happens to the part above the limit. "cut" forgets it, "drop" forgets
+    the whole purchase, "spread" averages it over the whole history.
     """
-    lanes = []
-    for item in items:
-        day = date.fromisoformat(item.day)
-        for lane in lanes:
-            last = date.fromisoformat(lane[-1].day)
-            if 23 <= (day - last).days <= 38 and _day_distance(last, day) <= 4:
-                lane.append(item)
-                break
-        else:
-            lanes.append([item])
-    return lanes if len(lanes) <= 4 and all(len(lane) >= 3 for lane in lanes) else []
+
+    average: str = "mean"
+    days: int = 30
+    limit: str | None = None
+    excess: str = "cut"
+
+    @property
+    def name(self):
+        average = f"{self.average}{self.days}"
+        if self.limit is None:
+            return average
+        return f"{self.excess}-{self.limit}" + ("" if average == "mean30" else f"+{average}")
 
 
-def monthly_totals(items, today):
-    """What a payer took in each of the last full months, or nothing if it isn't one that charges a few times a month.
-
-    It has to charge in each of the last four months, twice a month on average at the most.
-    """
-    months, current = [], today.replace(day=1)
-    for _ in range(4):
-        current = (current - timedelta(days=1)).replace(day=1)
-        months.append(current.isoformat()[:7])
-    found = [[item for item in items if item.day[:7] == name] for name in months]
-    if not all(found) or sum(map(len, found)) > 8:
-        return []
-    return [sum(Decimal(item.amount) for item in part) for part in found]
-
-
-def _day_distance(left, right):
-    distance = abs(left.day - right.day)
-    return min(distance, 31 - distance)
+AVERAGES = [("mean", days) for days in (30, 60, 90, 180)] + [("median", 90), ("median", 180)] + [
+    ("fading", days) for days in (15, 30, 60)] + [("blend", 30)]
+RULES = {rule.name: rule for rule in (
+    *(Rule(average, days) for average, days in AVERAGES),
+    *(Rule(limit=limit, excess=excess) for excess in ("cut", "spread") for limit in LIMITS),
+    Rule(limit="top1", excess="drop"), Rule(limit="top2", excess="drop"),
+    *(Rule(average, days, "top2", excess) for excess in ("cut", "spread")
+      for average, days in (("mean", 60), ("mean", 90), ("fading", 30))),
+)}
 
 
 class Replay(month_forecast.MonthForecast):
@@ -128,7 +114,31 @@ class Replay(month_forecast.MonthForecast):
 
     def __init__(self, **options):
         super().__init__(**options)
-        self._rule = RULES["before"]
+        self._rule = RULES["mean30"]
+        self._same_for_all = self._payments_by_age = None
+
+    def _fixed(self):
+        """The fixed payments don't depend on the rule, and finding them takes most of the time."""
+        if self._same_for_all is None:
+            self._same_for_all = super()._fixed()
+        return self._same_for_all
+
+    def _everyday_by_age(self, fixed_rows, history):
+        """How many days ago each everyday payment or refund was made, and its amount."""
+        if self._payments_by_age is None:
+            ages = (((self._today - date.fromisoformat(item.day)).days, item) for item in (*self._older, *self._booked))
+            self._payments_by_age = [(age, Fraction(item.amount)) for age, item in ages
+                                     if age <= history and self._is_everyday(item, fixed_rows)]
+        return self._payments_by_age
+
+    def observe(self, row, **payment):
+        super().observe(row, **payment)
+        # The forecast itself needs refunds of the last 90 days only. Longer averages need the older ones too.
+        if (payment["kind"] == "refund" and payment["direction"] != "DBIT"
+                and self._older_since <= payment["report_date"] < self._since):
+            self._older.append(month_forecast._Booked(
+                (row["account_id"], row["entry_reference"]), payment["report_date"],
+                core.negate_money(payment["amount"]), payment["category_id"], "refund", row))
 
     def _large_limit(self, fixed_rows):
         return None
@@ -140,79 +150,47 @@ class Replay(month_forecast.MonthForecast):
             if result is not None:
                 type(self).results[name] = (Fraction(result["month_end"]["spent"])
                                             - Fraction(result["unsettled"]["amount"]))
-        self._rule = RULES["before"]
+        self._rule = RULES["mean30"]
         return super().evaluate(budget)
 
-    def _fixed(self):
-        rows, due = super()._fixed()
-        if self._rule[2] is None:
-            return rows, due
-        payers = defaultdict(list)
-        for item in self._history():
-            if (item.kind == "expense" and self._is_everyday(item, rows) and not item.is_own_transfer
-                    and item.label is not None):
-                payers[item.label].append(item)
-        bills, expected = set(), []
-        for label, items in payers.items():
-            if self._rule[2] == "totals":
-                if totals := monthly_totals(items, self._today):
-                    bills.update(item.key for item in items)
-                    paid = sum(Decimal(item.amount) for item in items if item.day[:7] == self._month)
-                    if (rest := median(totals) - paid) > 0:
-                        usual = month_forecast._usual_day([date.fromisoformat(item.day) for item in items[-6:]])
-                        expected.append(month_forecast._Due(
-                            self._in_this_month(usual), label, core.canonical_money(str(rest)), items[-1].payment,
-                            approximate=True))
-                continue
-            for lane in monthly_lanes(items):
-                bills.update(item.key for item in lane)
-                last = lane[-1].payment
-                if self._ended(last):
-                    continue
-                amount = core.canonical_money(str(median(sorted(Decimal(item.amount) for item in lane[-3:]))))
-                expected += [month_forecast._Due(day, label, amount, last, approximate=True)
-                             for day in self._expected_days([date.fromisoformat(item.day) for item in lane[-6:]])]
-        return rows | bills, [*due, *expected]
-
     def _pace(self, fixed_rows):
-        name, excess, _, length = self._rule
-        booked = self._booked
-        everyday = [item for item in (*self._older, *booked) if self._is_everyday(item, fixed_rows)]
+        pace = super()._pace(fixed_rows)
+        if pace is None:
+            return None
+        rule, history = self._rule, min(HISTORY_DAYS, (self._today - date.fromisoformat(self._first_day)).days)
+        payments = self._everyday_by_age(fixed_rows, history)
         limit = None
-        if name is not None and self._first_day is not None:
-            history = min(HISTORY_DAYS, (self._today - date.fromisoformat(self._first_day)).days)
-            amounts = [Fraction(item.amount) for item in everyday
-                       if item.kind == "expense" and item.day < self._today.isoformat()]
-            if history >= MIN_HISTORY_DAYS and amounts:
-                limit = LIMITS[name](amounts, history)
-        try:
-            if length != month_forecast.PACE_DAYS:
-                self._booked = everyday
-            if limit is not None:
-                self._booked = [_Cut(item, limit, excess == "drop") for item in self._booked]
-            with patch.object(month_forecast, "PACE_DAYS", length):
-                pace = super()._pace(fixed_rows)
-            if limit is None or excess != "spread" or pace is None:
-                return pace
-            above = sum(Fraction(item.amount) - Fraction(_Cut(item, limit, False).amount) for item in everyday
-                        if item.day < self._today.isoformat())
-            share = month_forecast._cents(max(above, 0) * pace.days / history)
-            return replace(pace, spent=core.sum_money((pace.spent, share)))
-        finally:
-            self._booked = booked
+        purchases = [amount for age, amount in payments if age > 0 and amount > 0]
+        if rule.limit is not None and history >= MIN_HISTORY_DAYS and purchases:
+            limit = LIMITS[rule.limit](purchases, history)
+        by_age, today, above = defaultdict(Fraction), Fraction(0), Fraction(0)
+        for age, amount in payments:
+            counted = amount
+            if limit is not None and abs(amount) > limit:
+                counted = Fraction(0) if rule.excess == "drop" else limit if amount > 0 else -limit
+            if age > 0:
+                by_age[age] += counted
+                above += amount - counted
+            else:
+                today += counted
+        daily = _average(rule, by_age, history)
+        if rule.excess == "spread":
+            daily += max(above, 0) / history
+        return replace(pace, spent=month_forecast._cents(daily * pace.days), today=month_forecast._cents(today))
 
 
-class _Cut:
-    """A purchase or a refund whose amount counts only up to a limit."""
-
-    def __init__(self, item, limit, drop):
-        self._item = item
-        amount = Fraction(item.amount)
-        self.amount = item.amount if abs(amount) <= limit else "0" if drop else month_forecast._cents(
-            limit if amount > 0 else -limit)
-
-    def __getattr__(self, name):
-        return getattr(self._item, name)
+def _average(rule, by_age, history):
+    """Everyday spending a day, from what was spent so many days ago."""
+    days = min(rule.days, history)
+    if rule.average == "fading":
+        weights = {age: 0.5 ** (age / rule.days) for age in range(1, history + 1)}
+        return Fraction(sum(float(by_age[age]) * weight for age, weight in weights.items()) / sum(weights.values()))
+    if rule.average == "median" and days >= 2 * BLOCK_DAYS:
+        blocks = [sum(by_age[age] for age in range(start + 1, start + BLOCK_DAYS + 1))
+                  for start in range(0, days - BLOCK_DAYS + 1, BLOCK_DAYS)]
+        return median(blocks) / BLOCK_DAYS
+    recent = sum((by_age[age] for age in range(1, days + 1)), Fraction(0)) / days
+    return recent if rule.average == "mean" else (recent + sum(by_age.values()) / history) / 2
 
 
 # The past
@@ -262,7 +240,7 @@ def month_starts(first, last):
 
 
 def replay(views, owner, currency, months, today):
-    """``[(day of the month, what the month cost, {rule: forecast})]`` of the last months."""
+    """``[(month, day of the month, what the month cost, {rule: forecast})]`` of the last months."""
     views.as_of = noon(today)
     with views._read(owner) as session:
         days = [core.effective_date(row["payload"]) for row in views._projection(session, owner)["transactions"]]
@@ -279,34 +257,70 @@ def replay(views, owner, currency, months, today):
             Replay.results = {}
             views.monthly_budget(owner, currency=currency, include_forecast=True)
             if Replay.results:
-                found.append((number, actual, Replay.results))
+                found.append((start, number, actual, Replay.results))
     return found
 
 
+def _by_month(found, rule, value):
+    """The average of ``value(forecast, actual)`` in each month."""
+    months = defaultdict(list)
+    for start, _, actual, results in found:
+        months[start].append(value(results[rule], actual))
+    return {start: float(mean(values)) for start, values in months.items()}
+
+
+def _error(forecast, actual):
+    return abs(forecast - actual)
+
+
+def _moves(found, rule):
+    """How far the forecast moves from one replayed day to the next one of the same month."""
+    steps = [abs(after[3][rule] - before[3][rule]) for before, after in pairwise(found) if before[0] == after[0]]
+    return mean(steps) if steps else 0
+
+
 def report(found):
-    """The table: the average error, the bias and how often a rule promised too much, by part of the month."""
+    """Two tables: the error, the bias and the share of forecasts that were too low by part of the month, and how sure
+    the comparison with the rule in use is."""
     if not found:
         raise SystemExit("No past month has enough history.")
-    lines = [f"{len(found)} forecasts. Error and bias in percent of the average error of the rule before #760 in that "
-             "part of the month.", "Bias above 0: the forecast expects more spending than there was. Low: how many "
-             "forecasts were too low.", ""]
-    parts = [("all", found), *((name, [row for row in found if low <= row[0] <= high]) for name, low, high in PARTS)]
-    base = {name: mean(abs(results["before"] - actual) for _, actual, results in rows) or 1
-            for name, rows in parts if rows}
-    lines.append(f"{'rule':28}" + "".join(f"{name + ' err':>11}{'bias':>6}{'low':>6}" for name in base))
-
-    def order(rule):
-        return mean(abs(results[rule] - actual) for _, actual, results in found)
-
-    for rule in sorted(RULES, key=order):
+    parts = [("all", found), *((name, [row for row in found if low <= row[1] <= high]) for name, low, high in PARTS)]
+    parts = [(name, rows) for name, rows in parts if rows]
+    base = {name: mean(_error(results["mean30"], actual) for _, _, actual, results in rows) or 1
+            for name, rows in parts}
+    errors = {rule: _by_month(found, rule, _error) for rule in RULES}
+    months = sorted(errors[IN_USE])
+    order = sorted(RULES, key=lambda rule: mean(errors[rule].values()))
+    lines = [f"{len(found)} forecasts of {len(months)} months. Error and bias in percent of the average error of mean30 "
+             "in that part of the month.", "bias above 0: the forecast expects more spending than there was. low: how "
+             "many forecasts were too low.", "",
+             f"{'rule':24}" + "".join(f"{name + ' err':>11}{'bias':>6}{'low':>6}" for name in base)]
+    for rule in order:
         cells = []
         for name, rows in parts:
-            if rows:
-                errors = [results[rule] - actual for _, actual, results in rows]
-                cells.append(f"{float(100 * mean(map(abs, errors)) / base[name]):11.0f}"
-                             f"{float(100 * mean(errors) / base[name]):6.0f}"
-                             f"{100 * sum(error < 0 for error in errors) / len(errors):5.0f}%")
-        lines.append(f"{rule:28}" + "".join(cells))
+            differences = [results[rule] - actual for _, _, actual, results in rows]
+            cells.append(f"{float(100 * mean(map(abs, differences)) / base[name]):11.0f}"
+                         f"{float(100 * mean(differences) / base[name]):6.0f}"
+                         f"{100 * sum(item < 0 for item in differences) / len(differences):5.0f}%")
+        lines.append(f"{rule:24}" + "".join(cells))
+
+    chance = random.Random(1)
+    draws = [chance.choices(months, k=len(months)) for _ in range(DRAWS)]
+    still = _moves(found, IN_USE) or 1
+    lines += ["", f"Compared with {IN_USE}, the rule in use. better: in how many of the {len(months)} months the average "
+              "error was smaller.", "error: 90% of the draws with whole months drawn again. If 100 lies inside, these "
+              "months can't tell the two rules apart.", "worst: the error of the worst month. moves: how much the "
+              "forecast changes between two replayed days.", "",
+              f"{'rule':24}{'better':>8}{'error':>7}{'from':>7}{'to':>6}{'worst':>7}{'moves':>7}"]
+    for rule in order:
+        own, used = errors[rule], errors[IN_USE]
+        ratios = sorted(100 * sum(own[item] for item in draw) / (sum(used[item] for item in draw) or 1)
+                        for draw in draws)
+        lines.append(f"{rule:24}{sum(own[item] < used[item] for item in months):8}"
+                     f"{100 * sum(own.values()) / (sum(used.values()) or 1):7.0f}"
+                     f"{ratios[DRAWS // 20]:7.0f}{ratios[-DRAWS // 20]:6.0f}"
+                     f"{100 * max(own.values()) / (max(used.values()) or 1):7.0f}"
+                     f"{float(100 * _moves(found, rule) / still):7.0f}")
     return "\n".join(lines)
 
 
