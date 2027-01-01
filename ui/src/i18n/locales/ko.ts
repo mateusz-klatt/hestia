@@ -1600,7 +1600,7 @@ const messages: Partial<Messages> = {
   "budget.money.inTransit": "내 계좌 간 이체 중",
   "budget.money.inTransitNotCounted": "{date}에 내 다른 계좌로 보낸 {amount}: 아직 그 계좌에 표시되지 않아 여기에 포함되지 않았습니다.",
   "budget.money.leftNow": "다음 달 수입을 제외한 잔여액",
-  "budget.money.leftUnknown": "알 수 없음: 계좌 잔액, 카드 한도 또는 최신 거래 내역이 없습니다",
+  "budget.money.leftUnknown": "알 수 없음: 계좌 잔액, 카드 한도 또는 최신 거래 내역 정보가 없습니다",
   "budget.money.afterCards": "카드 채무를 뺀 현재 잔액",
   "budget.money.nextMonthIncomePending": "이 잔액에서 다음 달 몫의 수입을 빼려면 전체 데이터가 필요합니다.",
   "budget.money.forLater": "다음 달 수입",

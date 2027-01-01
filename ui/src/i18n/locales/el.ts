@@ -1596,7 +1596,7 @@ const messages: Partial<Messages> = {
   "budget.money.unavailable": "Χωρίς υπόλοιπο από την τράπεζα",
   "budget.money.stale": "Μη ενημερωμένο",
   "budget.money.partial": "Ελλιπές",
-  "budget.money.countsFor": "μετράει για {month}",
+  "budget.money.countsFor": "μήνας προϋπολογισμού: {month}",
   "budget.money.inTransit": "Καθ’ οδόν μεταξύ δικών σας λογαριασμών",
   "budget.money.inTransitNotCounted": "{amount} στάλθηκαν στις {date} σε άλλον λογαριασμό σας: δεν εμφανίζονται ακόμη εκεί και δεν υπολογίζονται εδώ.",
   "budget.money.leftNow": "Υπόλοιπο χωρίς το εισόδημα του επόμενου μήνα",

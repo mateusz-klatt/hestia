@@ -1600,7 +1600,7 @@ const messages: Partial<Messages> = {
   "budget.money.inTransit": "自分の口座間で移動中",
   "budget.money.inTransitNotCounted": "{date}に自分の別の口座へ送った{amount}：まだ着金が確認できず、ここには含まれていません。",
   "budget.money.leftNow": "翌月分の収入を除いた残額",
-  "budget.money.leftUnknown": "不明：口座残高、カード利用枠、または最新の取引明細が不足しています",
+  "budget.money.leftUnknown": "不明：口座残高、カード利用枠、または最新の取引明細を取得できていません",
   "budget.money.afterCards": "カード債務を差し引いた現在の残高",
   "budget.money.nextMonthIncomePending": "この残高から翌月分の収入を差し引くには、完全なデータが必要です。",
   "budget.money.forLater": "翌月分の収入",
