@@ -334,7 +334,8 @@ class ForecastLoanInsuranceTests(unittest.TestCase):
 
         def sources(schedule, *hints):
             result = _forecast(schedules=[schedule], hints=hints, months=1,
-                               account_timestamps={name: (_stamp("2026-11-22"), None) for name in ("old", "new", "other")})
+                               account_timestamps={name: (_stamp("2026-11-22"), None)
+                                                   for name in ("old", "new", "other")})
             return [item["source"] for item in result["months"][0]["items"]]
 
         instalment = paid_from(f"RATA KREDYTU NR {references[0]}", "80", "old", "old", "new")

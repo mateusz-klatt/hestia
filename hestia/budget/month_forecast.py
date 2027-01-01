@@ -403,11 +403,16 @@ class MonthForecast:
     def _expected_days(self, payments) -> Iterator[str]:
         """The days of this month on which a series with these last payments still has to be paid."""
         days = [date.fromisoformat(item.day) for item in payments]
-        cycle = _day_cycle(days, _usual_day(days))
+        usual = _usual_day(days)
+        cycle = _day_cycle(days, usual)
         if cycle is None:
-            # Another account can have another usual day, so only the payments since the last move tell it.
+            # Another account can have another usual day. Then only the payments since the move tell it.
+            # A single payment more than a month after the one before can also just be late.
             since_move = takewhile(lambda item: item.account_id == payments[-1].account_id, reversed(payments))
-            usual = _usual_day(days[-sum(1 for _ in since_move):])
+            moved = days[-sum(1 for _ in since_move):]
+            if (min(_misses(usual, moved)) > _MATCH_DAYS
+                    and (len(moved) > 1 or (days[-1] - days[-2]).days <= _MONTH_DAYS)):
+                usual = _usual_day(moved)
             # The last payment belongs to the closest usual day. That can be one of the month before or after.
             if _closest(usual, days[-1]).isoformat()[:7] < self._month:
                 yield self._in_this_month(usual)
@@ -850,11 +855,11 @@ def _by_name(items: Iterable[_Booked]) -> Mapping[str | None, list[_Booked]]:
 
 
 class _MovedSeries:
-    """A series, and the payments from other accounts that go on with it."""
+    """A series, and the payments that go on with it since it moved to another account."""
 
     def __init__(self, hint: recurring.RecurringHint, last_day: str) -> None:
         self._hint, self._amount = hint, Fraction(hint.amount)
-        self._days = [date.fromisoformat(last_day)]
+        self._days = [date.fromisoformat(last_day)]  # Of the last payment before the move and of all after it.
         self.moved: list[_Booked] = []
 
     def drift(self, item: _Booked) -> Fraction:
@@ -865,26 +870,27 @@ class _MovedSeries:
                 and recurring._within_bridge_drift(Fraction(item.amount), self._amount))
 
     def _fit(self, item: _Booked, before: date) -> tuple[bool, bool, int] | None:
-        """How well a payment follows the one on ``before``. The lowest value is best, ``None`` doesn't fit at all.
+        """How well a payment follows the one on ``before``: the lowest value fits best, ``None`` doesn't fit.
 
-        A payment on time is best, then one that isn't from the first account, then the closest one. The first account
-        may have paid for something else in the same shop, so its payment only counts on time.
+        A payment on time comes first, then one that isn't from the first account, then the closest one. The first
+        account can also have paid for something else in the same shop, so its payment only counts on time.
         """
         day, returned = date.fromisoformat(item.day), item.key[0] in self._hint.account_ids
         miss, = _misses(before.day, [day])
-        if (not recurring.MIN_GAP_DAYS <= (day - before).days <= commitments.LAPSED_AFTER_DAYS
-                or returned and miss > _MATCH_DAYS):
+        late = miss > _MATCH_DAYS
+        if returned and late or not recurring.MIN_GAP_DAYS <= (day - before).days <= commitments.LAPSED_AFTER_DAYS:
             return None
-        return miss > _MATCH_DAYS, returned, miss
+        return late, returned, miss
 
     def goes_on_with(self, item: _Booked) -> bool:
+        """Whether a payment can be the next one. The first one after a move can come on another day of the month."""
         if self.moved:
             return self._fit(item, self._days[-1]) is not None
         return (item.key[0] not in self._hint.account_ids
                 and 1 <= (date.fromisoformat(item.day) - self._days[-1]).days <= commitments.LAPSED_AFTER_DAYS)
 
     def prefers(self, item: _Booked) -> bool:
-        """Whether a payment fits better than the last one. Where the series moved to stays the first one's choice."""
+        """Whether a payment fits better than the last one. The first one after a move has no rhythm to compare with."""
         if len(self.moved) < 2:
             return False
         fit = self._fit(item, self._days[-2])
@@ -914,10 +920,11 @@ def _moved_by_series(entries: Sequence[tuple[recurring.RecurringHint, str]],
         for item in by_name.get(currency, {}).get(name, ()):
             if item.key in taken:
                 continue
-            similar = sorted((series for series in group if series.is_like(item)), key=lambda series: series.drift(item))
+            similar = sorted((series for series in group if series.is_like(item)),
+                             key=lambda series: series.drift(item))
             chosen = next((series for series in similar if series.goes_on_with(item)), None)
             if chosen is None:
-                # Nobody needs this payment yet, but it can fit better than the last one of a series.
+                # No series can go on with this payment, but it can fit better than the last one of a series.
                 chosen = next((series for series in similar if series.prefers(item)), None)
                 if chosen is None:
                     continue

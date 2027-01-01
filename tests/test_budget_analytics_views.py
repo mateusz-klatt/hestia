@@ -2336,7 +2336,8 @@ class MovedLoanTests(ProjectionCase):
         with self.subTest(today=today):
             mortgages = self.store.mortgages("owner", include_auto_paid_months=True)
             self.assertEqual(mortgages["schedules"][0]["auto_paid_months"], list(months))
-            self.assertEqual([(item["due_date"], item["status"]) for item in mortgages["reminders"]], [(due, "upcoming")])
+            self.assertEqual([(item["due_date"], item["status"]) for item in mortgages["reminders"]],
+                             [(due, "upcoming")])
             loan, = self.store.loans("owner")["loans"]
             self.assertEqual((loan["auto_paid_months"], loan["next_due_date"]), (list(months), due))
             self.assertEqual(self.store.inbox("owner")["items"], [])
