@@ -289,9 +289,15 @@ def is_db_authoritative(engine) -> bool:
 
 
 def load_registry(engine, path, *, writer) -> Registry:
-    """Build a Registry from the DB rows, wired to persist back to the DB via ``writer``."""
+    """Build a Registry from the DB rows, wired to persist back to the DB via ``writer``. A row that isn't JSON is
+    skipped and logged, as in :func:`load_automations`."""
+    nodes = {}
     with Session(engine) as session:
-        nodes = {n.key: json.loads(n.entry_json) for n in session.execute(select(Node)).scalars()}
+        for row in session.execute(select(Node)).scalars():
+            try:
+                nodes[row.key] = json.loads(row.entry_json)
+            except ValueError as exc:
+                log.warning("registry DB: skipping entry %r (%s), the next save deletes it", row.key, exc)
     return Registry(path, nodes=usable_nodes(nodes), mode=read_mode(engine), writer=writer)
 
 

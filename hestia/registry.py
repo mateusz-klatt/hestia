@@ -70,23 +70,51 @@ def is_multi_channel(registry, key) -> bool:
     return nodes.get(_key(key), {}).get("multi_channel") is True
 
 
+def _by_channel(channels) -> "tuple[dict, list]":
+    """The values of ``channels`` under the plain number of their channel (``"1"``, also if it is stored as ``"+1"``),
+    and the values whose channel can't be read. If two keys are the same channel, a value that is set wins over an
+    empty one, so an exclusion stays one."""
+    if not isinstance(channels, dict):
+        return {}, [channels] if channels else []
+    known, lost = {}, []
+    for key, value in channels.items():
+        try:
+            channel = str(int(key))
+        except ValueError:
+            lost.append(value)
+        else:
+            known[channel] = channels.get(channel) or known.get(channel) or value
+    return known, lost
+
+
+def _usable_entry(key, stored: dict) -> dict:
+    """``stored`` without the channels that can't be read. That must not let a command reach more than before: the
+    device counts as a switch with channels, and if such a channel was excluded from the whole-home scenes, the whole
+    device is. An administrator can undo both on the page."""
+    entry = dict(stored)
+    for field in [name for name in ("endpoint_names", "endpoint_exclude") if name in entry]:
+        entry[field], lost = _by_channel(entry[field])
+        if lost:
+            log.warning("ignoring %s without a channel number in registry entry %r", field, key)
+            entry["multi_channel"] = True
+        if field == "endpoint_exclude" and any(lost):
+            log.warning("excluding the whole device %r from the whole-home scenes, not only one channel", key)
+            entry["exclude_from_all"] = True
+    return entry
+
+
 def usable_nodes(nodes) -> dict:
-    """The stored entries without their damaged parts, each of them logged: an entry that is not an object, and
-    channels without a number. One of those would stop the start, or take all devices off the list."""
+    """The stored entries without their damaged parts, each of them logged. One of those would stop the start, or take
+    all devices off the list."""
+    if not isinstance(nodes, dict):
+        log.warning("the nodes of the registry are not an object — starting empty")
+        return {}
     usable = {}
-    for key, stored in (nodes or {}).items():
-        if not isinstance(stored, dict):
+    for key, entry in nodes.items():
+        if isinstance(entry, dict):
+            usable[key] = _usable_entry(key, entry)
+        else:
             log.warning("ignoring registry entry %r: not an object", key)
-            continue
-        entry = usable[key] = dict(stored)
-        for field in ("endpoint_names", "endpoint_exclude"):
-            channels = entry.get(field, {})
-            kept = {ep: value for ep, value in channels.items() if ep.isdecimal()} if isinstance(channels, dict) else {}
-            if kept != channels:
-                log.warning("ignoring %s without a channel number in registry entry %r", field, key)
-                entry[field] = kept
-                if channels:   # somebody gave it channels, so it must not be switched as a whole
-                    entry["multi_channel"] = True
     return usable
 
 
@@ -121,10 +149,14 @@ class Registry:
             return cls(path)
         try:
             data = json.loads(p.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError) as exc:
-            log.warning("registry %s unreadable (%r) — starting empty", p, exc)
+        except (ValueError, OSError) as exc:  # not %r: for text that isn't UTF-8 that is the whole file
+            log.warning("registry %s unreadable (%s) — starting empty", p, exc)
             return cls(path)
-        return cls(path, usable_nodes(data.get("nodes")), data.get("mode", "proxy"))  # schema-1 files lack mode → proxy
+        if not isinstance(data, dict):
+            log.warning("registry %s: top level is not an object — starting empty", p)
+            return cls(path)
+        # schema-1 files lack mode → proxy
+        return cls(path, usable_nodes(data.get("nodes", {})), data.get("mode", "proxy"))
 
     def payload_for_mode(self, mode) -> bytes:
         """Serialize the registry AS IF its mode were ``mode``, WITHOUT mutating ``self`` — this lets

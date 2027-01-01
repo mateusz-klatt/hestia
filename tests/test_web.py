@@ -599,6 +599,31 @@ class SceneOpsTests(unittest.TestCase):
         nodes = {"7": {"exclude_from_all": True, "endpoint_exclude": {"2": False}}}
         self.assertEqual(self._gang_ops(devices, nodes), [])
 
+    def test_exclusions_hold_after_a_load_a_save_and_another_load(self):
+        # A channel counts however its number is written. If it can't be read, the scenes leave the whole device out.
+        whole = {"op": "switch", "node": 7, "on": False}
+        second = {**whole, "endpoint": 2}
+
+        def loaded(path):
+            rt = proxy.ProxyRuntime(registry=proxy.Registry.load(path))
+            rt.state.gang[7] = {1: True, 2: True}
+            return rt
+
+        for stored, plan in (({"+1": True}, [second]), ({" 1": True, "1": False}, [second]), ({"01": False}, [whole]),
+                             ({"left": True}, []), ({"left": True, "1": True}, []), (["1"], []),
+                             ({"left": False}, [whole])):
+            with self.subTest(stored=stored), tempfile.TemporaryDirectory() as folder:
+                path = Path(folder) / "registry.json"
+                path.write_text(json.dumps({"nodes": {"7": {"type": "light", "endpoint_exclude": stored}}}), "utf-8")
+                for _ in range(2):
+                    rt = loaded(path)
+                    self.assertEqual(web._scene_ops(rt, "lights_off"), plan)
+                    rt.registry.save()
+                # An administrator can include the second channel again, as the page does it.
+                again = {"op": "whole_home_set", "node": 7, "ep": 2, "exclude": False}
+                self.assertTrue(asyncio.run(proxy.process_control_op(rt, again))["ok"])
+                self.assertEqual(web._scene_ops(loaded(path), "lights_off"), plan or [second])
+
 
 class SceneEndpointTests(_WebTestBase):
     """POST /api/scene — fan-out endpoint for house-wide actions."""

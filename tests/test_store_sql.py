@@ -238,14 +238,23 @@ class Phase3CutoverTests(unittest.TestCase):
         reg.save()
         self.assertNotIn("9", store_sql.load_registry(engine, self.reg_path, writer=None).nodes)
 
-    def test_a_damaged_registry_row_is_left_out(self):
+    def test_damaged_registry_rows_are_left_out_and_the_others_load(self):
         engine, _ = db.init_db(self.db)
+        healthy = {"type": "light", "name": "Synthetic lamp", "endpoint_exclude": {"2": True}}
+        rows = {"4": '{"type": "light", "name": "Synth', "5": "null", "7": json.dumps(healthy),
+                "6": '{"type": "light", "endpoint_exclude": {"+1": true, "left": true}}'}
         with Session(engine) as session, session.begin():
-            session.add(db.Node(key="5", entry_json="null"))
-            session.add(db.Node(key="6", entry_json='{"type": "light", "endpoint_names": {"left": "Synthetic"}}'))
-        with self.assertLogs("hestia.registry", "WARNING"):
-            loaded = store_sql.load_registry(engine, self.reg_path, writer=None)
-        self.assertEqual(loaded.nodes, {"6": {"type": "light", "endpoint_names": {}, "multi_channel": True}})
+            session.add_all([db.Node(key=key, entry_json=row) for key, row in rows.items()])
+        with self.assertLogs("hestia", "WARNING") as logs:
+            loaded = store_sql.load_registry(engine, self.reg_path, writer=store_sql.registry_db_writer(engine))
+        usable = {"7": healthy, "6": {"type": "light", "endpoint_exclude": {"1": True}, "multi_channel": True,
+                                      "exclude_from_all": True}}
+        self.assertEqual(loaded.nodes, usable)
+        self.assertIn("'4'", logs.output[0])
+        self.assertNotIn("Synth", "".join(logs.output))
+        loaded.save()  # this also deletes the rows that were left out, so the next load has nothing to complain about
+        with self.assertNoLogs("hestia", "WARNING"):
+            self.assertEqual(store_sql.load_registry(engine, self.reg_path, writer=None).nodes, usable)
 
     def test_automations_db_writer_roundtrips(self):
         engine, _ = db.init_db(self.db)
