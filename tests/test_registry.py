@@ -1,6 +1,7 @@
 """Unit tests for the per-install device registry (hestia.registry)."""
 from __future__ import annotations
 
+import json
 import shutil
 import tempfile
 import unittest
@@ -31,6 +32,23 @@ class RegistryTests(unittest.TestCase):
     def test_load_corrupt_starts_empty(self):
         self.path.write_text("not json", encoding="utf-8")
         self.assertEqual(Registry.load(self.path).nodes, {})
+
+    def test_load_leaves_out_damaged_parts_and_keeps_the_rest(self):
+        whole = {"name": "Synthetic lamp", "endpoint_names": {"1": "Synthetic left"}, "endpoint_exclude": {"2": True}}
+        self.path.write_text(json.dumps({"nodes": {
+            "5": None, "6": ["Synthetic"], "7": whole,
+            "8": {"type": "light", "endpoint_names": {"left": "Synthetic left", "2": "Synthetic right"}},
+            "9": {"type": "plug", "endpoint_names": ["Synthetic"]},
+            "10": {"type": "light", "endpoint_exclude": None}}}), encoding="utf-8")
+        with self.assertLogs("hestia.registry", "WARNING") as logs:
+            nodes = Registry.load(self.path).nodes
+        # A device that somebody gave channels is never switched as a whole, also if none of them can be read.
+        self.assertEqual(nodes, {
+            "7": whole, "8": {"type": "light", "endpoint_names": {"2": "Synthetic right"}, "multi_channel": True},
+            "9": {"type": "plug", "endpoint_names": {}, "multi_channel": True},
+            "10": {"type": "light", "endpoint_exclude": {}}})
+        self.assertEqual([record.args for record in logs.records], [
+            ("5",), ("6",), ("endpoint_names", "8"), ("endpoint_names", "9"), ("endpoint_exclude", "10")])
 
     def test_roundtrip_with_unicode(self):
         reg = Registry(self.path)

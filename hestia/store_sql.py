@@ -35,7 +35,7 @@ from .budget.i18n import preferred_languages
 from .db import (AlarmPresence, AppMeta, Audit, AuthSessionRevocation, Automation, BudgetHouseholdMember,
                  BudgetReceiptDeviceToken, BudgetReceiptPairCode, NativeLoginCode, Node, PermissionGrant, User,
                  UserSetting, _is_sqlite_contention, db_path, init_db, make_engine, session_scope)
-from .registry import Registry
+from .registry import Registry, usable_nodes
 
 log = logging.getLogger("hestia.store_sql")
 
@@ -292,7 +292,7 @@ def load_registry(engine, path, *, writer) -> Registry:
     """Build a Registry from the DB rows, wired to persist back to the DB via ``writer``."""
     with Session(engine) as session:
         nodes = {n.key: json.loads(n.entry_json) for n in session.execute(select(Node)).scalars()}
-    return Registry(path, nodes=nodes, mode=read_mode(engine), writer=writer)
+    return Registry(path, nodes=usable_nodes(nodes), mode=read_mode(engine), writer=writer)
 
 
 def _parse_household_levels(raw: "str | None") -> "dict[str, tuple[str, bool]]":

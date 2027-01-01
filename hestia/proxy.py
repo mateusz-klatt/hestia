@@ -1235,14 +1235,15 @@ _UNSET = object()
 
 
 def _latch_known_multi_channel(rt) -> None:
-    """Persist ``multi_channel`` for any node already known from cached gang telemetry or per-channel config."""
-    for node, eps in rt.state.gang.items():
-        if eps:
-            rt.registry.set_multi_channel(node, True)
-    for key, entry in list(rt.registry.nodes.items()):
-        if key != KLIMA_KEY and _safe_int_key(key) is not None:
-            if entry.get("endpoint_names") or entry.get("endpoint_exclude"):
-                rt.registry.set_multi_channel(key, True)
+    """Persist ``multi_channel`` for any node of the registry with cached gang telemetry or per-channel config.
+
+    Telemetry never adds a node: a damaged cache would list a device that doesn't exist. An entry under a key like
+    ``"05"`` is skipped, because nothing else finds it either."""
+    for key, entry in rt.registry.nodes.items():
+        node = None if key == KLIMA_KEY else _safe_int_key(key)
+        if node is not None and key == str(node):
+            if entry.get("endpoint_names") or entry.get("endpoint_exclude") or rt.state.gang.get(node):
+                rt.registry.set_multi_channel(node, True)
 
 
 def seed_device_state(rt, *, rtl_crib_model=_UNSET) -> None:
@@ -2404,7 +2405,7 @@ def _publish_command_state(rt, op) -> None:
     changed = rt.state.apply_command(op)
     if changed:
         node = _int(op["node"])
-        if "endpoints" in changed:
+        if "endpoints" in changed and str(node) in rt.registry.nodes:   # a command adds no device
             rt.registry.set_multi_channel(node, True)
         publish_device(rt, {"type": "state", "node": node, "fields": changed})
 

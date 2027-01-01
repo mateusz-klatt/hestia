@@ -238,6 +238,15 @@ class Phase3CutoverTests(unittest.TestCase):
         reg.save()
         self.assertNotIn("9", store_sql.load_registry(engine, self.reg_path, writer=None).nodes)
 
+    def test_a_damaged_registry_row_is_left_out(self):
+        engine, _ = db.init_db(self.db)
+        with Session(engine) as session, session.begin():
+            session.add(db.Node(key="5", entry_json="null"))
+            session.add(db.Node(key="6", entry_json='{"type": "light", "endpoint_names": {"left": "Synthetic"}}'))
+        with self.assertLogs("hestia.registry", "WARNING"):
+            loaded = store_sql.load_registry(engine, self.reg_path, writer=None)
+        self.assertEqual(loaded.nodes, {"6": {"type": "light", "endpoint_names": {}, "multi_channel": True}})
+
     def test_automations_db_writer_roundtrips(self):
         engine, _ = db.init_db(self.db)
         store = AutomationStore(self.auto_path, writer=store_sql.automations_db_writer(engine))

@@ -70,6 +70,26 @@ def is_multi_channel(registry, key) -> bool:
     return nodes.get(_key(key), {}).get("multi_channel") is True
 
 
+def usable_nodes(nodes) -> dict:
+    """The stored entries without their damaged parts, each of them logged: an entry that is not an object, and
+    channels without a number. One of those would stop the start, or take all devices off the list."""
+    usable = {}
+    for key, stored in (nodes or {}).items():
+        if not isinstance(stored, dict):
+            log.warning("ignoring registry entry %r: not an object", key)
+            continue
+        entry = usable[key] = dict(stored)
+        for field in ("endpoint_names", "endpoint_exclude"):
+            channels = entry.get(field, {})
+            kept = {ep: value for ep, value in channels.items() if ep.isdecimal()} if isinstance(channels, dict) else {}
+            if kept != channels:
+                log.warning("ignoring %s without a channel number in registry entry %r", field, key)
+                entry[field] = kept
+                if channels:   # somebody gave it channels, so it must not be switched as a whole
+                    entry["multi_channel"] = True
+    return usable
+
+
 def _user_edit_is_noop(*, name, room, dtype, exclude_from_all, ep) -> bool:
     """True when :meth:`Registry.set_user` has nothing to write: an ``ep`` edit
     carrying neither a ``name`` nor a flag, or a node edit with every field ``None``.
@@ -104,7 +124,7 @@ class Registry:
         except (json.JSONDecodeError, OSError) as exc:
             log.warning("registry %s unreadable (%r) — starting empty", p, exc)
             return cls(path)
-        return cls(path, data.get("nodes", {}), data.get("mode", "proxy"))   # schema-1 files lack mode → proxy
+        return cls(path, usable_nodes(data.get("nodes")), data.get("mode", "proxy"))  # schema-1 files lack mode → proxy
 
     def payload_for_mode(self, mode) -> bytes:
         """Serialize the registry AS IF its mode were ``mode``, WITHOUT mutating ``self`` — this lets
