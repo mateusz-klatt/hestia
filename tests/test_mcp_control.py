@@ -14,6 +14,7 @@ from hestia.automations import AutomationEngine, Rule
 from hestia.registry import KLIMA_KEY, Registry
 from tests.mcp_fixture import ALL_SCOPES, RESOURCE, McpHttpBase, McpServiceBase
 from tests.test_mcp_rpc import _Rpc
+from tests.test_proxy_unit import make_session
 
 READ, WRITE = "hestia.devices.read", "hestia.devices.write"
 DEVICE, KLIMA_TOOL = "device_set", "air_conditioning_set"
@@ -179,11 +180,11 @@ class ControlTests(_Rpc, McpHttpBase):
         self.rt.alarm_engine = None
         self.rt.state.switches[LAMP] = False
         self.sent, self.answer = [], {"ok": True}
-        real = proxy.process_control_op
+        self.real = proxy.process_control_op
 
         async def record(rt, op):
             if op["op"] == "assistant_set":
-                return await real(rt, op)
+                return await self.real(rt, op)
             self.sent.append(op)
             if isinstance(self.answer, Exception):
                 raise self.answer
@@ -245,12 +246,13 @@ class ControlTests(_Rpc, McpHttpBase):
         self.assertFalse((await self.call(DEVICE, {"node": DOUBLE, "switch": True, "channel": 1}))["isError"])
         del self.rt.state.gang[DOUBLE]
         del self.rt.state.levels[DOUBLE]
-        # 3. Channels known only from saved whole-home opt-out (endpoint_exclude), which also latches multi_channel.
+        # 3. One channel known only from saved whole-home opt-out (endpoint_exclude), which also latches multi_channel:
+        #    a marked double switch always has both.
         self.rt.registry.set_user(DOUBLE, exclude_from_all=True, ep=2)
         await self.refused("invalid_arguments", arguments={"node": DOUBLE, "switch": True})
-        await self.refused("invalid_arguments", arguments={"node": DOUBLE, "switch": True, "channel": 1})
-        self.assertFalse((await self.call(DEVICE, {"node": DOUBLE, "switch": True, "channel": 2}))["isError"])
-        self.assertEqual(self.sent[-1], {"op": "switch", "node": DOUBLE, "endpoint": 2, "on": True})
+        for channel in (1, 2):
+            self.assertFalse((await self.call(DEVICE, {"node": DOUBLE, "switch": True, "channel": channel}))["isError"])
+            self.assertEqual(self.sent[-1], {"op": "switch", "node": DOUBLE, "endpoint": channel, "on": True})
         # Even after per-channel config is cleared and a whole-device switch state is present, multi_channel stays latched.
         del self.rt.registry.nodes[str(DOUBLE)]["endpoint_exclude"]
         self.rt.state.switches[DOUBLE] = True
@@ -270,6 +272,52 @@ class ControlTests(_Rpc, McpHttpBase):
         self.rt.state.plug_kwh[PLUG] = 0.5
         self.assertFalse((await self.call(DEVICE, {"node": PLUG, "switch": False}))["isError"])
         self.assertEqual(self.sent[-1], {"op": "switch", "node": PLUG, "on": False})
+
+    async def test_a_double_switch_keeps_both_channels_after_the_echo_of_a_command(self):
+        """The real way to the gateway: a sent command fills in the state of its own channel, and only of that."""
+        self.rt.sessions.append(make_session(self.rt))
+        await self.allow(DOUBLE)
+        await self.real(self.rt, {"op": "assistant_set", "target": DOUBLE, "multi_channel": True})
+        with mock.patch.object(proxy, "process_control_op", self.real):
+            for channel, on, known in ((1, True, {1: True}), (2, True, {1: True, 2: True}),
+                                       (2, False, {1: True, 2: False})):
+                result = await self.call(DEVICE, {"node": DOUBLE, "switch": on, "channel": channel})
+                self.assertFalse(result["isError"], result)
+                self.assertEqual(self.rt.state.gang[DOUBLE], known)
+            for arguments in ({"switch": True}, {"switch": True, "channel": 3}):
+                await self.refused("invalid_arguments", arguments={"node": DOUBLE, **arguments})
+
+    async def test_what_changes_before_the_command_goes_out_cancels_it(self):
+        """An administrator marks the switch, its first channel or level reports, or its type changes: all while the
+        row is written."""
+        def marked(rt):
+            rt.registry.set_multi_channel(LAMP, True)
+
+        def heard(rt):
+            rt.state.gang[LAMP] = {2: True}
+
+        def dimmable(rt):
+            rt.state.levels[LAMP] = 40
+
+        def retyped(rt):
+            rt.registry.set_user(LAMP, dtype="blind")
+
+        for change, code in ((marked, "invalid_arguments"), (heard, "invalid_arguments"), (dimmable, "unavailable"),
+                             (retyped, "not_supported")):
+            self.rt.registry.nodes[str(LAMP)] = {"type": "light"}
+            self.rt.state.gang.clear()
+            self.rt.state.levels.clear()
+            await self.allow(LAMP)
+            real, rows = mcp_control._recorded, []
+
+            async def recorded(rt, actor, target, op, result=None, change=change, rows=rows, real=real):
+                rows.append(result)
+                change(rt)
+                return await real(rt, actor, target, op, result)
+
+            with self.subTest(change=change.__name__), mock.patch.object(mcp_control, "_recorded", recorded):
+                await self.refused(code)
+                self.assertEqual(rows, [None, "cancelled"])
 
     async def test_the_air_conditioning_and_what_can_be_controlled(self):
         await self.allow(KLIMA_KEY)

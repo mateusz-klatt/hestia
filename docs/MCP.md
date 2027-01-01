@@ -402,21 +402,22 @@ devices of an unknown type and everything that the alarm uses, also for an admin
 
 - **A target state, not "switch over".** `device_set` takes one device and the state it should have, so a repeated
   call does no harm. A double switch requires `channel` (remembered in the registry once Hestia hears or names a
-  channel, or when an administrator marks **2-channel switch** under **Advanced → Devices for AI assistants**), and a
-  light or plug whose channels and own state (or plug meter reading) Hestia has not heard yet is refused
-  (`not_supported`) so a double switch is never switched as a whole. `level` is 0 (closed or
-  dark) to 99, `setpoint` is 4 to 28 °C and also turns the thermostat on.
-  `switch: false` turns a thermostat off and first sets it to 4 °C, as the web page does. Only a `setpoint` turns it
-  on again.
+  channel, or when an administrator marks **2-channel switch** under **Advanced → Devices for AI assistants**). From
+  then on channels 1 and 2 both work, even if only one of them has a state or a name. A light or plug whose channels
+  and own state (or plug meter reading) Hestia has not heard yet is refused (`not_supported`), so a double switch is
+  never switched as a whole. `level` is 0 (closed or dark) to 99, `setpoint` is 4 to 28 °C and also turns the
+  thermostat on. `switch: false` turns a thermostat off and first sets it to 4 °C, as the web page does. Only a
+  `setpoint` turns it on again.
 - **Checked on every call.** The tick, the type, the alarm and the permission are asked again right before sending. If
   the alarm cannot be asked, nothing is sent. Taking the tick away works at once. A device that gets a type which cannot
-  be ticked loses its tick.
+  be ticked loses its tick. If Hestia learns only then that the device has channels or can be dimmed, the command is
+  cancelled: it was made for another kind of device.
 - **Sent, not confirmed.** `confirmed` is always false: Hestia knows that it sent the command, not that the device did
   it. If a part fails, the answer is `command_failed` and the rest is not sent. The device may still have got the part
   that failed.
 - **At most 60 calls an hour** for each connection (`too_many_commands`). The count starts again with a restart.
 - **In the history.** Every command is in the activity log with the client as the actor. The row is written first, and
-  without it nothing is sent. A second row follows only if the command failed.
+  without it nothing is sent. A second row follows only if the command failed or was cancelled.
 - **No texts from strangers (default).** By default, a client that controls devices cannot read the budget or receipts,
   because a bank transfer or a receipt can contain text that an assistant takes for an instruction. An administrator
   who explicitly ticks the combined option (`allow_devices_with_budget`, contract `0.134.0`, #715) accepts that risk

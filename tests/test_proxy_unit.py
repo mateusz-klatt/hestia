@@ -3624,6 +3624,20 @@ class DiscoveryChangedHookTests(unittest.IsolatedAsyncioTestCase):
         finally:
             shutil.rmtree(tmp)
 
+    async def test_demote_keeps_the_silent_gang_of_a_marked_switch_excluded(self):
+        """Only gang 1 has a state, because only gang 1 got a command. Gang 2 must not join the sweep unasked."""
+        tmp = Path(tempfile.mkdtemp())
+        try:
+            rt = proxy.ProxyRuntime(registry=proxy.Registry(tmp / "r.json"))
+            rt.registry.set_multi_channel(7, True)
+            rt.registry.set_user(7, exclude_from_all=True)
+            rt.sessions.append(make_session(rt))
+            await proxy.process_control_op(rt, {"op": "switch", "node": 7, "endpoint": 1, "on": True})
+            await proxy.process_control_op(rt, {"op": "whole_home_set", "node": 7, "ep": 1, "exclude": False})
+            self.assertEqual(rt.registry.nodes["7"]["endpoint_exclude"], {"1": False, "2": True})
+        finally:
+            shutil.rmtree(tmp)
+
     async def test_whole_home_set_op_reports_save_failure(self):
         rt = proxy.ProxyRuntime()
         with mock.patch.object(rt.registry, "write_payload", side_effect=OSError("disk")):

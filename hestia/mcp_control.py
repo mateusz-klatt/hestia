@@ -9,7 +9,7 @@ Every call asks again, before anything is sent:
 
 * the token, its grant, the client, the user and their ``ioc.control`` (:func:`hestia.mcp_automations._authorize`),
 * that an administrator allowed exactly this device, and that it is active and still of a type that may be allowed
-  (:func:`hestia.proxy.assistant_targets`),
+  (:func:`hestia.proxy.assistant_targets`), once more right before each command, together with its channels,
 * that the alarm does not use it; if the alarm cannot be asked, nothing is sent,
 * that the connection has not used up :data:`COMMAND_LIMIT`.
 
@@ -122,6 +122,15 @@ def _ops(rt, target, args) -> list:
     return _device_ops(target, proxy._merged_discovery(rt)[str(target)], args, channels)
 
 
+def _outdated(rt, target, args, ops) -> "_Refused | None":
+    """Why ``ops`` may no longer be sent, or ``None``. Since they were made, the device may have lost its mark, got
+    another type, or reported its first channel or level: then they could switch both channels, or something else."""
+    try:
+        return None if _ops(rt, target, args) == ops else _Refused("unavailable")
+    except _Refused as refused:
+        return refused
+
+
 async def _recorded(rt, actor, target, op, result=None) -> bool:
     """Write a row about ``op`` to the history. Returns whether it is there.
 
@@ -189,18 +198,15 @@ def _controller(target_of):
                 try:
                     if not await _recorded(rt, actor, target, op):
                         raise _Refused("command_failed" if sent else "unavailable")
-                    # The access may have ended while the alarm was asked or the row was written. The mark is read last:
-                    # nothing waits between it and the command.
-                    ended = await _ended(access, tool)
+                    # The access may have ended while the alarm was asked or the row was written. The device is looked
+                    # at last: nothing waits between that and the command.
+                    reason = await _ended(access, tool) or _outdated(rt, target, wanted, ops)
                 except asyncio.CancelledError:
                     await _recorded(rt, actor, target, op, "cancelled")  # its row may be there, and nothing was sent
                     raise
-                if ended is not None:
+                if reason is not None:
                     await _recorded(rt, actor, target, op, "cancelled")
-                    raise _Refused("command_failed") if sent else ended
-                if proxy.assistant_targets(rt).get(target) is not True:  # taken away while the row was written
-                    await _recorded(rt, actor, target, op, "cancelled")
-                    raise _Refused("command_failed" if sent else "device_not_allowed")
+                    raise _Refused("command_failed") if sent else reason
                 if not await _send(rt, actor, target, op):
                     raise _Refused("command_failed")
                 sent = True

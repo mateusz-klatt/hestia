@@ -2026,13 +2026,14 @@ async def _control_name(rt, op):
 def _known_endpoints(rt, node: int, entry: dict) -> set:
     """Every gang we know this node has: the live gang map ∪ the labelled ∪ the already-flagged
     endpoints (the same universe the scene sweep uses — a gang recorded only by a past opt-out
-    flag must not slip out of a demote), falling back to ``{1, 2}`` when the registry marks the
-    node as ``multi_channel`` before individual gangs are observed or named."""
+    flag must not slip out of a demote) ∪ ``{1, 2}`` when the registry marks the node as
+    ``multi_channel``. Always both: the echo of a command makes only its own gang known, and the
+    other one must not disappear because of that."""
     eps = {int(k) for k in rt.state.gang.get(node) or {}}
     eps |= {int(k) for k in entry.get("endpoint_names") or {}}
     eps |= {int(k) for k in entry.get("endpoint_exclude") or {}}
-    if not eps and entry.get("multi_channel") is True:
-        return {1, 2}
+    if entry.get("multi_channel") is True:
+        eps |= {1, 2}
     return eps
 
 
