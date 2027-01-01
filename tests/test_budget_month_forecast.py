@@ -82,7 +82,8 @@ EVERYDAY = (tx("october", "500", "2026-10-15"), tx("november", "2500", "2026-11-
 
 class ForecastCase(unittest.TestCase):
     def evaluate(self, *rows, today="2026-11-10", hints=(), schedules=(), accounts=(), settings=SETTINGS,
-                 currency="PLN", closed=(), secret=None, stale=(), unread=(), rent_estimate=True):
+                 currency="PLN", closed=(), secret=None, stale=(), unread=(), rent_estimate=True,
+                 include_liquidity=False):
         """The whole month budget with its forecast. Every case checks that the published figures add up."""
         now = noon(today)
         timestamps = {name: (now - 3600, now - 3600) for name in ("acc-a", "acc-b", "acc-c")}
@@ -95,7 +96,7 @@ class ForecastCase(unittest.TestCase):
             owner="owner", evaluation_date=today, currency=currency, hints=hints, schedules=schedules,
             account_timestamps=timestamps, accounts=accounts, money=overview,
             mortgage_category_id=None if pass_through is None else pass_through.mortgage_category_id,
-            closed_accounts=frozenset(closed), reference_secret=secret)
+            closed_accounts=frozenset(closed), reference_secret=secret, include_liquidity=include_liquidity)
         budget = month_budget.evaluate_monthly_budget(
             owner="owner", period=None, currency=currency, evaluated_at=now, transactions=rows, transfers=(),
             scan_limited=False, categories=CATEGORIES, rules=(), identities={}, limits=(),
@@ -134,7 +135,7 @@ class ForecastCase(unittest.TestCase):
             if part["left_now"] is None:
                 self.assertIsNone(part["spare"])
             else:
-                self.assert_sum(part["left_now"], part["still_to_pay"], part["spare"])
+                self.assert_sum(part["left_now"], part["still_to_pay"], part.get("at_pace", part["spare"]))
         if savings["holders"]:
             self.assert_sum(savings["still_to_pay"], *(part["still_to_pay"] for part in savings["holders"]))
             if savings["left_now"] is not None:
@@ -1010,6 +1011,147 @@ class UnsettledTests(ForecastCase):
                          ("100", "500", "2300"))
 
 
+class LiquidityTests(ForecastCase):
+    """The no-income projection, the lowest balance within budget and the amount to move (#771)."""
+
+    def liquid(self, *rows, today="2026-11-10", left="100", blocked="0", **options):
+        cash = account(available=left, now=noon(today), blocked=blocked, holder=JOINT)
+        return self.forecast(*rows, today=today, accounts=[cash], include_liquidity=True, **options)["savings"]
+
+    @staticmethod
+    def prior_salary(day, *, named=True):
+        item = tx("prior", "100", f"2026-10-{day:02}", category="cat-salary", kind="income")
+        if named:
+            item["metadata"] = {"debtor_name": "Synthetic employer"}
+        return item
+
+    def test_pace_above_and_below_the_budget_with_expected_or_received_rent(self):
+        club, hint = series("Synthetic club", "1500", "2026-09-20", "2026-10-20", "2026-11-20")
+        rent = tx("rent", "1500", "2026-11-08", category="cat-rent", kind="income")
+        salary = tx("salary", "8000", "2026-12-01", category="cat-salary", kind="income")
+        # A full month with 31 days, a loan of 2000, other bills of 1500 and a daily pace of 210 or 150.
+        for left, daily, arrived, end, at_pace, lowest, spare in (
+            ("8000", 210, False, "-510", "-2010", "0", "0"),
+            ("7000", 210, False, "-510", "-3010", "-1000", "-1000"),
+            ("11000", 210, False, "-510", "990", "3000", "990"),
+            ("8000", 150, False, "1350", "-150", "1350", "0"),
+            ("9500", 150, True, "1350", "1350", "1350", "1350"),
+        ):
+            with self.subTest(left=left, daily=daily):
+                rows = [*club, salary, rent, tx("food", str(daily * 30), "2026-11-15")]
+                if arrived:
+                    rows.append(replace_day(rent, "2026-12-01"))
+                options = dict(today="2026-12-01", schedules=[schedule(amount="2000", due_day=12)], hints=[hint],
+                               accounts=[account(available=left, now=noon("2026-12-01"), holder=JOINT)])
+                current = self.forecast(*rows, include_liquidity=True, **options)
+                legacy = self.forecast(*rows, **options)
+                self.assertEqual(current["month_end"], legacy["month_end"])
+                self.assertEqual(current["month_end"]["remaining"], end)
+                old, new = legacy["savings"], current["savings"]
+                self.assertNotIn("at_pace", old)
+                self.assertEqual((old["spare"], new["at_pace"], new["in_budget"], new["spare"]),
+                                 (at_pace, at_pace, lowest, spare))
+                self.assertEqual(new["lowest_on"], "2026-12-31")
+                self.assertEqual(new["rent_cover"], "0" if arrived else "1500")
+                self.assertEqual(new["expected_income"], "0")
+                self.assertEqual(new["everyday_in_budget"], "6000" if daily == 210 else "4650")
+                self.assertTrue(old["holders"])
+                self.assertEqual(new["holders"], old["holders"] if Decimal(spare) > 0 else [])
+
+    def test_only_a_small_end_of_month_estimate_is_quiet_and_the_exact_gap_remains(self):
+        # Ten a day across 21 days. A full day of spending still warrants a warning.
+        for left, gap, minor in (("209.99", "-0.01", True), ("201", "-9", True), ("200", "-10", False)):
+            with self.subTest(left=left):
+                savings = self.liquid(*BASE, tx("food", "300", "2026-10-19"), left=left)
+                self.assertEqual((savings["in_budget"], savings["spare"], savings["shortfall_is_minor"]),
+                                 (gap, gap, minor))
+        # A bill that cannot be paid before a deposit is a warning even for a tiny month-end gap.
+        savings = self.liquid(BASE[0], self.prior_salary(15), tx("food", "300", "2026-10-19"),
+                              today="2026-11-01", left="0", schedules=[schedule(amount="0.01", due_day=5)])
+        self.assertFalse(savings["shortfall_is_minor"])
+
+    def test_money_that_arrives_after_the_due_date_cannot_pay_the_instalment(self):
+        # Same month end (+50), but only an earlier or same-day deposit prevents a gap.
+        for payday, lowest, spare in ((3, "50", "0"), (5, "50", "0"), (15, "-50", "-50")):
+            with self.subTest(payday=payday):
+                savings = self.liquid(BASE[0], self.prior_salary(payday), today="2026-11-01",
+                                      schedules=[schedule(amount="150", due_day=5)],
+                                      settings=replace(SETTINGS, pass_through=None))
+                self.assertEqual((savings["expected_income"], savings["rent_cover"], savings["at_pace"]),
+                                 ("100", "0", "-50"))
+                self.assertEqual((savings["in_budget"], savings["lowest_on"], savings["spare"]),
+                                 (lowest, "2026-11-05", spare))
+
+    def test_daily_spending_before_a_deposit_can_be_the_lowest_balance(self):
+        # 100 of budget for 30 days, but only 40 on the account until the 15th.
+        savings = self.liquid(BASE[0], self.prior_salary(15), tx("food", "300", "2026-10-19"),
+                              today="2026-11-01", left="40")
+        self.assertEqual((savings["everyday_in_budget"], savings["lowest_on"]), ("100", "2026-11-14"))
+        self.assertEqual((savings["in_budget"], savings["spare"]), ("-6.67", "-6.67"))
+
+    def test_opening_balance_and_first_minimum_count_even_on_the_day_of_an_inflow(self):
+        savings = self.liquid(BASE[0], self.prior_salary(10), left="-0.01", schedules=[schedule(amount="100")])
+        self.assertEqual((savings["at_pace"], savings["in_budget"], savings["spare"], savings["lowest_on"]),
+                         ("-100.01", "-0.01", "-0.01", "2026-11-10"))
+
+    def test_undated_and_overdue_income_is_only_counted_on_the_last_day(self):
+        for prior in (self.prior_salary(3), self.prior_salary(15, named=False)):
+            for due, low in ((29, "-50"), (30, "50")):
+                with self.subTest(due=due, prior_date=prior["payload"]["booking_date"]):
+                    savings = self.liquid(BASE[0], prior, schedules=[schedule(amount="150", due_day=due)])
+                    self.assertEqual((savings["in_budget"], savings["lowest_on"]), (low, f"2026-11-{due}"))
+
+    def test_rent_and_mortgage_can_be_booked_in_either_order(self):
+        previous = tx("last-rent", "1200", "2026-10-12", category="cat-rent", kind="income")
+        rent = replace_day(previous, "2026-11-09")
+        paid = tx("paid", "1500", "2026-11-09", category="cat-mortgage")
+        for booked, left, cover, at_pace in (
+            ([], "8000", "1200", "4400"), ([paid], "6500", "1200", "4400"),
+            ([rent], "9200", "0", "5600"), ([paid, rent], "7700", "0", "5600"),
+        ):
+            with self.subTest(left=left):
+                savings = self.liquid(*BASE, previous, tx("food", "3000", "2026-10-15"), *booked, left=left,
+                                      schedules=[schedule(due_day=10)])
+                self.assertEqual((savings["rent_cover"], savings["expected_income"], savings["in_budget"],
+                                  savings["at_pace"]), (cover, "0", "5600", at_pace))
+
+    def test_rent_covers_only_eligible_net_payments_and_only_on_its_day(self):
+        prior = tx("prior-rent", "2500", "2026-10-20", category="cat-rent", kind="income")
+        paid = tx("paid", "1000", "2026-11-04", category="cat-mortgage")
+        refund = tx("refund", "400", "2026-11-06", category="cat-mortgage", kind="refund")
+        for due, low, when in ((15, "-1400", "15"), (25, "100", "10")):
+            with self.subTest(due=due):
+                savings = self.liquid(*BASE, prior, paid, refund, schedules=[schedule(due_day=due)])
+                self.assertEqual((savings["rent_cover"], savings["in_budget"], savings["lowest_on"]),
+                                 ("2100", low, f"2026-11-{when}"))
+
+    def test_a_loan_outside_the_budget_still_leaves_the_accounts_without_rent_cover(self):
+        paid, hint = series("Synthetic lender", "1500", "2026-08-20", "2026-09-20", "2026-10-20",
+                            category="cat-mortgage")
+        excluded = [{**item, "effective": {**item["effective"], "kind": "excluded"}} for item in paid]
+        rent = tx("prior-rent", "2000", "2026-10-11", category="cat-rent", kind="income")
+        savings = self.liquid(*BASE, rent, *excluded, hints=[replace(hint, matching_only=True)], schedules=[schedule()])
+        self.assertEqual((savings["rent_cover"], savings["still_to_pay"], savings["spare"]), ("0", "1500", "-1400"))
+
+    def test_a_hold_for_a_due_payment_is_not_subtracted_from_the_account_twice(self):
+        club, hint = series("Synthetic club", "300", "2026-08-10", "2026-09-10", "2026-10-10")
+        for amount, low in (("450", "100"), ("300", "100"), ("200", "-200")):
+            with self.subTest(blocked=amount):
+                savings = self.liquid(*BASE, *club, hints=[hint], blocked=amount)
+                self.assertEqual((savings["at_pace"], savings["in_budget"], savings["spare"]), (low, low, low))
+
+    def test_overspending_does_not_create_a_negative_daily_allowance(self):
+        savings = self.liquid(*BASE, *EVERYDAY, schedules=[schedule(amount="5800")])
+        self.assertEqual((savings["everyday_in_budget"], savings["at_pace"], savings["in_budget"], savings["spare"]),
+                         ("0", "-7800", "-5700", "-5700"))
+
+    def test_rounding_the_daily_share_does_not_lose_a_cent(self):
+        # One cent over three days. A share rounded independently each day would always be zero.
+        savings = self.liquid(*BASE, tx("food", "0.10", "2026-10-29"), today="2026-11-28", left="0")
+        self.assertEqual((savings["everyday_in_budget"], savings["in_budget"], savings["spare"]),
+                         ("0.01", "-0.01", "-0.01"))
+
+
 class SavingsTests(ForecastCase):
     TODAY = "2026-11-20"
     NOW = noon(TODAY)
@@ -1050,6 +1192,14 @@ class SavingsTests(ForecastCase):
         self.assertEqual((savings["status"], savings["left_now"], savings["spare"]), ("partial", None, None))
         self.assertEqual(self.parts(savings), [(JOINT, "4000", "1830", "2170"), (ANNA, None, "550", None),
                                                (BEN, "2000", "520", "1480")])
+
+    def test_liquidity_keeps_an_unknown_opening_balance_unknown(self):
+        savings = self.household(limit=None, include_liquidity=True)
+        self.assertEqual(savings["status"], "partial")
+        for field in ("left_now", "at_pace", "in_budget", "lowest_on", "spare"):
+            self.assertIsNone(savings[field])
+        self.assertEqual(savings["holders"], [])
+        self.assertEqual(savings["still_to_pay"], "2900")
 
     def small(self, *rows, accounts, **options):
         return self.forecast(*BASE, *rows, accounts=accounts, today="2026-11-29", **options)["savings"]

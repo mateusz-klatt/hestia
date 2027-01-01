@@ -623,12 +623,19 @@ def _window_expected_date(day: int, income_start: str, income_end: str) -> str:
     return expected if expected >= income_start else _calendar_expected_date(day, income_end[:7])
 
 
+def _paid_as_often(name: str, window: Sequence[_IncomeCredit], current_rows: Sequence[_IncomeCredit]) -> bool:
+    """Whether the payer has paid at least as often now as in ``window``, on each account of that window."""
+    before, now = (Counter(row.account_id for row in rows if row.norm_name == name) for rows in (window, current_rows))
+    return bool(before) and before <= now
+
+
 def _expected_income_for_category(
     category_id: str,
     income_start: str,
     income_end: str,
     prior_rows: list[_IncomeCredit],
     current_rows: list[_IncomeCredit],
+    earlier_rows: Sequence[_IncomeCredit] | None = None,
 ) -> tuple[list[dict], bool]:
     if not current_rows:
         counts = Counter((row.account_id, row.norm_name) for row in prior_rows if row.norm_name)
@@ -709,6 +716,14 @@ def _expected_income_for_category(
 
     # Step 3: resolve ambiguities and retain independently supported estimates.
     rem_prior_names = {row.norm_name for row in rem_prior if row.norm_name}
+    if earlier_rows is not None:
+        # A payer who has paid as often as in one of the two windows before has nothing open.
+        complete = {row.norm_name for row in rem_curr if row.norm_name in rem_prior_names and any(
+            _paid_as_often(row.norm_name, window, current_rows) for window in (prior_rows, earlier_rows))}
+        rem_prior = [row for row in rem_prior if row.norm_name not in complete]
+        rem_curr = [row for row in rem_curr if row.norm_name not in complete]
+        if not rem_prior:
+            return [], False
     if any(not row.norm_name or row.norm_name not in rem_prior_names for row in rem_curr):
         return [], True
 
@@ -745,16 +760,18 @@ def _compute_expected_income(
 
     any_prior = False
     any_missing = False
-    any_partial = False
+    # A payment that may belong to another month leaves the booked income in doubt.
+    any_partial = bool(income.suggestions(period))
     items: list[dict] = []
     for category_id in sorted(income_category_ids):
-        prior_rows, current_rows = (income.credits(category_id, _shift_period(period, offset)) for offset in (-1, 0))
+        earlier_rows, prior_rows, current_rows = (
+            income.credits(category_id, _shift_period(period, offset)) for offset in (-2, -1, 0))
         if not prior_rows:
             any_missing = True
             continue
         any_prior = True
         cat_items, cat_partial = _expected_income_for_category(
-            category_id, income_start, income_end, prior_rows, current_rows,
+            category_id, income_start, income_end, prior_rows, current_rows, earlier_rows,
         )
         any_partial = any_partial or cat_partial
         items.extend(cat_items)
@@ -949,9 +966,9 @@ class IncomeMonths:
         self._entries: dict[tuple[str, str], list[_Income]] = defaultdict(list)
 
     def add(self, row: Mapping, category_id: str, posting_date: str, amount: str) -> str:
-        """Take one income and return its month."""
+        """Take one income and return its month. One with a one-off label says nothing about another month."""
         period = income_period(row, posting_date, self._start_day)
-        if core.compare_money(amount, _ZERO) > 0:
+        if core.compare_money(amount, _ZERO) > 0 and core.active_one_off_label(row.get("annotation"), amount) is None:
             self._entries[category_id, period].append(_Income(posting_date, amount, row))
         return period
 

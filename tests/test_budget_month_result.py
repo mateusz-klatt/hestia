@@ -589,6 +589,33 @@ class StoredCase(ProjectionCase):
 
 
 class StoredResultTests(StoredCase):
+    def test_covering_the_ended_month_stops_the_suggestion_despite_a_negative_pace(self):
+        # December ran 350 over. January has received 7000 and is projected to spend more than that.
+        self.pay("salary", "7000", "2027-01-02", kind="income")
+        self.account("a", balances_json=json.dumps([balance("ITAV", "6650")]))
+
+        def check(spare, move):
+            budget = self.read(include_forecast=True, include_liquidity=True)
+            savings = budget["forecast"]["savings"]
+            self.assertLess(Decimal(savings["at_pace"]), 0)
+            self.assertEqual((savings["in_budget"], savings["spare"]), (spare, spare))
+            self.assertEqual(budget["month_result"]["move"], move)
+
+        check("-350", moving("from_savings", "350", "350"))
+        self.add_transaction("a", "covered", amount="350", booking_date="2027-01-03", credit_debit_indicator="CRDT")
+        self.metadata("a", "covered", {"debtor_accounts": [number("savings")]})
+        self.annotation(reference="covered", kind="excluded")
+        self.account("a", balances_json=json.dumps([balance("ITAV", "7000")]))
+        self.account("b", balances_json=json.dumps([balance("ITAV", "8650")]))
+        check("0", moving("from_savings", "350", "0"))
+        legacy = self.read(include_forecast=True)
+        self.assertEqual(legacy["savings_transfers"]["from_savings"], "350")
+        self.assertEqual(legacy["month_result"]["move"], moving("from_savings", "350", "350"))
+        self.settle("-350")
+        check("0", None)
+        self.settle(None)
+        check("0", moving("from_savings", "350", "0"))
+
     def test_the_result_and_the_transfers_come_from_the_ledger(self):
         december, january = self.read("2026-12"), self.read()
         self.assertEqual(december["month_result"], january["month_result"])
