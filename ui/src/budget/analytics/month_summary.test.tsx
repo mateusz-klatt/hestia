@@ -74,7 +74,7 @@ describe("MonthSummary", () => {
   it("says at a glance what is left after the fixed payments, per day and per week", async () => {
     await showForecast({ allowance: monthAllowanceOf() });
     // Right after the month so far, before the details of the forecast.
-    expect(titles()).toEqual(["Remaining now", "Left after fixed payments", "Forecast for the month end", "You can move to savings"]);
+    expect(titles()).toEqual(["Remaining now", "Left after fixed payments", "Forecast for the month end", "Available on accounts now"]);
     expect(headline("Left after fixed payments")).toEqual({ text: "4,679.50 PLN", alarm: false });
     expect(lines("Left after fixed payments")).toEqual([["You can spend per day", "519.94 PLN"], ["You can spend per week", "3,639.61 PLN"]]);
     expect(sentences("Left after fixed payments")).toEqual([
@@ -102,7 +102,7 @@ describe("MonthSummary", () => {
   it("has no such tile for an older server, a missing budget or a short history", async () => {
     await showForecast({});
     await showForecast({ status: "no_budget", allowance: monthAllowanceOf({ after_fixed: "-300", daily: "0", weekly: "0" }) });
-    expect(titles()).toEqual(["Remaining now", "Forecast for the month end", "You can move to savings"]);
+    expect(titles()).toEqual(["Remaining now", "Forecast for the month end", "Available on accounts now"]);
     await show(monthlyBudgetOf({ forecast: null }));
     expect(titles()).toEqual(["Remaining now", "Forecast for the month end"]);
   });
@@ -110,10 +110,10 @@ describe("MonthSummary", () => {
   it("says how much of what is left is still on the way between own accounts", async () => {
     const savings = { status: "available", left_now: "1700", still_to_pay: "800", spare: "900", holders: [] } as const;
     await showForecast({ savings: { ...savings, holders: [], in_transit: "600" } });
-    expect(lines("You can move to savings")[0]).toEqual(
-      ["Left without next month's income (On the way between own accounts: 600.00 PLN)", "1,700.00 PLN"]);
+    expect(headline("Available on accounts now").text).toBe("1,700.00 PLN");
+    expect(sentences("Available on accounts now")).toContain("On the way between own accounts: 600.00 PLN");
     await showForecast({ savings: { ...savings, holders: [], in_transit: "0" } });
-    expect(lines("You can move to savings")[0]).toEqual(["Left without next month's income", "1,700.00 PLN"]);
+    expect(textOf(tile("Available on accounts now"))).not.toContain("On the way between own accounts");
   });
 
   it("shows what the daily average left out, so that it can be checked", async () => {
@@ -156,7 +156,7 @@ describe("MonthSummary", () => {
 
   it("answers what is left, how the month ends and what can go to savings", async () => {
     await show(monthlyBudgetOf());
-    expect(titles()).toEqual(["Remaining now", "Forecast for the month end", "You can move to savings"]);
+    expect(titles()).toEqual(["Remaining now", "Forecast for the month end", "Available on accounts now"]);
     expect(headline("Remaining now")).toEqual({ text: "4,679.50 PLN", alarm: false });
     expect(lines("Remaining now")).toEqual([["Budget received", "5,000.00 PLN"], ["Spent to date", "320.50 PLN"]]);
     expect(host.querySelector("progress")?.value).toBe(6);
@@ -164,13 +164,17 @@ describe("MonthSummary", () => {
     // Nothing is expected, blocked or due, so those lines are left out.
     expect(lines("Forecast for the month end").map(([label]) => label))
       .toEqual(["Remaining now", "Everyday spending at this pace", "Forecast for the month end"]);
-    expect(headline("You can move to savings")).toEqual({ text: "5,200.00 PLN", alarm: false });
-    expect(lines("You can move to savings"))
-      .toEqual([["Left without next month's income", "6,000.00 PLN"], ["Still to pay this month", "800.00 PLN"]]);
+    expect(headline("Available on accounts now")).toEqual({ text: "6,000.00 PLN", alarm: false });
+    expect(textOf(tile("Available on accounts now").querySelector(".budget-headline + p")))
+      .toBe("Left without next month's income");
+    expect(lines("Available on accounts now")).toEqual([
+      ["Expected spending", "800.00 PLN"],
+      ["Forecast for Nov 30 without further income · You can move to savings", "5,200.00 PLN"],
+    ]);
     expect(host.querySelector(".budget-chip")).toBeNull();
 
     await show(monthlyBudgetOf(), "pl");
-    expect(titles()).toEqual(["Pozostało teraz", "Prognoza na koniec miesiąca", "Możesz przelać na oszczędności"]);
+    expect(titles()).toEqual(["Pozostało teraz", "Prognoza na koniec miesiąca", "Dostępne teraz na kontach"]);
   });
 
   it("shows how the forecast adds up, with each fixed payment", async () => {
@@ -230,11 +234,11 @@ describe("MonthSummary", () => {
       pass_through: monthlyBudgetPassThrough(rent),
       forecast: monthForecastOf({ fixed: { amount: item.amount, budget_amount: item.budget_amount, items: [item] } }),
     }));
-    expect(lines("You can move to savings").at(-1)?.[0])
-      .toBe(`Still to pay this month${named ? " (including what rent covers)" : ""}`);
+    expect(lines("Available on accounts now")[0]?.[0])
+      .toBe(`Expected spending${named ? " (including what rent covers)" : ""}`);
   });
 
-  it("says when the budget runs out and how much is missing on whose accounts", async () => {
+  it("separates a projected shortfall from money available now and keeps holder estimates in details", async () => {
     await showForecast({
       status: "runs_out",
       month_end: { spent: "7700", remaining: "-2700" },
@@ -247,16 +251,42 @@ describe("MonthSummary", () => {
         ],
       },
     });
-    expect(titles()).toEqual(["Remaining now", "Forecast for the month end", "Missing on the accounts"]);
+    expect(titles()).toEqual(["Remaining now", "Forecast for the month end", "Available on accounts now"]);
     expect(headline("Forecast for the month end")).toEqual({ text: "⚠ −2,700.00 PLN", alarm: true });
     expect(textOf(tile("Forecast for the month end"))).toContain("At this pace the budget runs out around day 27.");
-    expect(headline("Missing on the accounts")).toEqual({ text: "⚠ 300.00 PLN", alarm: true });
-    expect(lines("Missing on the accounts").slice(2)).toEqual([
+    const accounts = tile("Available on accounts now");
+    expect(headline("Available on accounts now")).toEqual({ text: "500.00 PLN", alarm: false });
+    expect(accounts.querySelector('[data-alarm="true"]')).toBeNull();
+    expect(accounts.querySelector("details:not([open]) .budget-holders")).not.toBeNull();
+    expect(lines("Available on accounts now")).toEqual([
+      ["Expected spending", "800.00 PLN"],
+      ["Forecast for Nov 30 without further income", "−300.00 PLN"],
       ["Synthetic Ada", "−400.00 PLN100.00 PLN − 500.00 PLN"],
-      ["Joint", "+100.00 PLN400.00 PLN − 300.00 PLN"],
+      ["Joint", "100.00 PLN400.00 PLN − 300.00 PLN"],
     ]);
-    expect([...host.querySelectorAll(".budget-holders dd")].map((item) => item.getAttribute("data-alarm")))
-      .toEqual(["true", "false"]);
+  });
+
+  it("uses the supplied month end for the no-income scenario even when the budget expects income", async () => {
+    await show(monthlyBudgetOf({
+      end: "2026-11-30",
+      forecast: monthForecastOf({
+        expected_income: "600",
+        savings: { status: "available", left_now: "700", still_to_pay: "800", spare: "-100", holders: [] },
+      }),
+    }), "pl");
+    expect(headline("Dostępne teraz na kontach")).toEqual({ text: "700,00 PLN", alarm: false });
+    expect(lines("Dostępne teraz na kontach")).toEqual([
+      ["Przewidywane wydatki", "800,00 PLN"],
+      ["Prognoza na 30 lis bez nowych wpływów", "−100,00 PLN"],
+    ]);
+  });
+
+  it("keeps a warning for an actual deficit and offers no transfer at break-even", async () => {
+    const savings = { status: "available", left_now: "-25", still_to_pay: "0", spare: "-25", holders: [] } as const;
+    await showForecast({ savings: { ...savings, holders: [] } });
+    expect(headline("Available on accounts now")).toEqual({ text: "⚠ −25.00 PLN", alarm: true });
+    await showForecast({ savings: { ...savings, left_now: "0", spare: "0", holders: [] } });
+    expect(lines("Available on accounts now").at(-1)).toEqual(["Forecast for Nov 30 without further income", "0.00 PLN"]);
   });
 
   it.each([
@@ -282,7 +312,7 @@ describe("MonthSummary", () => {
       },
     });
     expect(lines("Forecast for the month end")).toContainEqual(["Everyday spending at this pace", "0.00 PLN"]);
-    expect(lines("You can move to savings").at(-1)).toEqual(["Joint", "6,000.00 PLN6,000.00 PLN − 0.00 PLN"]);
+    expect(lines("Available on accounts now").at(-1)).toEqual(["Joint", "6,000.00 PLN6,000.00 PLN − 0.00 PLN"]);
   });
 
   it("keeps an unknown balance unknown", async () => {
@@ -292,11 +322,11 @@ describe("MonthSummary", () => {
         holders: [{ holder: null, left_now: null, still_to_pay: "800", spare: null }],
       },
     });
-    const savings = tile("You can move to savings");
+    const savings = tile("Available on accounts now");
     expect(savings.querySelector(".budget-headline")).toBeNull();
     expect(textOf(savings.querySelector(".budget-chip"))).toBe("Incomplete");
     expect(textOf(savings)).toContain("Unknown: an account balance, card limit, or up-to-date transaction list is missing");
-    expect(lines("You can move to savings")).toEqual([["Still to pay this month", "800.00 PLN"], ["Not set", "—"]]);
+    expect(lines("Available on accounts now")).toEqual([["Expected spending", "800.00 PLN"], ["Not set", "—"]]);
   });
 
   it("shows only what the server knows about the month", async () => {
@@ -322,7 +352,7 @@ describe("MonthSummary", () => {
 
   it("says how the last month ended and only suggests what to move", async () => {
     await showResult({});
-    expect(titles()).toEqual(["Remaining now", "Forecast for the month end", "You can move to savings", "Result: October 2026"]);
+    expect(titles()).toEqual(["Remaining now", "Forecast for the month end", "Available on accounts now", "Result: October 2026"]);
     expect(headline("Result: October 2026")).toEqual({ text: "⚠ −350.00 PLN", alarm: true });
     expect(textOf(tile("Result: October 2026").querySelector(".budget-chip"))).toBe("Provisional totals");
     expect(sentences("Result: October 2026")).toEqual([
@@ -335,14 +365,14 @@ describe("MonthSummary", () => {
     await show(monthlyBudgetOf({ month_result: monthResultOf({ move: { direction: "from_savings", amount: "350", amount_now: "350" } }) }), "pl");
     expect(sentences("Wynik: październik 2026")).toEqual([
       "Propozycja: przelej 350,00 PLN z oszczędności.",
-      "Hestia nigdy sama nie przelewa pieniędzy. Ta kwota jest już uwzględniona w „Możesz przelać na oszczędności”.",
+      "Hestia nigdy sama nie przelewa pieniędzy. Ta kwota jest już uwzględniona w „Dostępne teraz na kontach”.",
       "Kwota może się jeszcze zmienić do 8 lis, bo banki księgują część zakupów z opóźnieniem.",
     ]);
   });
 
   it.each<[string, Partial<AnalyticsMonthResult>, string, boolean, string[]]>([
     ["something is left", { amount: "120", move: { direction: "to_savings", amount: "120", amount_now: "120.00" } }, "120.00 PLN", false,
-      ["Suggestion: move 120.00 PLN to savings.", "Hestia never moves money itself. Already counted in “You can move to savings”."]],
+      ["Suggestion: move 120.00 PLN to savings.", "Hestia never moves money itself. Already counted in “Available on accounts now”."]],
     ["nothing is left", { amount: "0", move: null }, "0.00 PLN", false, ["Nothing to move."]],
     ["it is settled", { move: null, settled: { on: "2026-11-03", amount: "-350" } }, "−350.00 PLN", false, ["Settled on Nov 3."]],
     ["the result changed after that", {
@@ -350,18 +380,18 @@ describe("MonthSummary", () => {
     }, "⚠ −370.00 PLN", true, [
       "Settled on Nov 3 with −350.00 PLN. The result has changed since then.",
       "Suggestion: move 20.00 PLN from savings.",
-      "Hestia never moves money itself. Already counted in “Missing on the accounts”.",
+      "Hestia never moves money itself. Already counted in “Available on accounts now”.",
     ]],
     ["the accounts can pay for a bad month themselves", { move: { direction: "from_savings", amount: "350", amount_now: "0" } },
       "⚠ −350.00 PLN", true,
-      ["Nothing has to come from savings: there is enough on the accounts.", "Already counted in “You can move to savings”."]],
+      ["Nothing has to come from savings: there is enough on the accounts.", "Already counted in “Available on accounts now”."]],
     ["the accounts can pay for a part of it", { move: { direction: "from_savings", amount: "350", amount_now: "269.5" } },
       "⚠ −350.00 PLN", true,
       ["Suggestion: move 269.50 PLN from savings. The rest is on the accounts already.",
-        "Hestia never moves money itself. Already counted in “Missing on the accounts”."]],
+        "Hestia never moves money itself. Already counted in “Available on accounts now”."]],
     ["the accounts have nothing left", { move: { direction: "from_savings", amount: "350", amount_now: "350" } }, "⚠ −350.00 PLN", true,
       ["Suggestion: move 350.00 PLN from savings.",
-        "Hestia never moves money itself. Already counted in “Missing on the accounts”."]],
+        "Hestia never moves money itself. Already counted in “Available on accounts now”."]],
     ["nobody has to settle it any more", { period: "2026-09", amount: "-80", move: null }, "−80.00 PLN", false, []],
   ])("shows the result when %s", async (_case, changes, amount, alarm, expected) => {
     await showResult({ status: "final", waiting_for: [], ...changes });
@@ -444,7 +474,7 @@ describe("MonthSummary", () => {
     expect(sentences("Result: October 2026")[1]).toBe(only);
     const missing = { status: "available", left_now: "500", still_to_pay: "800", spare: "-300" } as const;
     await show(monthlyBudgetOf({ month_result: result, forecast: monthForecastOf({ savings: { ...missing, holders: [] } }) }));
-    expect(sentences("Result: October 2026")[1]).toBe(`${only} Already counted in “Missing on the accounts”.`);
+    expect(sentences("Result: October 2026")[1]).toBe(`${only} Already counted in “Available on accounts now”.`);
   });
 
   it("lets a person with edit rights settle the month and take that back", async () => {

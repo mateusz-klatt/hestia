@@ -360,7 +360,7 @@ Add **Budżet miesiąca / Monthly budget** as the default analytics tab. Keep **
 | Placement | Polski | English |
 | --- | --- | --- |
 | Heading and filters | Budżet miesiąca · Miesiąc · Waluta | Monthly budget · Month · Currency |
-| Month summary | Pozostało teraz · Prognoza na koniec miesiąca · Możesz przelać na oszczędności (or Brakuje na kontach) · Wynik: listopad 2026 · Przelewy na oszczędności i z oszczędności | Remaining now · Forecast for the month end · You can move to savings (or Missing on the accounts) · Result: November 2026 · Transfers to and from savings |
+| Month summary | Pozostało teraz · Zostaje po stałych opłatach · Prognoza na koniec miesiąca · Dostępne teraz na kontach · Wynik: listopad 2026 · Przelewy na oszczędności i z oszczędności | Remaining now · Left after fixed payments · Forecast for the month end · Available on accounts now · Result: November 2026 · Transfers to and from savings |
 | Primary figures | Budżet z wpływów · Wydano do dziś · Pozostało | Budget received · Spent to date · Remaining |
 | Estimates and warnings | Oczekiwane wpływy · Według obecnego tempa budżet wyczerpie się około dnia N · Wynik wstępny · Niepełne dane o wpływach | Expected income · At this pace the budget runs out around day N · Provisional totals · Partial income evidence |
 | Month of an income | Miesiąc budżetu · Proponowany miesiąc · Zmień na: grudzień 2026 · Zostaw bez zmian | Budget month · Suggested month · Change to: December 2026 · Leave as it is |
@@ -370,7 +370,7 @@ Add **Budżet miesiąca / Monthly budget** as the default analytics tab. Keep **
 
 When `configuration.income_window` is present, append its localized short day-month range to **Budżet z wpływów / Budget received**, for example **20 paź – 19 lis / 20 Oct – 19 Nov**. Omit the range when the window is absent. `ui/src/budget/analytics/month_budget.tsx`
 
-The current month starts with three tiles. **Remaining now** shows the booked budget minus what is spent, with a meter. **Forecast for the month end** shows `forecast.month_end.remaining` and one sentence about the status. Its details show how the amount adds up and list the fixed payments that are still due. **You can move to savings** shows `savings.spare`, in total and by account holder. The web calculates none of these amounts. A server without `forecast` gets only the first of them, and so does a closed month. `ui/src/budget/analytics/month_summary.tsx`
+The current month starts with **Remaining now**, the booked budget minus spending so far. Where available, **Left after fixed payments** shows the daily and weekly allowances. **Forecast for the month end** shows `forecast.month_end.remaining` and explains how the budget projection includes expected income. **Available on accounts now** shows `savings.left_now`, which excludes card debt and income reserved for next month. Only a negative current amount triggers an alarm on this card. Below it, expected spending (`savings.still_to_pay`) and the signed projection (`savings.spare`) show the scenario without further income through the supplied month end. A positive projection carries a savings suggestion. Details explain the balance and show estimates by holder. The server calculates all amounts. Closed months and servers without `forecast` show only the first of these cards. `ui/src/budget/analytics/month_summary.tsx`
 
 Two more tiles follow (#560):
 

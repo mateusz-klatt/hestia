@@ -585,7 +585,7 @@ describe("MonthBudgetView", () => {
     expect(host.textContent).toContain("1 debit used posting date because purchase date was absent.");
     // The warnings stand directly below the figures they are about.
     const order = [
-      "You can move to savings",
+      "Available on accounts now",
       "Data may be out of date · 2 stale accounts",
       "Provisional totals. 2 entries with uncertain classification are included.",
       "Own-transfer detection reached its scan limit",
