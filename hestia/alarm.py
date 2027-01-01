@@ -1277,10 +1277,15 @@ class AlarmEngine:
         row = session.get(AppMeta, _BLOCKED_NOTED_KEY)
         noted = (None, False, None) if row is None else json.loads(row.value)
         missing = _somebody_missing(occ)
-        if auto and missing and not home:
-            return self._tell_block(session, now, *noted) if occ["member_blocks"] else None, None
         unsent = session.get(AppMeta, _NOTICE_KEYS[PUSH_AUTO_BLOCKED])
         dropped = None if unsent is None else unsent.value
+        somebody_has_it = dropped is not None and self._reached_somebody(session, PUSH_AUTO_BLOCKED, dropped)
+        if auto and missing and not home:
+            if occ["member_blocks"]:
+                return self._tell_block(session, now, *noted), None
+            if dropped is None or somebody_has_it or not occ["quiet_members"]:
+                return None, None
+            # Nobody has it yet, and a report is too old to know that everyone is away: the notice of that is next.
         if unsent is not None:
             session.delete(unsent)
         if row is not None:
@@ -1289,9 +1294,7 @@ class AlarmEngine:
             elif home or dropped is not None:
                 noted_at, told, earlier = noted
                 row.value = json.dumps([noted_at, told and not home, dropped or earlier])
-        if dropped is None or self._reached_somebody(session, PUSH_AUTO_BLOCKED, dropped):
-            return None, None
-        return None, dropped
+        return None, None if somebody_has_it else dropped
 
     def _tell_block(self, session, now: float, noted_at: "float | None", told: bool, dropped: "str | None"):
         """Queue the notice of a block that lasts, unless it has been told or must wait. Return its id."""
@@ -1508,15 +1511,15 @@ class AlarmEngine:
                 elif reached_row is not None:
                     session.delete(reached_row)
 
-    def notice_progress(self, target: str) -> "tuple[str, float, list[str]] | None":
+    def notice_progress(self, target: str) -> "tuple[str, float | None, list[str]] | None":
         """What :meth:`store_notice_progress` stored last, perhaps for an older notice."""
         with self._factory()() as session:
             value = session.scalar(select(AppMeta.value).where(AppMeta.key == _PROGRESS_KEYS[target]))
         return None if value is None else tuple(json.loads(value))
 
-    def store_notice_progress(self, target: str, notice: str, since: float, reached: Iterable[str]) -> None:
+    def store_notice_progress(self, target: str, notice: str, since: float | None, reached: Iterable[str]) -> None:
         """Remember the phones that have the notice. A retry after a restart spares them, and a notice that is dropped
-        counts as told if there is one."""
+        counts as told if there is one. ``since`` is None while the notice waits for the first phone."""
         with self._factory().begin() as session:
             session.merge(AppMeta(key=_PROGRESS_KEYS[target], value=json.dumps([notice, since, sorted(reached)])))
 

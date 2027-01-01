@@ -201,7 +201,8 @@ def _phone_key(destination) -> str:
 @dataclass
 class _NoticeTry:
     notice: str
-    since: float | None = None  # the first attempt
+    since: float | None = None  # the first attempt that had a phone
+    waits: bool = False  # at some time nobody got alerts, so the journal has its row
     reached: set[str] = field(default_factory=set)
     tried: float | None = None  # the last attempt of this process, on the monotonic clock
     day_ends: float = 0.0  # the first day lasts at least until then on the monotonic clock: the other one can jump
@@ -714,6 +715,8 @@ class PushAlarmNotifier:
         if not already_cached:
             state = await self._load_notice_progress(engine, key, notice)
             self._notice_tries[key] = state
+        if key == alert.kind and await self._waits_for_a_phone(engine, alert, providers, state):
+            return False
         now, moment = self._clock(), _monotonic()
         due = state.due(now)
         if not due and moment >= state.day_ends:
@@ -733,21 +736,32 @@ class PushAlarmNotifier:
         try:
             delivered = await self._deliver(
                 alert.kind, alert, providers, partial(_idle_notice_wanted, engine, notice, key),
-                reached=state.reached, retry=retry,
+                reached=state.reached, retry=retry or state.waits,
                 note_reached=partial(self._store_notice_progress, engine, key, state), recipients=recipients,
             )
         finally:
             if not delivered:
                 await self._store_notice_progress(engine, key, state)
-        if delivered and key == alert.kind and not state.reached:
-            # Nobody gets alerts now, so it waits. The first day of tries starts when somebody does (#769).
-            state.since, state.tried = now, None
-            return False
-        if delivered:
-            if state.reached:
-                await asyncio.to_thread(engine.idle_notice_sent, notice, key)
+        if delivered and state.reached:
+            await asyncio.to_thread(engine.idle_notice_sent, notice, key)
+        if delivered and (state.reached or key != alert.kind):
             del self._notice_tries[key]
+        elif key == alert.kind:  # the provider may just have refused the last registration
+            await self._waits_for_a_phone(engine, alert, providers, state)
         return delivered
+
+    async def _waits_for_a_phone(self, engine, alert, providers, state) -> bool:
+        """Whether a notice of the engine waits because nobody has it and nobody gets alerts now. That is no try: the
+        first day of tries starts when somebody registers, also after a restart or a jump of the clock (#769)."""
+        if state.reached or await self._run(_destinations, tuple(providers), managers_only=True):
+            return False
+        first = state.since is None and not state.waits
+        if first:
+            self.audit(alert.kind, sent=0, failed=0, revoked=0)
+        if first or state.since is not None:
+            state.since, state.tried, state.waits = None, None, True
+            await self._store_notice_progress(engine, alert.kind, state)
+        return True
 
     async def _load_notice_progress(self, engine, kind, notice) -> _NoticeTry:
         """A dropped notice that is stored again starts anew, but spares the phones that have it."""
@@ -759,7 +773,7 @@ class PushAlarmNotifier:
         elif stored is not None and alarm.notice_base(stored[0]) == alarm.notice_base(notice):
             state.reached = set(stored[2])
         if stored is not None and stored[0] == notice:
-            state.since = stored[1]
+            state.since, state.waits = stored[1], stored[1] is None
         return state
 
     async def _store_notice_progress(self, engine, kind, state) -> None:

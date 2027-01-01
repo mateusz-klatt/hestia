@@ -680,6 +680,20 @@ class NoticeTests(unittest.TestCase):
         self.engine.set_mode("auto", "owner")
         self._assert_sent(STALE)
 
+    def test_a_block_that_nobody_was_told_of_gives_way_when_the_last_report_is_too_old(self):
+        self._blocked_unsent()
+        before = len(self.notifier.sent)
+        self.clock.advance(DAY + 1)  # the owner's phone said "away" and then went quiet too
+        self.engine.status()
+        self.assertEqual(self._pending(), [STALE])
+        self._report("away", "owner")
+        self.assertEqual(self._pending(), [BLOCKED])
+        self.notifier.offline = False
+        self._restart()
+        self.assertEqual(self.notifier.sent[before:], [BLOCKED])
+        self.clock.advance(DAY + 1)  # now the managers know of this home
+        self._assert_sent(*self.notifier.sent)
+
     def test_the_only_counted_phone_that_goes_quiet_while_armed_is_told(self):
         self._count("owner", "away")
         self.assertTrue(self.engine.status()["effective_armed"])
