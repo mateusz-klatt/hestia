@@ -246,13 +246,13 @@ class ControlTests(_Rpc, McpHttpBase):
         self.assertFalse((await self.call(DEVICE, {"node": DOUBLE, "switch": True, "channel": 1}))["isError"])
         del self.rt.state.gang[DOUBLE]
         del self.rt.state.levels[DOUBLE]
-        # 3. One channel known only from saved whole-home opt-out (endpoint_exclude), which also latches multi_channel:
-        #    a marked double switch always has both.
+        # 3. Channels known only from saved whole-home opt-out (endpoint_exclude), which also latches multi_channel.
+        #    That doesn't say that channel 1 exists.
         self.rt.registry.set_user(DOUBLE, exclude_from_all=True, ep=2)
         await self.refused("invalid_arguments", arguments={"node": DOUBLE, "switch": True})
-        for channel in (1, 2):
-            self.assertFalse((await self.call(DEVICE, {"node": DOUBLE, "switch": True, "channel": channel}))["isError"])
-            self.assertEqual(self.sent[-1], {"op": "switch", "node": DOUBLE, "endpoint": channel, "on": True})
+        await self.refused("invalid_arguments", arguments={"node": DOUBLE, "switch": True, "channel": 1})
+        self.assertFalse((await self.call(DEVICE, {"node": DOUBLE, "switch": True, "channel": 2}))["isError"])
+        self.assertEqual(self.sent[-1], {"op": "switch", "node": DOUBLE, "endpoint": 2, "on": True})
         # Even after per-channel config is cleared and a whole-device switch state is present, multi_channel stays latched.
         del self.rt.registry.nodes[str(DOUBLE)]["endpoint_exclude"]
         self.rt.state.switches[DOUBLE] = True

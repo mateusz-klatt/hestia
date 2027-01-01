@@ -609,7 +609,7 @@ class UpdateTests(_Automations):
                                {"actions": [{"op": "switch", "node": 50, "on": True}]}, "actions[0]")
             await self.saved(EVENING, {"actions": [COVER, gang]})
         # A double switch with only whole-device switch state and a stored multi_channel mark still refuses whole-node actions.
-        self.rt.registry.set_multi_channel(12, True)
+        self.rt.registry.set_multi_channel(12, True, both=True)
         await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "switch", "node": 12, "on": True}]}, "actions[0]")
         await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "level", "node": 12, "value": 50}]}, "actions[0]")
         await self.saved(EVENING, {"actions": [COVER, {"op": "switch", "node": 12, "on": True, "endpoint": 1}]})

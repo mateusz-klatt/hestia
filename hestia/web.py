@@ -65,7 +65,7 @@ from .automations import rule_vocab, spec_version
 from .proxy import (INJECT_GAP_SECS, IR_BUTTONS, KLIMA, KLIMA_IR_FILE, _CLOSED_SENTINEL, _LOOPBACK, _audit,
                     _battery_warn_enabled, _has_control_chars, _merged_discovery, _num_env, _truthy_env,
                     active_part, globals_snapshot, process_control_op)
-from .registry import KLIMA_KEY, is_inactive
+from .registry import KLIMA_KEY, is_inactive, with_marked_channels
 
 log = logging.getLogger("hestia.web")
 
@@ -2228,12 +2228,10 @@ def _scene_node_ops(target_type: str, node_id: int, info: dict, active: bool, en
         return [_scene_device_op(target_type, node_id, info, active, cover)]
     # Any truthy opt-out takes THIS branch unconditionally — the node-level frame (which would drive
     # every gang at once) is never used for such a node. Gangs we can't enumerate (live gang state ∪
-    # labels ∪ both gangs of a node marked multi_channel) are therefore deliberately skipped, not swept:
-    # fail-safe in the excluded gang's favour.
+    # labels ∪ marks) are therefore deliberately skipped, not swept: fail-safe in the excluded gang's favour.
     eps = {int(k) for k in info.get("endpoints") or {}}
     eps |= {int(k) for k in entry.get("endpoint_names") or {}}
-    if entry.get("multi_channel") is True:
-        eps |= {1, 2}
+    eps = with_marked_channels(entry, eps)
     return [{"op": "switch", "node": node_id, "on": active, "endpoint": ep}
             for ep in sorted(eps - excluded)]
 

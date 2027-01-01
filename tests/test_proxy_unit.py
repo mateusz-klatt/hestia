@@ -2959,13 +2959,19 @@ class AutosaveTests(unittest.IsolatedAsyncioTestCase):
             "8": {"endpoint_names": {"1": "Hall"}},
             "9": {"endpoint_exclude": {"2": True}},
             "10": {"name": "Single"},
+            "12": {"multi_channel": True},
             "klima": {"assistant": True},
             "bad": {"endpoint_names": {"1": "Skip"}},
         }
         rt.state.gang[11] = {}  # empty gang map is ignored
+        with mock.patch("hestia.store_sql.load_device_state", return_value=None):
+            proxy.seed_device_state(rt)
+        self.assertNotIn("channels", rt.registry.nodes["12"])  # without a cache, its channel may just be forgotten
         with mock.patch("hestia.store_sql.load_device_state",
                         return_value={"switches": {"14": True}, "gang": {"7": {"1": False}}}):
             proxy.seed_device_state(rt)
+        # Only an administrator's mark leaves no other trace, and it means both channels.
+        self.assertEqual({key for key, entry in rt.registry.nodes.items() if entry.get("channels") == 2}, {"12"})
         self.assertEqual(rt.state.switches, {14: True})
         self.assertEqual(rt.state.gang, {7: {1: False}, 11: {}})
         self.assertTrue(rt.registry.nodes["7"]["multi_channel"])
@@ -3629,7 +3635,7 @@ class DiscoveryChangedHookTests(unittest.IsolatedAsyncioTestCase):
         tmp = Path(tempfile.mkdtemp())
         try:
             rt = proxy.ProxyRuntime(registry=proxy.Registry(tmp / "r.json"))
-            rt.registry.set_multi_channel(7, True)
+            rt.registry.set_multi_channel(7, True, both=True)
             rt.registry.set_user(7, exclude_from_all=True)
             rt.sessions.append(make_session(rt))
             await proxy.process_control_op(rt, {"op": "switch", "node": 7, "endpoint": 1, "on": True})
