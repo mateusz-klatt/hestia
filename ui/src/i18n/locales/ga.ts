@@ -1604,7 +1604,7 @@ const messages: Partial<Messages> = {
   "budget.money.afterCards": "An t-iarmhéid reatha tar éis fiachas cártaí a bhaint",
   "budget.money.nextMonthIncomePending": "Tá sonraí iomlána ag teastáil chun ioncam na míosa seo chugainn a bhaint den iarmhéid seo.",
   "budget.money.forLater": "Ioncam don chéad mhí eile",
-  "budget.money.leftWithoutLater": "{amount} gan ioncam na chéad mhíosa eile",
+  "budget.money.leftWithoutLater": "{amount} gan ioncam na chéad mhíosa eile a áireamh",
   "budget.money.leftNote": "Is é an méid atá fágtha ná na cuntais reatha lúide fiachas cártaí agus ioncam a tháinig isteach cheana don chéad mhí eile. Áirítear airgead ó mhíonna roimhe seo ann. Ní mór caiteachas go deireadh na míosa a íoc as fós.",
   "budget.money.whose": "Cé leis an cuntas",
   "budget.money.joint": "Comhchuntas",

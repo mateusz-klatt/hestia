@@ -1602,7 +1602,7 @@ const messages: Partial<Messages> = {
   "budget.money.afterCards": "Saldo atual após descontar a dívida dos cartões",
   "budget.money.nextMonthIncomePending": "São necessários dados completos para descontar deste saldo as receitas do próximo mês.",
   "budget.money.forLater": "Receitas para o próximo mês",
-  "budget.money.leftWithoutLater": "{amount} sem as receitas do próximo mês",
+  "budget.money.leftWithoutLater": "{amount} sem contar as receitas do próximo mês",
   "budget.money.leftNote": "O que resta corresponde às contas correntes menos a dívida nos cartões e as receitas que já entraram para o próximo mês. Inclui dinheiro de meses anteriores. As despesas até o fim do mês ainda precisam sair daqui.",
   "budget.money.whose": "De quem é a conta",
   "budget.money.joint": "Conjunta",
