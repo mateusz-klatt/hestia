@@ -36,16 +36,16 @@ TWO_KINDS = month_budget.MonthBudgetSettings(income_category_ids=("cat-gift", "c
 SALARY, EARLY = "2026-11-27", "2026-12-23"
 
 
-def annotated(chosen=None, stale=False):
-    return {"version": 1 if chosen or stale else 0, "mode": "auto", "category_id": None, "kind": "auto",
-            "stale": stale, "label": None, "budget_period": chosen}
+def annotated(chosen=None, stale=False, label=None):
+    return {"version": 1 if chosen or stale or label else 0, "mode": "auto", "category_id": None, "kind": "auto",
+            "stale": stale, "label": label, "budget_period": chosen}
 
 
 def paid(day, amount="8000", payer="Synthetic Employer", *, account="daily", chosen=None, stale=False,
-         category="cat-salary", kind="income"):
-    """A booked income. ``chosen`` is the month that the owner picked for it."""
+         category="cat-salary", kind="income", label=None):
+    """A booked income. ``chosen`` is the month that the owner picked for it, ``label`` marks it as one-off."""
     return _tx(account, f"{payer}-{day}-{amount}", amount=amount, direction="CRDT", booking_date=day, kind=kind,
-               category_id=category, metadata={"debtor_name": payer}, annotation=annotated(chosen, stale),
+               category_id=category, metadata={"debtor_name": payer}, annotation=annotated(chosen, stale, label),
                observed_at=at("2026-09-01"))
 
 
@@ -119,6 +119,70 @@ class ExpectedIncomeTests(IncomeMonthCase):
         self.assertEqual(self.expected(other, moved, today="2027-02-01"), ("8000", [("8000", "2027-01-26")]))
         late = paid("2026-12-27", chosen="2026-12")
         self.assertEqual(self.expected(late, today="2027-01-03"), ("8000", [("8000", "2027-01-25")]))
+
+
+class CompleteIncomeTests(IncomeMonthCase):
+    """Whether January's income is complete on the 5th (#768). The salary for it came on 28 December."""
+    NOW = paid("2026-12-28")
+    OFFICE = "Synthetic Office"
+
+    def check(self, cases):
+        for name, rows, expected in cases:
+            with self.subTest(name):
+                found = self.evaluate(*rows, today="2027-01-05")["expected_income"]
+                self.assertEqual((found["status"], found["total"]), expected)
+
+    def test_an_extra_payment_leaves_nothing_open(self):
+        second = (paid("2026-11-10", "1500"), paid("2026-12-10", "1500"))
+        self.check((name, rows, ("none", "0")) for name, rows in (
+            ("an extra payment last month", (*USUAL, paid("2026-12-10", "1500"), self.NOW)),
+            ("an extra payment this month", (*USUAL, self.NOW, paid("2027-01-04", "1500"))),
+            ("the salary again and another payer", (*USUAL, self.NOW, paid("2027-01-04", "1500", self.OFFICE))),
+            ("the salary again and no payer's name", (*USUAL, self.NOW, paid("2027-01-04", "1500", None))),
+            ("the salary again and another account", (*USUAL, self.NOW, paid("2027-01-04", "1500", account="joint"))),
+            ("two payments every month, both are here", (*USUAL, *second, self.NOW, paid("2027-01-04", "1500"))),
+        ))
+
+    def test_a_payment_that_may_be_missing_keeps_the_warning(self):
+        two = (*USUAL, paid("2026-11-10", "1500"), paid("2026-12-10", "1500"))
+        elsewhere = (paid(SALARY), paid(SALARY, "3000", account="joint"), paid("2026-12-28", account="savings"))
+        self.check((
+            ("one of two regular payments", (*two, self.NOW), ("partial", None)),
+            ("one of two, without an older month", (*two[1:2], *two[3:], self.NOW), ("partial", None)),
+            ("none of two", two, ("partial", "9500")),
+            ("one payment instead of two accounts", elsewhere, ("partial", None)),
+            ("only another payer", (*USUAL, paid("2026-12-28", payer=self.OFFICE)), ("partial", None)),
+            ("nobody's name is known", (paid(SALARY, payer=None),), ("partial", "8000")),
+        ))
+
+    def test_the_other_payers_are_judged_on_their_own(self):
+        # The employer's extra payment is settled. The office paid twice each month and only once now.
+        office = [paid(day, "900", self.OFFICE) for day in ("2026-10-29", "2026-11-12", "2026-11-28", "2026-12-12")]
+        extra = (*USUAL, paid("2026-12-10", "1500"), self.NOW)
+        self.check((
+            ("the office has paid nothing", (*extra, *office), ("partial", None)),
+            ("the office has paid once", (*extra, *office, paid("2026-12-29", "900", self.OFFICE)), ("partial", None)),
+            ("the office paid once before, and not yet now", (*extra, office[2]), ("estimated", "900")),
+        ))
+
+    def test_a_salary_that_came_early_keeps_the_warning(self):
+        # Two salaries in December's window. In December nothing is open, in January both seem to be missing.
+        for today, total in (("2026-12-24", None), ("2027-01-05", "16000")):
+            with self.subTest(today):
+                found = self.evaluate(*USUAL, paid(EARLY), today=today)["expected_income"]
+                self.assertEqual((found["status"], found["total"]), ("partial", total))
+
+    def test_a_one_off_payment_says_nothing_about_the_next_month(self):
+        def bonus(day, **options):
+            return paid(day, "1500", label="Synthetic bonus", **options)
+
+        self.check((
+            ("last month, and the salary is here", (*USUAL, bonus("2026-12-10"), self.NOW), ("none", "0")),
+            ("last month, and the salary isn't here", (*USUAL, bonus("2026-12-10")), ("estimated", "8000")),
+            ("this month, and the salary isn't here", (*USUAL, bonus("2027-01-04")), ("estimated", "8000")),
+            ("another payer's", (*USUAL, bonus("2026-12-10", payer=self.OFFICE), self.NOW), ("none", "0")),
+            ("only a one-off payment so far", (bonus("2026-12-10"),), ("unavailable", None)),
+        ))
 
 
 class SuggestionTests(IncomeMonthCase):
