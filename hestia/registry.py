@@ -56,6 +56,15 @@ def _set_type(entry, dtype) -> None:
         entry.pop("assistant", None)
 
 
+def with_marked_channels(entry: dict, known: set) -> set:
+    """The ``known`` channels of a device and those that its marks add. An administrator's 2-channel switch always has
+    both: the echo of a command makes only its own channel known, and the other one must not disappear because of that.
+    Without that, ``multi_channel`` only says that the device is addressed by channel. It stands for both as long as
+    none is known, and then never adds one that nobody has heard of or set up."""
+    both = entry.get("channels") == 2 or (not known and entry.get("multi_channel") is True)
+    return known | {1, 2} if both else known
+
+
 def assistant_allowed(registry, key) -> bool:
     """Whether an admin allowed assistants to control the device (a node id, or :data:`KLIMA_KEY`). The mark alone:
     whether the device may be controlled right now is for :func:`hestia.proxy.assistant_targets`."""
@@ -68,15 +77,6 @@ def is_multi_channel(registry, key) -> bool:
         return False
     nodes = getattr(registry, "nodes", None) or {}
     return nodes.get(_key(key), {}).get("multi_channel") is True
-
-
-def with_marked_channels(entry: dict, known: set) -> set:
-    """The ``known`` channels of a device and those that its marks add. An administrator's 2-channel switch always has
-    both: the echo of a command makes only its own channel known, and the other one must not disappear because of that.
-    Without that, ``multi_channel`` only says that the device is addressed by channel. It stands for both as long as
-    none is known, and then never adds one that nobody has heard of or set up."""
-    both = entry.get("channels") == 2 or (not known and entry.get("multi_channel") is True)
-    return known | {1, 2} if both else known
 
 
 def _user_edit_is_noop(*, name, room, dtype, exclude_from_all, ep) -> bool:
