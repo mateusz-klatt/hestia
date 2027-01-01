@@ -254,7 +254,8 @@ class MonthForecast:
         self._since = (self._today - timedelta(days=_HISTORY_DAYS)).isoformat()
         self._older_since = (self._today - timedelta(days=LARGE_HISTORY_DAYS)).isoformat()
         self._booked: list[_Booked] = []
-        self._older: list[_Booked] = []  # Earlier debits. Only the limit for large purchases looks at them.
+        # Earlier debits, only for the limit for large purchases and for series that changed their account.
+        self._older: list[_Booked] = []
         self._first_day: str | None = None
 
     def observe(self, row: Mapping, *, direction: str, kind: str, category_id: str | None, amount: str,
@@ -378,7 +379,7 @@ class MonthForecast:
     # Recurring payments
 
     def _recurring_due(self, series, covered, rows) -> Iterator[_Due]:
-        by_name = {self._currency: _by_name(item for item in self._booked if item.kind == "expense")}
+        by_name = {self._currency: _by_name(item for item in self._history() if item.kind == "expense")}
         projected = [(active, self._payments(active.hint)) for active in series
                      if not active.hint.matching_only and active.key not in covered]
         moved_all = _moved_by_series([(active.hint, payments[-1].day) for active, payments in projected],
@@ -797,7 +798,8 @@ def _moved_by_series(entries: Sequence[tuple[recurring.RecurringHint, str]],
             day, item_amount = date.fromisoformat(item.day), Fraction(item.amount)
             matching = [
                 index for index in indices
-                if item.key[0] not in entries[index][0].account_ids
+                # A series that has moved can also return to its first account.
+                if (found[index] or item.key[0] not in entries[index][0].account_ids)
                 and (recurring.MIN_GAP_DAYS if found[index] else 1)
                 <= (day - previous[index]).days <= commitments.LAPSED_AFTER_DAYS
                 and (entries[index][0].label_source == "description"

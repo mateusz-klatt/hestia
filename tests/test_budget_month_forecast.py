@@ -603,6 +603,29 @@ class RecurringTests(ForecastCase):
                 self.assertEqual(self.due(result), [("Gym", "310", "2026-11-28")])
                 self.assertEqual(result["everyday"]["spent"], "2500")
 
+    def test_a_series_that_returns_to_its_first_account_counts_once(self):
+        gym, hint = series("Gym", "300", "2026-07-28", "2026-08-28", "2026-09-28")
+        away = tx("away", "300", "2026-10-28", account="acc-b", name="Gym")
+        back = tx("back", "310", "2026-11-28", name="Gym")
+        rows = (*BASE, *EVERYDAY, *gym)
+        result = self.forecast(*rows, away, back, hints=[hint], today="2026-11-29")
+        self.assertEqual((self.due(result), result["everyday"]["spent"]), ([], "2500"))
+        result = self.forecast(*rows, away, back, hints=[hint], today="2026-12-10")
+        self.assertEqual(self.due(result), [("Gym", "310", "2026-12-28")])
+        # Without a payment from another account in between, the first account's own series decides.
+        result = self.forecast(*rows, tx("late", "300", "2026-10-28", name="Gym"), hints=[hint], today="2026-10-29")
+        self.assertEqual(self.due(result), [("Gym", "300", "2026-10-28")])
+
+    def test_a_series_that_keeps_changing_its_account_is_due_once(self):
+        # Only the first three payments make a series. All later ones go on with it, also those of over 90 days ago.
+        gym, hint = series("Gym", "300", "2026-06-20", "2026-07-20", "2026-08-20")
+        later = [tx(f"gym-{day}", "300", day, account=name, name="Gym") for day, name in (
+            ("2026-09-20", "acc-b"), ("2026-10-20", "acc-a"), ("2026-11-20", "acc-a"), ("2026-12-20", "acc-b"))]
+        for today, due in (("2026-12-27", []), ("2027-01-10", [("Gym", "300", "2027-01-20")])):
+            with self.subTest(today=today):
+                result = self.forecast(*BASE, *gym, *later, tx("food", "600", "2026-12-15"), hints=[hint], today=today)
+                self.assertEqual((self.due(result), result["everyday"]["spent"]), (due, "600"))
+
     def test_a_moved_series_ends_like_any_other(self):
         gym, hint = series("Gym", "300", "2026-07-28", "2026-08-28", "2026-09-28")
         first = tx("first-moved", "300", "2026-10-28", account="acc-b", name="Gym")
@@ -1240,6 +1263,19 @@ class StoreTests(ProjectionCase):
         views.clear_projection_cache()
         self.assertEqual(self.projected(), ([], [], []))
         self.assertEqual(self.store.forecast("owner")["summary"]["lapsed_recurring_count"], 1)
+
+    def test_a_series_that_returns_to_its_first_account_goes_on(self):
+        with self.sessions.begin() as session:
+            session.get(db.BudgetAccount, self.accounts["b"]).enabled = True
+        self.pay_from("b", "300", "2026-11-20", "Synthetic gym")
+        self.pay_from("a", "300", "2026-12-20", "Synthetic gym")
+        self.now = noon("2026-12-22")
+        views.clear_projection_cache()
+        # December is paid, so nothing is expected before 20 January.
+        self.assertEqual(self.projected(), (["2027-01-20"], ["2027-01-20"], []))
+        self.now = noon("2027-01-05")
+        due = ["2027-01-20", "2027-02-20"]
+        self.assertEqual(self.projected(), (due, due, due[:1]))
 
     def test_category_baselines_track_moved_and_unmoved_closed_series(self):
         config = json.dumps({"owner": {"category_ids": [self.categories["food"]], "history_months": 3}})
