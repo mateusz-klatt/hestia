@@ -33,6 +33,7 @@ from hestia.automations import AutomationEngine, AutomationStore, rule_vocab
 from hestia.budget import device_token, household, household_api
 from hestia.protocol import Frame, build_frame, tlv
 from tests.app_startup import quiet_startup
+from tests.test_proxy_unit import make_session
 
 
 _CONTRACT_MAJOR, _CONTRACT_MINOR, _ = (int(part) for part in api_contract.CONTRACT_VERSION.split("."))
@@ -586,6 +587,34 @@ class SceneOpsTests(unittest.TestCase):
         nodes = {"7": {"endpoint_exclude": {"2": True}, "multi_channel": True}}
         self.assertEqual(self._gang_ops(devices, nodes),
                          [{"op": "switch", "node": 7, "on": True, "endpoint": 1}])
+
+    def test_a_command_to_the_excluded_gang_hides_the_other_one_only_if_nobody_marked_the_switch(self):
+        # The real way to the gateway: the echo of the command makes the excluded gang the only one with a state.
+        other = [{"op": "switch", "node": 7, "on": False, "endpoint": 2}]
+        mark = {"op": "assistant_set", "target": 7, "multi_channel": True}
+        for marked, left in ((True, other), (False, [])):  # without a mark, nobody has said that there is a gang 2
+            rt = proxy.ProxyRuntime()
+            rt.registry.nodes["7"] = {"type": "light"}
+            rt.sessions.append(make_session(rt))
+            with self.subTest(marked=marked), mock.patch.object(proxy, "_persist", mock.AsyncMock()):
+                if marked:
+                    asyncio.run(proxy.process_control_op(rt, mark))
+                rt.registry.set_user(7, ep=1, exclude_from_all=True)
+                self.assertEqual(web._scene_ops(rt, "lights_off"), other)
+                asyncio.run(proxy.process_control_op(rt, {"op": "switch", "node": 7, "endpoint": 1, "on": True}))
+                self.assertEqual(rt.state.gang[7], {1: True})
+                self.assertEqual(web._scene_ops(rt, "lights_off"), left)
+
+    def test_a_scene_sends_nothing_to_a_gang_that_nobody_has_heard_of_or_set_up(self):
+        # Gang 2 reports, so the node is addressed by gang, and it is the excluded one.
+        rt = proxy.ProxyRuntime()
+        rt.registry.nodes["7"] = {"type": "light"}
+        rt.state.gang[7] = {2: True}
+        rt.registry.set_multi_channel(7, True)
+        self.assertEqual(proxy._known_endpoints(rt, 7, rt.registry.nodes["7"]), {2})
+        rt.registry.set_user(7, ep=2, exclude_from_all=True)
+        self.assertEqual(proxy._known_endpoints(rt, 7, rt.registry.nodes["7"]), {2})
+        self.assertEqual(web._scene_ops(rt, "lights_off"), [])
 
     def test_dimmable_light_ignores_endpoint_exclude(self):
         # A dimmer is driven by a node-level `level` op (no endpoint concept) — per-gang flags don't apply.

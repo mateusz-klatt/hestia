@@ -56,6 +56,15 @@ def _set_type(entry, dtype) -> None:
         entry.pop("assistant", None)
 
 
+def with_marked_channels(entry: dict, known: set) -> set:
+    """The ``known`` channels of a device and those that its marks add. An administrator's 2-channel switch always has
+    both: the echo of a command makes only its own channel known, and the other one must not disappear because of that.
+    Without that, ``multi_channel`` only says that the device is addressed by channel. It stands for both as long as
+    none is known, and then never adds one that nobody has heard of or set up."""
+    both = entry.get("channels") == 2 or (not known and entry.get("multi_channel") is True)
+    return known | {1, 2} if both else known
+
+
 def assistant_allowed(registry, key) -> bool:
     """Whether an admin allowed assistants to control the device (a node id, or :data:`KLIMA_KEY`). The mark alone:
     whether the device may be controlled right now is for :func:`hestia.proxy.assistant_targets`."""
@@ -265,21 +274,25 @@ class Registry:
             self._drop_empty_klima(key)
         self.dirty = True
 
-    def set_multi_channel(self, node, multi_channel: bool) -> bool:
-        """Mark or unmark a device node as having multiple channels. Returns True when the stored mark changed."""
+    def set_multi_channel(self, node, multi_channel: bool, *, both: bool = False) -> bool:
+        """Mark or unmark a device node as having multiple channels. ``both``: an administrator said that it is a
+        2-channel switch. Returns True when the stored mark changed."""
         if node == KLIMA_KEY:
             raise ValueError("klima has no channels")
         key = _key(node)
         if multi_channel:
             entry = self.nodes.setdefault(key, {"first_seen": _now()})
-            if entry.get("multi_channel") is True:
+            if entry.get("multi_channel") is True and (not both or entry.get("channels") == 2):
                 return False
             entry["multi_channel"] = True
+            if both:
+                entry["channels"] = 2
         else:
             entry = self.nodes.get(key)
             if entry is None or "multi_channel" not in entry:
                 return False
             entry.pop("multi_channel", None)
+            entry.pop("channels", None)
         self.dirty = True
         return True
 

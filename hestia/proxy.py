@@ -43,7 +43,8 @@ from . import commands, resolve
 from .automations import AutomationEngine, AutomationStore, Rule, read_present_macs, spec_version
 from .classifier import Classifier, DeviceType
 from .protocol import FLAG, FRAME_TYPES, Deframer, Frame
-from .registry import ASSISTANT_TYPES, KLIMA_KEY, Registry, _key, assistant_allowed, is_inactive, is_multi_channel
+from .registry import (ASSISTANT_TYPES, KLIMA_KEY, Registry, _key, assistant_allowed, is_inactive, is_multi_channel,
+                       with_marked_channels)
 from .rf433 import Rf433Registry
 from .state import State, _bool, _int, tlv_value
 from .tuya import TuyaDevice, TuyaError
@@ -2026,14 +2027,11 @@ async def _control_name(rt, op):
 def _known_endpoints(rt, node: int, entry: dict) -> set:
     """Every gang we know this node has: the live gang map ∪ the labelled ∪ the already-flagged
     endpoints (the same universe the scene sweep uses — a gang recorded only by a past opt-out
-    flag must not slip out of a demote), falling back to ``{1, 2}`` when the registry marks the
-    node as ``multi_channel`` before individual gangs are observed or named."""
+    flag must not slip out of a demote) ∪ those of its marks."""
     eps = {int(k) for k in rt.state.gang.get(node) or {}}
     eps |= {int(k) for k in entry.get("endpoint_names") or {}}
     eps |= {int(k) for k in entry.get("endpoint_exclude") or {}}
-    if not eps and entry.get("multi_channel") is True:
-        return {1, 2}
-    return eps
+    return with_marked_channels(entry, eps)
 
 
 async def _control_whole_home(rt, op):
@@ -2232,11 +2230,12 @@ def _check_multi_channel_change(rt, target, multi_channel: "bool | None") -> Non
             raise ValueError("multi_channel_configured")
 
 
-def _clear_empty_channel_dicts(registry, target) -> dict:
+def _clear_channel_fields(registry, target) -> dict:
     entry = registry.nodes.get(str(target))
     if entry is None:
         return {}
-    removed = {field: entry.pop(field) for field in ("endpoint_names", "endpoint_exclude") if field in entry}
+    fields = ("channels", "endpoint_names", "endpoint_exclude")
+    removed = {field: entry.pop(field) for field in fields if field in entry}
     if removed:
         registry.dirty = True
     return removed
@@ -2257,9 +2256,9 @@ def _apply_assistant_marks(rt, target, allowed, multi_channel) -> tuple:
     if allowed is not None:
         rt.registry.set_assistant(target, allowed)
     if multi_channel is True:
-        rt.registry.set_multi_channel(target, True)
+        rt.registry.set_multi_channel(target, True, both=True)
     elif multi_channel is False:
-        removed = _clear_empty_channel_dicts(rt.registry, target)
+        removed = _clear_channel_fields(rt.registry, target)
         rt.registry.set_multi_channel(target, False)
     return prior_allowed, prior_multi, removed
 

@@ -77,9 +77,17 @@ class RegistryTests(unittest.TestCase):
         registry.dirty = False
         self.assertFalse(registry.set_multi_channel(5, True))
         self.assertFalse(registry.dirty)
+        self.assertNotIn("channels", registry.nodes["5"])
+        for changed in (True, False):  # an administrator says so later, and then again
+            self.assertIs(registry.set_multi_channel(5, True, both=True), changed)
+            self.assertIs(registry.dirty, changed)
+            self.assertEqual(registry.nodes["5"]["channels"], 2)
+            registry.dirty = False
+        self.assertFalse(registry.set_multi_channel(5, True))
         self.assertTrue(registry.set_multi_channel(5, False))
         self.assertTrue(registry.dirty)
         self.assertFalse(is_multi_channel(registry, 5))
+        self.assertEqual(registry.nodes["5"], {"name": "Synthetic lamp"})
         registry.dirty = False
         self.assertFalse(registry.set_multi_channel(5, False))
         self.assertFalse(registry.dirty)
@@ -142,6 +150,7 @@ class MarkTests(unittest.IsolatedAsyncioTestCase):
             self.rt, {"op": "assistant_set", "target": 5, "multi_channel": True}), {"ok": True})
         self.assertEqual(proxy.assistant_multi_channel_targets(self.rt), {5: True, 6: False})
         self.assertTrue(is_multi_channel(Registry.load(self.tmp / "r.json"), 5))
+        self.assertEqual(Registry.load(self.tmp / "r.json").nodes["5"]["channels"], 2)
         # Active channel labels or whole-home gang exclusions block clearing multi_channel.
         self.rt.registry.nodes["5"]["endpoint_names"] = {"1": "Synthetic left"}
         with self.assertRaisesRegex(ValueError, "multi_channel_configured"):
@@ -157,6 +166,7 @@ class MarkTests(unittest.IsolatedAsyncioTestCase):
             failed = await proxy.process_control_op(self.rt, {"op": "assistant_set", "target": 5, "multi_channel": False})
             self.assertFalse(failed["ok"])
         self.assertTrue(is_multi_channel(self.rt.registry, 5))
+        self.assertEqual(self.rt.registry.nodes["5"]["channels"], 2)
         self.assertEqual(self.rt.registry.nodes["5"]["endpoint_names"], {"1": ""})
         self.assertEqual(self.rt.registry.nodes["5"]["endpoint_exclude"], {"2": False})
         self.assertEqual(self.rt.state.gang[5], {1: True})
