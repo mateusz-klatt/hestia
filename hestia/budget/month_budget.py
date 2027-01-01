@@ -1367,8 +1367,7 @@ def _evaluate_monthly_budget_core(
                              report_date=report_date)
         # A payment that may still turn out to be a transfer makes the savings figure uncertain, like its own month.
         if (savings_runway is not None
-                and savings_runway.observe(row, direction=direction, kind=kind, category_id=cat_id, amount=amount,
-                                           report_date=report_date)
+                and savings_runway.observe(direction=direction, kind=kind, amount=amount, report_date=report_date)
                 and _has_unresolved_transfer_evidence(
                     row, counterpart_outside_horizon=counterpart_outside,
                     other_identities=other_owned.get(acct_id, frozenset()),

@@ -47,11 +47,9 @@ class SavingsRunway:
         self._reaches_back = False
         self._undecided = False
 
-    def observe(self, row: Mapping, *, direction: str, kind: str, category_id: str | None, amount: str,
-                report_date: str) -> bool:
+    def observe(self, *, direction: str, kind: str, amount: str, report_date: str) -> bool:
         """Note one booked row, with the kind and the date the month evaluation uses for it.
 
-        Every observer of the evaluation gets the same arguments. This one needs neither ``row`` nor ``category_id``.
         The answer is whether the row changes the spending of the three months: an expense or a refund in them, with
         an amount above zero.
         """

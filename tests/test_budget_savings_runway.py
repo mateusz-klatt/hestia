@@ -48,7 +48,7 @@ def unknown(identifier="save", **changes):
 
 
 def observe(subject, amount, day, direction="DBIT", kind="expense"):
-    return subject.observe({}, direction=direction, kind=kind, category_id=None, amount=amount, report_date=day)
+    return subject.observe(direction=direction, kind=kind, amount=amount, report_date=day)
 
 
 class RunwayCase(unittest.TestCase):
