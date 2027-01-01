@@ -1255,6 +1255,7 @@ def _evaluate_monthly_budget_core(
     forecast=None,
     month_result=None,
     include_income_suggestions: bool = False,
+    savings_runway=None,
 ) -> tuple[dict, dict | None]:
     requested_period, target_currency = validate_monthly_budget_query(period, currency)
     evaluation_date, current_month = warsaw_date(evaluated_at)
@@ -1364,6 +1365,15 @@ def _evaluate_monthly_budget_core(
         for observer in observers:
             observer.observe(row, direction=direction, kind=kind, category_id=cat_id, amount=amount,
                              report_date=report_date)
+        # A payment that may still turn out to be a transfer makes the savings figure uncertain, like its own month.
+        if (savings_runway is not None
+                and savings_runway.observe(row, direction=direction, kind=kind, category_id=cat_id, amount=amount,
+                                           report_date=report_date)
+                and _has_unresolved_transfer_evidence(
+                    row, counterpart_outside_horizon=counterpart_outside,
+                    other_identities=other_owned.get(acct_id, frozenset()),
+                    unresolved_bank_repayment=unresolved_bank_repayment)):
+            savings_runway.to_review()
 
         cal_period = report_date[:7]
         cal_bucket = buckets.get(cal_period)
@@ -1599,6 +1609,9 @@ def _evaluate_monthly_budget_core(
         budget_wire["month_result"] = month_result.evaluate(
             start_budget=ended_budget, spent=ended_spent, to_review=ended.is_provisional(scan_limited),
             read_times=read_times, spare=savings.get("spare"))
+    if savings_runway is not None:
+        budget_wire["savings_runway"] = savings_runway.evaluate(
+            stale=stale_selected_accounts > 0, scan_limited=scan_limited)
     if household_daily:
         points = _build_daily_series(start, cutoff, ordinary_by_date, adj_exp_dates, adj_ref_dates)
         if points[-1]["cumulative_spent"] != spent:
@@ -1672,6 +1685,7 @@ def evaluate_monthly_budget(
     forecast=None,
     month_result=None,
     include_income_suggestions: bool = False,
+    savings_runway=None,
 ) -> dict:
     """Pure single-snapshot evaluation for ``GET /api/budget/analytics/monthly-budget``.
 
@@ -1679,6 +1693,7 @@ def evaluate_monthly_budget(
     serializer. The owner response omits it. The flag does not change any public field.
     ``forecast`` is a :class:`month_forecast.MonthForecast`. It adds the month-end forecast of the current month.
     ``month_result`` is a :class:`month_result.MonthResult`. It adds the ended month's result and the savings transfers.
+    ``savings_runway`` is a :class:`savings_runway.SavingsRunway`. It adds how many months the savings cover.
     """
     budget, _ = _evaluate_monthly_budget_core(
         period=period, currency=currency, evaluated_at=evaluated_at, transactions=transactions,
@@ -1691,7 +1706,7 @@ def evaluate_monthly_budget(
         mortgage_debit_evidence=mortgage_debit_evidence,
         include_expected_rent_pass_through=include_expected_rent_pass_through,
         closed_accounts=closed_accounts, forecast=forecast, month_result=month_result,
-        include_income_suggestions=include_income_suggestions,
+        include_income_suggestions=include_income_suggestions, savings_runway=savings_runway,
     )
     return budget
 
@@ -1723,6 +1738,7 @@ def evaluate_monthly_budget_charts(
     forecast=None,
     month_result=None,
     include_income_suggestions: bool = False,
+    savings_runway=None,
 ) -> dict:
     """Pure single-snapshot evaluation for ``GET /api/budget/analytics/monthly-budget/charts``."""
     if type(history) is not int or history not in ALLOWED_HISTORY_MONTHS:
@@ -1737,6 +1753,6 @@ def evaluate_monthly_budget_charts(
         mortgage_debit_evidence=mortgage_debit_evidence,
         include_expected_rent_pass_through=include_expected_rent_pass_through,
         closed_accounts=closed_accounts, forecast=forecast, month_result=month_result,
-        include_income_suggestions=include_income_suggestions,
+        include_income_suggestions=include_income_suggestions, savings_runway=savings_runway,
     )
     return {"budget": budget, "series": series}

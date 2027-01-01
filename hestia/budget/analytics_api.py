@@ -452,6 +452,8 @@ def register(app, read_json_body, *, auth_enabled, session_secret):
                         query["include_allowance"] = True
                     if version >= api_contract.LIQUIDITY_VERSION:
                         query["include_liquidity"] = True
+                    if version >= api_contract.SAVINGS_RUNWAY_VERSION:
+                        query["include_savings_runway"] = True
                 elif operation in ("mortgages", "forecast"):
                     query = {**query, "include_match_references": version >= _MORTGAGE_REFERENCES_VERSION}
                     if operation == "mortgages":

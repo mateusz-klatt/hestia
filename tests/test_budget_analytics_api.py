@@ -714,6 +714,10 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
             account = session.get(db.BudgetAccount, self.alice_id)
             account.kind, account.kind_confirmed_at = "current", now
             account.balances_json = json.dumps([balance("ITAV", "1000"), balance("ITBD", "1000")])
+            saved = session.get(db.BudgetAccount, self.credit_id)
+            saved.kind, saved.kind_confirmed_at = "savings", now
+            saved.balances_json = json.dumps([balance("ITAV", "6000")])
+            session.merge(db.BudgetComponent(account_id=saved.id, operation="balances", last_success=now - 3600))
         with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: cfg}), \
                 mock.patch.object(analytics_views.BudgetAnalyticsViews, "_now", return_value=now):
             for operation in ("monthly-budget", "monthly-budget/charts"):
@@ -725,6 +729,7 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
                     (api_contract.LEFT_OUT_VERSION_LABEL, True, True),
                     (api_contract.ALLOWANCE_VERSION_LABEL, True, True),
                     (api_contract.LIQUIDITY_VERSION_LABEL, True, True),
+                    (api_contract.SAVINGS_RUNWAY_VERSION_LABEL, True, True),
                 ):
                     with self.subTest(operation=operation, version=version):
                         negotiated = {} if version is None else {header: version}
@@ -734,7 +739,15 @@ class BudgetAnalyticsAPITests(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual("forecast" in budget, present)
                         self.assertEqual({"month_result", "savings_transfers"} & set(budget),
                                          {"month_result", "savings_transfers"} if with_result else set())
-                        liquidity = version == api_contract.LIQUIDITY_VERSION_LABEL
+                        runway = version == api_contract.SAVINGS_RUNWAY_VERSION_LABEL
+                        # 0.142.0: only a client that knows it gets how long the savings last. This ledger starts
+                        # in October, so it can't say what three complete months cost.
+                        self.assertEqual("savings_runway" in budget, runway)
+                        if runway:
+                            self.assertEqual(budget["savings_runway"], {
+                                "status": "no_history", "savings": "6000", "balance_date": "2026-11-15",
+                                "monthly_spending": None, "months": None, "from": "2026-08", "to": "2026-10"})
+                        liquidity = runway or version == api_contract.LIQUIDITY_VERSION_LABEL
                         allowance = liquidity or version == api_contract.ALLOWANCE_VERSION_LABEL
                         newer = allowance or version in (api_contract.INCOME_MONTH_VERSION_LABEL,
                                                          api_contract.LEFT_OUT_VERSION_LABEL)
