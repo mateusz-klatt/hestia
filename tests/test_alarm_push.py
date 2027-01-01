@@ -962,8 +962,8 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
 
     @contextmanager
     def _days(self, kind, replies):
-        """A notice, its engine, and a worker as after each start. ``at`` holds the time since the first pass and how far
-        the clock is ahead of it, and ``sent`` the token of each try."""
+        """A notice, its engine, and a worker as after each start. ``at`` holds the time since the first pass and how
+        far the clock is ahead of it, and ``sent`` the token of each try."""
         self._forget()
         self._leave_a_notice(kind)
         sent, audit, at = [], mock.Mock(), SimpleNamespace(elapsed=0, ahead=0)
