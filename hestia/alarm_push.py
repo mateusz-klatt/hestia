@@ -707,7 +707,7 @@ class PushAlarmNotifier:
             )
 
     async def _try_notice(self, engine, alert, providers, notice, *, key=None, recipients=()) -> bool:
-        """Send a notice to each phone that doesn't have it yet. It stays stored until none is left."""
+        """Send a notice to each phone that doesn't have it yet. It stays stored until none is left and one has it."""
         key = key or alert.kind
         state = self._notice_tries.get(key)
         already_cached = state is not None and state.notice == notice
@@ -739,10 +739,12 @@ class PushAlarmNotifier:
         finally:
             if not delivered:
                 await self._store_notice_progress(engine, key, state)
+        if delivered and key == alert.kind and not state.reached:
+            # Nobody gets alerts now, so it waits. The first day of tries starts when somebody does (#769).
+            state.since, state.tried = now, None
+            return False
         if delivered:
-            if key == alert.kind:
-                await asyncio.to_thread(engine.idle_notice_sent, notice, key, reached=bool(state.reached))
-            elif state.reached:
+            if state.reached:
                 await asyncio.to_thread(engine.idle_notice_sent, notice, key)
             del self._notice_tries[key]
         return delivered

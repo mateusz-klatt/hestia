@@ -1487,7 +1487,8 @@ class AlarmEngine:
         with self._factory()() as session:
             return session.scalar(select(AppMeta.value).where(AppMeta.key == _NOTICE_KEYS[target]))
 
-    def idle_notice_sent(self, notice: str, target: str = PUSH_AUTO_IDLE, *, reached: bool = True) -> None:
+    def idle_notice_sent(self, notice: str, target: str = PUSH_AUTO_IDLE) -> None:
+        """Forget a notice that has reached somebody, and that no other phone still waits for."""
         with self._factory().begin() as session:
             deleted = session.execute(
                 delete(AppMeta).where(AppMeta.key == _NOTICE_KEYS[target], AppMeta.value == notice)
@@ -1496,7 +1497,7 @@ class AlarmEngine:
                 session.execute(
                     delete(AppMeta).where(AppMeta.key.in_((_MISSING_ARMED_NOTICE_KEY, _MISSING_ARMED_MEMBERS_KEY)))
                 )
-            if target == PUSH_AUTO_STALE and reached and deleted:
+            if target == PUSH_AUTO_STALE and deleted:
                 noted_row = session.get(AppMeta, _STALE_NOTED_KEY)
                 live = set(json.loads(noted_row.value)[0].values()) if noted_row is not None else set()
                 reached_row = session.get(AppMeta, _STALE_REACHED_KEY)

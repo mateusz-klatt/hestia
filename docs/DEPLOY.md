@@ -118,6 +118,9 @@ A notice that could not be sent to every one of those phones is tried again abou
 phones it hasn't reached, until it is no longer true. After a day without success it is tried once a day, and at each
 start. The journal records the first attempt and each later one that reaches or removes a phone. A crash while a
 notice is being sent, or a provider's answer that gets lost, can repeat it.
+If none of those users gets alerts at the moment, because nobody is registered or a provider has just refused the only
+registration, the notice waits, and the next phone that registers gets it within about five minutes. The day of frequent
+tries starts then.
 
 A notice that is no longer true is dropped. It counts as told if it has reached at least one phone. If the same
 silence, or the same blocked departure, matters again later, only the phones that missed the notice get it. A phone

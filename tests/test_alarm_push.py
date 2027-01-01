@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, nullcontext
+from itertools import product
 import json
 import os
 import sqlite3
@@ -59,7 +60,7 @@ class IdleNotices:
     def idle_notice(self, target, _session=None):
         return self.notice if target == alarm.PUSH_AUTO_IDLE else self.others.get(target)
 
-    def idle_notice_sent(self, notice, target, *, reached=True):
+    def idle_notice_sent(self, notice, target):
         self.sent.append(notice)
         if target != alarm.PUSH_AUTO_IDLE:
             del self.others[target]
@@ -629,7 +630,7 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
         notifier = push.PushAlarmNotifier({"fcm": provider}, audit)
         engine = IdleNotices()
         async with self._working(notifier, engine):
-            for token, expected in ((None, True), ("bad", False), ("good", False)):
+            for token in (None, "bad", "good"):
                 with self.subTest(added=token):
                     if token is not None:
                         push.register_token("manager", registration(token, install=OTHER if token == "bad" else INSTALL))
@@ -639,7 +640,7 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
                     notifier.notify_auto_idle()
                     await until(lambda: audit.called)
                     await asyncio.sleep(0.05)
-                    self.assertEqual(engine.sent, [notice] * expected)
+                    self.assertEqual(engine.sent, [])
             push.unregister_install("manager", OTHER)
             engine.notice, engine.sent = "notice", []
             audit.reset_mock()
@@ -956,6 +957,75 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
                 await home.report("away", after=60)
                 self.assertEqual(home.got.count(("first", kind)), 1)
                 await home.stop()
+
+    async def test_a_notice_waits_while_nobody_gets_alerts(self):
+        """Nobody has registered, or the provider has just refused the only registration (#769)."""
+        day = 86400
+        for alert, refused in product(push_providers.NOTICES, (False, True)):
+            with self.subTest(alert.kind, refused=refused):
+                self._forget()
+                self._leave_a_notice(alert.kind)
+                replies, sent, at = {"old": REJECTED, "new": 403}, [], SimpleNamespace(elapsed=0)
+                if refused:
+                    push.register_token("manager", registration("old"))
+
+                async def send(destination, _alert):
+                    sent.append(destination.token)
+                    if replies[destination.token] == REJECTED:
+                        return push_providers.ProviderResponse(404, revoke=True)
+                    return push_providers.ProviderResponse(replies[destination.token])
+
+                audit, engine = mock.Mock(), alarm.AlarmEngine()
+                notifier = push.PushAlarmNotifier({"fcm": SimpleNamespace(send=send)}, audit,
+                                                  clock=lambda: NOW + at.elapsed)
+                with mock.patch.object(push, "_monotonic", lambda: at.elapsed):
+                    for at.elapsed in (0, 300, 600, 3 * day):
+                        await self._tell(notifier, engine)
+                    self.assertEqual(sent, ["old"] * refused)
+                    self.assertIsNotNone(engine.idle_notice(alert.kind))
+                    # Somebody registers three days later. A try that fails then starts a whole day of tries.
+                    push.register_token("manager", registration("new"))
+                    for at.elapsed, count in ((3 * day + 300, 1), (4 * day - 1, 2), (4 * day + 300, 2)):
+                        await self._tell(notifier, engine)
+                        self.assertEqual(sent.count("new"), count)
+                    replies["new"], at.elapsed = 200, 5 * day
+                    await self._tell(notifier, engine)
+                self.assertEqual(sent.count("new"), 3)
+                self.assertIsNone(engine.idle_notice(alert.kind))
+                self.assertEqual(audit.call_args_list, [  # once, although nobody got it at any of the passes
+                    mock.call(alert.kind, sent=0, failed=int(refused), revoked=int(refused)),
+                    mock.call(alert.kind, sent=1, failed=0, revoked=0)])
+
+    async def test_a_manager_who_signs_in_again_is_told_of_the_silence(self):
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                home = await self._household()
+                self._forget()  # the only manager signs out of both phones
+                await home.report("home", after=86401)
+                await home.report("away")
+                self.assertIsNotNone(home.engine.idle_notice("auto_stale"))
+                if restart:
+                    await home.restart()
+                push.register_token("manager", registration("first"))
+                await home.settle()
+                self.assertEqual(home.got, [("first", "auto_stale")])
+                self.assertIsNone(home.engine.idle_notice("auto_stale"))
+                for state in ("home", "away"):  # one for each silence
+                    await home.report(state, after=60)
+                self.assertEqual(home.got, [("first", "auto_stale")])
+                await home.stop()
+
+    async def test_a_waiting_notice_is_dropped_when_it_is_no_longer_true(self):
+        home = await self._household()
+        self._forget()
+        await home.report("home", after=86401)
+        await home.report("away")
+        await home.report("home", after=60)
+        push.register_token("manager", registration("first"))
+        await home.settle()
+        self.assertEqual(home.got, [])
+        await home.report("away", after=60)  # the same silence matters again, and nobody knows of it yet
+        self.assertEqual(home.got, [("first", "auto_stale")])
 
     async def test_a_notice_whose_situation_ends_during_its_delivery_counts_as_told(self):
         for kind in ("auto_stale", "auto_blocked"):
