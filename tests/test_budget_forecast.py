@@ -806,7 +806,9 @@ class BudgetForecastTests(unittest.TestCase):
             ),
             {},
         )
-        other_account_insurance = [replace(posted_insurance[0], account_ids=("other",))]
+        other_account_insurance = [replace(
+            posted_insurance[0], account_ids=("other",),
+            evidence=tuple(replace(item, account_id="other") for item in posted_insurance[0].evidence))]
         self.assertEqual(
             forecast.schedule_evidence_paid_months(
                 owner="test-owner", evaluation_date="2026-11-21", account_timestamps=lapsed_ts,
@@ -827,6 +829,37 @@ class BudgetForecastTests(unittest.TestCase):
             ),
             {},
         )
+
+    def test_linked_series_that_follow_each_other_are_one_payer(self):
+        first, second = "TESTLN1111", "TESTLN2222"
+        schedule = _schedule("mtg", start_date="2026-04-01", due_day=5, amount="900",
+                             match_references=[_match_reference(first), _match_reference(second)])
+        today = "2026-11-07"
+        fresh, unread = (_stamp(today), None), (_stamp("2026-06-07"), None)
+
+        def observed(reference, *months, account="source"):
+            hint, = _observed_hints([f"2026-{month:02d}-05" for month in months], amount="900",
+                                    description=f"RATA KREDYTU NR {reference}", entry_prefix=reference)
+            return replace(hint, account_ids=(account,),
+                           evidence=tuple(replace(item, account_id=account) for item in hint.evidence))
+
+        def paid(*hints, **timestamps):
+            months = forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date=today, schedules=[schedule], hints=hints,
+                account_timestamps={"source": fresh, "other": fresh, **timestamps}, reference_secret=_REFERENCE_SECRET)
+            return [int(month[5:]) for month in sorted(months.get("mtg", ()))]
+
+        before, after = observed(first, 4, 5, 6), observed(second, 8, 9, 10, 11, account="other")
+        self.assertEqual(paid(before, after), [4, 5, 6, 8, 9, 10, 11])
+        self.assertEqual(paid(after, before), [4, 5, 6, 8, 9, 10, 11])
+        # A month without a payment splits the series of one account, too.
+        self.assertEqual(paid(before, observed(first, 8, 9, 10)), [4, 5, 6, 8, 9, 10])
+        # Only the account that pays now has to be read.
+        self.assertEqual(paid(before, after, source=unread), [4, 5, 6, 8, 9, 10, 11])
+        self.assertEqual(paid(before, after, other=unread), [])
+        # Both accounts can have paid in the month of the move. Two months at the same time can be two loans.
+        self.assertEqual(paid(before, observed(second, 6, 7, 8, account="other")), [4, 5, 6, 7, 8])
+        self.assertEqual(paid(before, observed(second, 5, 6, 7, account="other")), [])
 
     def test_links_keep_same_day_loans_separate_and_also_cover_insurance(self):
         first, second, insurance = "TESTLN1234", "TESTLN5678", "INSURANCE3456"

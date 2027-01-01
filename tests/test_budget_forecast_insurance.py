@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from hestia.budget import forecast
 from hestia.budget.loan_references import MAX_MATCH_REFERENCES
+from hestia.budget.recurring import RecurringOccurrence
 from tests.test_budget_forecast import _forecast, _hint, _match_reference, _schedule, _stamp
 
 
@@ -319,6 +320,35 @@ class ForecastLoanInsuranceTests(unittest.TestCase):
         self.assertEqual(result["deduplications"], [])
         self.assertCountEqual([(row["source"], row["amount"]) for row in result["months"][0]["items"]],
                               [("mortgage", "100"), ("recurring", "80"), ("recurring", "20")])
+
+    def test_an_instalment_and_its_insurance_belong_together_after_one_of_them_has_moved(self):
+        references = ("91000001", "92000001", "92000002")
+        linked = _schedule("loan", label="Rata", amount="100",
+                           match_references=[_match_reference(reference) for reference in references])
+        paired = _schedule("loan", label="Rata + ubezpieczenie", amount="100")
+
+        def paid_from(label, amount, *accounts):
+            return _hint(label, amount=amount, account_ids=accounts[-1:], evidence=tuple(
+                RecurringOccurrence(account, f"{label}-{index}", f"2026-{index + 8:02d}-15", "f" * 64)
+                for index, account in enumerate(accounts)))
+
+        def sources(schedule, *hints):
+            result = _forecast(schedules=[schedule], hints=hints, months=1,
+                               account_timestamps={name: (_stamp("2026-11-22"), None) for name in ("old", "new", "other")})
+            return [item["source"] for item in result["months"][0]["items"]]
+
+        instalment = paid_from(f"RATA KREDYTU NR {references[0]}", "80", "old", "old", "new")
+        old, new, other = (paid_from(f"SKŁADKA BEZP KREDYT {references[index]}", "20", account)
+                           for index, account in ((1, "old"), (2, "new"), (1, "other")))
+        for schedule in (linked, paired):
+            with self.subTest(schedule=schedule.label):
+                self.assertEqual(sources(schedule, instalment, old), ["mortgage"])
+                self.assertEqual(sources(schedule, instalment, new), ["mortgage"])
+                self.assertIn("recurring", sources(schedule, instalment, other))
+        # Two insurances on two accounts have only the instalment in common.
+        for hints in ((old, instalment, new), (new, old, instalment)):
+            self.assertEqual(sources(linked, *hints), ["mortgage"])
+        self.assertIn("recurring", sources(linked, old, new))
 
     def test_exact_reference_does_not_absorb_multiple_installments(self):
         reference = "91000001"

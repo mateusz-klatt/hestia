@@ -25,7 +25,7 @@ from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from fractions import Fraction
 from functools import cache, cached_property
-from itertools import combinations, pairwise
+from itertools import combinations, pairwise, takewhile
 
 from . import analytics_core as core
 from . import forecast as commitments
@@ -256,7 +256,8 @@ class MonthForecast:
         self._since = (self._today - timedelta(days=_HISTORY_DAYS)).isoformat()
         self._older_since = (self._today - timedelta(days=LARGE_HISTORY_DAYS)).isoformat()
         self._booked: list[_Booked] = []
-        self._older: list[_Booked] = []  # Earlier debits. Only the limit for large purchases looks at them.
+        # Earlier debits, only for the limit for large purchases and for series that changed their account.
+        self._older: list[_Booked] = []
         self._first_day: str | None = None
 
     def observe(self, row: Mapping, *, direction: str, kind: str, category_id: str | None, amount: str,
@@ -383,7 +384,7 @@ class MonthForecast:
     # Recurring payments
 
     def _recurring_due(self, series, covered, rows) -> Iterator[_Due]:
-        by_name = {self._currency: _by_name(item for item in self._booked if item.kind == "expense")}
+        by_name = {self._currency: _by_name(item for item in self._history() if item.kind == "expense")}
         projected = [(active, self._payments(active.hint)) for active in series
                      if not active.hint.matching_only and active.key not in covered]
         moved_all = _moved_by_series([(active.hint, payments[-1].day) for active, payments in projected],
@@ -395,16 +396,18 @@ class MonthForecast:
             payers = {*hint.account_ids, *(item.key[0] for item in moved)}
             if self._ended(last) or self._closed_accounts.issuperset(payers):
                 continue
-            days = [date.fromisoformat(item.day) for item in payments[-_RECENT_PAYMENTS:]]
-            for expected in self._expected_days(days):
+            for expected in self._expected_days(payments[-_RECENT_PAYMENTS:]):
                 yield _Due(expected, hint.label, moved[-1].amount if moved else active.amount, last,
                            approximate=hint.max_gap_days - hint.min_gap_days > _REGULAR_GAP_SPREAD)
 
-    def _expected_days(self, days) -> Iterator[str]:
+    def _expected_days(self, payments) -> Iterator[str]:
         """The days of this month on which a series with these last payments still has to be paid."""
-        usual = _usual_day(days)
-        cycle = _day_cycle(days, usual)
+        days = [date.fromisoformat(item.day) for item in payments]
+        cycle = _day_cycle(days, _usual_day(days))
         if cycle is None:
+            # Another account can have another usual day, so only the payments since the last move tell it.
+            since_move = takewhile(lambda item: item.account_id == payments[-1].account_id, reversed(payments))
+            usual = _usual_day(days[-sum(1 for _ in since_move):])
             # The last payment belongs to the closest usual day. That can be one of the month before or after.
             if _closest(usual, days[-1]).isoformat()[:7] < self._month:
                 yield self._in_this_month(usual)
@@ -846,6 +849,56 @@ def _by_name(items: Iterable[_Booked]) -> Mapping[str | None, list[_Booked]]:
     return result
 
 
+class _MovedSeries:
+    """A series, and the payments from other accounts that go on with it."""
+
+    def __init__(self, hint: recurring.RecurringHint, last_day: str) -> None:
+        self._hint, self._amount = hint, Fraction(hint.amount)
+        self._days = [date.fromisoformat(last_day)]
+        self.moved: list[_Booked] = []
+
+    def drift(self, item: _Booked) -> Fraction:
+        return abs(Fraction(item.amount) - self._amount)
+
+    def is_like(self, item: _Booked) -> bool:
+        return ((self._hint.label_source == "description" or item.label == self._hint.normalized_label)
+                and recurring._within_bridge_drift(Fraction(item.amount), self._amount))
+
+    def _fit(self, item: _Booked, before: date) -> tuple[bool, bool, int] | None:
+        """How well a payment follows the one on ``before``. The lowest value is best, ``None`` doesn't fit at all.
+
+        A payment on time is best, then one that isn't from the first account, then the closest one. The first account
+        may have paid for something else in the same shop, so its payment only counts on time.
+        """
+        day, returned = date.fromisoformat(item.day), item.key[0] in self._hint.account_ids
+        miss, = _misses(before.day, [day])
+        if (not recurring.MIN_GAP_DAYS <= (day - before).days <= commitments.LAPSED_AFTER_DAYS
+                or returned and miss > _MATCH_DAYS):
+            return None
+        return miss > _MATCH_DAYS, returned, miss
+
+    def goes_on_with(self, item: _Booked) -> bool:
+        if self.moved:
+            return self._fit(item, self._days[-1]) is not None
+        return (item.key[0] not in self._hint.account_ids
+                and 1 <= (date.fromisoformat(item.day) - self._days[-1]).days <= commitments.LAPSED_AFTER_DAYS)
+
+    def prefers(self, item: _Booked) -> bool:
+        """Whether a payment fits better than the last one. Where the series moved to stays the first one's choice."""
+        if len(self.moved) < 2:
+            return False
+        fit = self._fit(item, self._days[-2])
+        return fit is not None and fit < self._fit(self.moved[-1], self._days[-2])
+
+    def add(self, item: _Booked) -> None:
+        self.moved.append(item)
+        self._days.append(date.fromisoformat(item.day))
+
+    def drop_last(self) -> tuple[str, str]:
+        self._days.pop()
+        return self.moved.pop().key
+
+
 def _moved_by_series(entries: Sequence[tuple[recurring.RecurringHint, str]],
                      by_name: Mapping[str, Mapping[str | None, Sequence[_Booked]]],
                      taken: set[tuple[str, str]]) -> list[list[_Booked]]:
@@ -854,33 +907,24 @@ def _moved_by_series(entries: Sequence[tuple[recurring.RecurringHint, str]],
     Until three payments are on the new account, the old account's series still looks due, and the payment would
     count twice. ``taken`` belongs to a series already and grows with every matched payment.
     """
-    groups = defaultdict(list)
-    for index, (hint, _) in enumerate(entries):
-        groups[hint.currency, hint.normalized_label].append(index)
-    found: list[list[_Booked]] = [[] for _ in entries]
-    for (currency, name), indices in groups.items():
-        amounts = {index: Fraction(entries[index][0].amount) for index in indices}
-        previous = {index: date.fromisoformat(entries[index][1]) for index in indices}
+    every, groups = [_MovedSeries(hint, last_day) for hint, last_day in entries], defaultdict(list)
+    for (hint, _), series in zip(entries, every):
+        groups[hint.currency, hint.normalized_label].append(series)
+    for (currency, name), group in groups.items():
         for item in by_name.get(currency, {}).get(name, ()):
             if item.key in taken:
                 continue
-            day, item_amount = date.fromisoformat(item.day), Fraction(item.amount)
-            matching = [
-                index for index in indices
-                if item.key[0] not in entries[index][0].account_ids
-                and (recurring.MIN_GAP_DAYS if found[index] else 1)
-                <= (day - previous[index]).days <= commitments.LAPSED_AFTER_DAYS
-                and (entries[index][0].label_source == "description"
-                     or item.label == entries[index][0].normalized_label)
-                and recurring._within_bridge_drift(item_amount, amounts[index])
-            ]
-            if not matching:
-                continue
-            chosen = min(matching, key=lambda index: abs(item_amount - amounts[index]))
-            found[chosen].append(item)
-            previous[chosen] = day
+            similar = sorted((series for series in group if series.is_like(item)), key=lambda series: series.drift(item))
+            chosen = next((series for series in similar if series.goes_on_with(item)), None)
+            if chosen is None:
+                # Nobody needs this payment yet, but it can fit better than the last one of a series.
+                chosen = next((series for series in similar if series.prefers(item)), None)
+                if chosen is None:
+                    continue
+                taken.remove(chosen.drop_last())
+            chosen.add(item)
             taken.add(item.key)
-    return found
+    return [series.moved for series in every]
 
 
 def _with_moved(hint: recurring.RecurringHint, moved: Sequence[_Booked]) -> recurring.RecurringHint:
@@ -910,16 +954,12 @@ def _with_moved(hint: recurring.RecurringHint, moved: Sequence[_Booked]) -> recu
     )
 
 
-def without_closed_series(hints: Sequence[recurring.RecurringHint], transactions: Sequence[Mapping],
-                          closed_accounts: frozenset[str]) -> tuple[recurring.RecurringHint, ...]:
-    """The series for a projection, updated when an open account has taken over a series.
-
-    A series that only closed accounts paid and no open account has continued can just explain a mortgage payment.
-    A series named after a receipt stays until it lapses, because the bank doesn't give that name to a new payment.
-    """
+def moved_series(hints: Sequence[recurring.RecurringHint], transactions: Sequence[Mapping],
+                 closed_accounts: frozenset[str]) -> tuple[recurring.RecurringHint, ...]:
+    """The series, updated where an open account has taken over the payments of another one."""
     movable = [index for index, hint in enumerate(hints) if not hint.receipt_label and not hint.matching_only]
     if not movable:
-        return tuple(hints)
+        return joined_series(hints)
     since = min(hints[index].last_date for index in movable)
     candidates = defaultdict(list)
     for row in transactions:
@@ -935,19 +975,47 @@ def without_closed_series(hints: Sequence[recurring.RecurringHint], transactions
     moved_all = _moved_by_series([(hints[index], hints[index].last_date) for index in movable], by_name, taken)
     result = list(hints)
     for index, moved in zip(movable, moved_all):
-        hint = hints[index]
         if moved:
-            result[index] = _with_moved(hint, moved)
-        elif closed_accounts.issuperset(hint.account_ids):
-            result[index] = replace(hint, matching_only=True)
-    return tuple(result)
+            result[index] = _with_moved(hints[index], moved)
+    return joined_series(result)
 
 
-def baseline_hints(hints: Sequence[recurring.RecurringHint],
-                   projected: Sequence[recurring.RecurringHint]) -> tuple[recurring.RecurringHint, ...]:
-    """The series for category-baseline conflict checks: moved series carry their new account and date, while unmoved
-    closed-account series keep blocking their category baseline until they would have lapsed."""
+def joined_series(hints: Sequence[recurring.RecurringHint]) -> tuple[recurring.RecurringHint, ...]:
+    """One series instead of two where another account has gone on with the payments of the first one.
+
+    The new account gets a series of its own with its third payment, and the old one would stay due for as long as
+    nobody reads its account. Both accounts may have paid in the month of the move.
+    """
+    result, by_name = dict(enumerate(hints)), defaultdict(list)
+    for index in sorted(result, key=lambda index: hints[index].first_date):
+        hint, earlier = hints[index], by_name[hints[index].currency, hints[index].normalized_label]
+        first = date.fromisoformat(hint.first_date)
+        amount = Fraction(hint.observed_amounts[0] if hint.observed_amounts else hint.amount)
+        matching = [
+            other for other in earlier
+            if result[other].account_ids != hint.account_ids
+            and -recurring.MIN_GAP_DAYS < (first - date.fromisoformat(result[other].last_date)).days
+            <= commitments.LAPSED_AFTER_DAYS
+            and recurring._within_bridge_drift(amount, Fraction(result[other].amount))
+        ]
+        if matching:
+            chosen = min(matching, key=lambda other: abs(amount - Fraction(result[other].amount)))
+            earlier.remove(chosen)
+            before = result.pop(chosen)
+            result[index] = replace(
+                hint, match_evidence=(*before.match_evidence, *before.evidence, *hint.match_evidence))
+        earlier.append(index)
+    return tuple(result[index] for index in sorted(result))
+
+
+def without_closed_series(hints: Sequence[recurring.RecurringHint],
+                          closed_accounts: frozenset[str]) -> tuple[recurring.RecurringHint, ...]:
+    """The series for a projection. One that only closed accounts pay can just explain a mortgage payment.
+
+    A series named after a receipt stays until it lapses, because the bank doesn't give that name to a new payment.
+    """
     return tuple(
-        replace(updated, matching_only=original.matching_only)
-        for original, updated in zip(hints, projected)
+        replace(hint, matching_only=True)
+        if not hint.receipt_label and closed_accounts.issuperset(hint.account_ids) else hint
+        for hint in hints
     )

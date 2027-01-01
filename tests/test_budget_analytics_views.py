@@ -2295,6 +2295,108 @@ class ForecastProjectionTests(ProjectionCase):
                          [{"category_id": category["id"], "reason": "mortgage"}])
 
 
+class MovedLoanTests(ProjectionCase):
+    """A loan of 900 on the 14th, linked by its reference. Account a paid it from August to October."""
+
+    LOAN, INSURANCE = "RATA KREDYTU NR TESTLN0001", "SKLADKA BEZP KREDYT NR TESTLN0002"
+
+    def setUp(self):
+        super().setUp()
+        views.clear_projection_cache()
+        self.addCleanup(views.clear_projection_cache)
+        with self.sessions.begin() as session:
+            for name in "cd":
+                session.get(db.BudgetAccount, self.accounts[name]).enabled = False
+        for month in ("2026-08", "2026-09", "2026-10"):
+            self.pay("a", month)
+
+    def pay(self, account, month, *, title=LOAN, amount="900"):
+        self.add_transaction(account, f"{title}-{month}", amount=amount, booking_date=f"{month}-14",
+                             transaction_date=f"{month}-14", remittance_information=[title])
+
+    def link(self):
+        """One schedule for everything that account a has paid so far."""
+        candidates = self.store.mortgage_reference_candidates("owner")["candidates"]
+        self.store.save_mortgage_schedule(
+            "owner", label="Synthetic home loan", amount="900", currency="PLN", due_day=14, start_date="2026-08-01",
+            remind_days_before=5, destination_kind="owner_inbox", enabled=True, expected_version=0,
+            match_references=[{key: item[key] for key in ("hash", "last4")} for item in candidates])
+
+    def assert_paid(self, *months, due, read_a=None):
+        """On the 20th of the last month every view knows these months as paid and expects only the next instalment."""
+        today = f"{months[-1]}-20"
+        self.now = datetime.fromisoformat(f"{today}T12:00:00+00:00").timestamp()
+        read = {"a": read_a or today, "b": today}
+        with self.sessions.begin() as session:
+            for name, day in read.items():
+                session.merge(db.BudgetComponent(
+                    account_id=self.accounts[name], operation="transactions",
+                    last_success=datetime.fromisoformat(f"{day}T11:00:00+00:00").timestamp()))
+        views.clear_projection_cache()
+        with self.subTest(today=today):
+            mortgages = self.store.mortgages("owner", include_auto_paid_months=True)
+            self.assertEqual(mortgages["schedules"][0]["auto_paid_months"], list(months))
+            self.assertEqual([(item["due_date"], item["status"]) for item in mortgages["reminders"]], [(due, "upcoming")])
+            loan, = self.store.loans("owner")["loans"]
+            self.assertEqual((loan["auto_paid_months"], loan["next_due_date"]), (list(months), due))
+            self.assertEqual(self.store.inbox("owner")["items"], [])
+            expected = [("mortgage", due, "900")]
+            projected = self.store.forecast("owner", months="2")
+            self.assertEqual([(item["source"], item["expected_date"], item["amount"])
+                              for month in projected["months"] for item in month["items"]], expected)
+            cashflow = self.store.cashflow_projection("owner", currency="PLN", horizon_days=30)
+            self.assertEqual([(event["source"], day["date"], event["amount"])
+                              for day in cashflow["days"] for event in day["events"]], expected)
+
+    def test_a_loan_that_moves_to_another_account_stays_paid(self):
+        self.link()
+        months = ["2026-08", "2026-09", "2026-10"]
+        self.assert_paid(*months, due="2026-11-14")
+        # The third payment gives account b a series of its own.
+        for month, due in (("2026-11", "2026-12-14"), ("2026-12", "2027-01-14"), ("2027-01", "2027-02-14"),
+                           ("2027-02", "2027-03-14")):
+            self.pay("b", month)
+            months.append(month)
+            self.assert_paid(*months, due=due)
+
+    def test_a_loan_that_moves_from_an_account_nobody_reads_any_more_stays_paid(self):
+        self.link()
+        months = ["2026-08", "2026-09", "2026-10"]
+        for month, due in (("2026-11", "2026-12-14"), ("2026-12", "2027-01-14"), ("2027-01", "2027-02-14")):
+            self.pay("b", month)
+            months.append(month)
+            self.assert_paid(*months, due=due, read_a="2026-10-20")
+
+    def test_one_instalment_from_another_account_does_not_make_a_loan_overdue(self):
+        self.link()
+        self.pay("b", "2026-11")
+        self.assert_paid("2026-08", "2026-09", "2026-10", "2026-11", due="2026-12-14")
+        for month in ("2026-12", "2027-01", "2027-02"):
+            self.pay("a", month)
+        self.assert_paid("2026-08", "2026-09", "2026-10", "2026-11", "2026-12", "2027-01", "2027-02", due="2027-03-14")
+
+    def test_the_instalment_or_its_insurance_can_move_alone(self):
+        for month in ("2026-08", "2026-09", "2026-10"):
+            self.pay("a", month, title=self.INSURANCE, amount="50")
+        self.link()
+        months = ["2026-08", "2026-09", "2026-10"]
+        for month, due in (("2026-11", "2026-12-14"), ("2026-12", "2027-01-14"), ("2027-01", "2027-02-14")):
+            self.pay("b", month)
+            self.pay("a", month, title=self.INSURANCE, amount="50")
+            months.append(month)
+            self.assert_paid(*months, due=due)
+        # Now the insurance follows, and the instalment goes back.
+        self.pay("a", "2027-02")
+        self.pay("b", "2027-02", title=self.INSURANCE, amount="50")
+        self.assert_paid(*months, "2027-02", due="2027-03-14")
+
+    def test_another_title_on_the_new_account_is_known_from_its_third_payment(self):
+        self.link()
+        for month in ("2026-11", "2026-12", "2027-01"):
+            self.pay("b", month, title="SPLATA KREDYTU NR TESTLN0001")
+        self.assert_paid("2026-08", "2026-09", "2026-10", "2026-11", "2026-12", "2027-01", due="2027-02-14")
+
+
 class MonthlyBudgetProjectionTests(ProjectionCase):
     def setUp(self):
         super().setUp()
