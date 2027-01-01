@@ -464,11 +464,10 @@ class NoticeTests(unittest.TestCase):
         self._missing_unsent()
         self._report("away", "owner")
         self.assertEqual(self._pending(), [BLOCKED, MISSING])
-        self.engine.unenroll("owner-phone")
-        self.assertEqual(self._pending(), [BLOCKED, MISSING, IDLE])
         blocked = self.engine.idle_notice(BLOCKED)
         self.engine.idle_notice_sent(blocked, MISSING)  # another kind's id settles nothing
-        self.engine.idle_notice_sent(blocked, BLOCKED)
+        self.assertEqual(self._pending(), [BLOCKED, MISSING])
+        self.engine.unenroll("owner-phone")  # the only one who said that the home is empty
         self.assertEqual(self._pending(), [MISSING, IDLE])
         self.notifier.offline = False
         self._restart()
@@ -681,6 +680,15 @@ class NoticeTests(unittest.TestCase):
         self._assert_sent(STALE)
 
     def test_a_block_that_nobody_was_told_of_gives_way_when_the_last_report_is_too_old(self):
+        # A phone that counts as silent for good before its report is too old leaves nobody to count at all.
+        self.engine.put_settings({"presence_stale_s": 7 * DAY, "silent_device_threshold_s": DAY}, "owner")
+        self._blocked_unsent()
+        self.clock.advance(DAY + 1)
+        self.engine.status()
+        self.assertEqual(self._pending(), [IDLE])
+
+        self.notifier.offline = False
+        self.engine.put_settings({"presence_stale_s": DAY, "silent_device_threshold_s": 7 * DAY}, "owner")
         self._blocked_unsent()
         before = len(self.notifier.sent)
         self.clock.advance(DAY + 1)  # the owner's phone said "away" and then went quiet too

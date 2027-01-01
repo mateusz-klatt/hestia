@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
+from functools import partial
 from itertools import product
 import json
 import os
@@ -30,6 +31,7 @@ from tests.test_alarm import _live_token, until
 INSTALL = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
 OTHER = "bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb"
 NOW = 1_700_000_000.0
+DAY = 86400
 
 
 def registration(token, *, install=INSTALL, provider="fcm", **values):
@@ -51,8 +53,8 @@ class IdleNotices:
     def notice_progress(self, target):
         return self.progress.get(target)
 
-    def store_notice_progress(self, target, notice, since, reached):
-        self.progress[target] = (notice, since, sorted(reached))
+    def store_notice_progress(self, target, notice, since, reached, asked):
+        self.progress[target] = (notice, since, sorted(reached), sorted(asked))
 
     def credential_warnings(self):
         return []
@@ -809,8 +811,8 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
 
     def _leave_a_notice(self, kind):
         with self.sessions.begin() as session:
-            session.execute(delete(db.AppMeta).where(
-                db.AppMeta.key.in_((*alarm._NOTICE_KEYS.values(), *alarm._PROGRESS_KEYS.values()))))
+            session.execute(delete(db.AppMeta).where(db.AppMeta.key.in_(
+                (*alarm._NOTICE_KEYS.values(), *alarm._PROGRESS_KEYS.values(), *alarm._ASKED_KEYS.values()))))
             session.merge(db.AppMeta(key="alarm_quorum", value="empty"))
             session.merge(db.AppMeta(key=alarm._NOTICE_KEYS[kind], value="synthetic-notice"))
 
@@ -958,29 +960,13 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(home.got.count(("first", kind)), 1)
                 await home.stop()
 
-    async def test_a_notice_waits_while_nobody_gets_alerts(self):
-        """Nobody has registered, the only registration is signed out after a failure, or the provider refuses it
-        (#769)."""
-        for alert, old in product(push_providers.NOTICES, (None, 403, REJECTED)):
-            with self.subTest(alert.kind, old=old):
-                await self._assert_a_notice_waits(alert, old)
-
-    async def test_a_waiting_notice_has_its_whole_first_day_of_tries(self):
-        """Also if the last registration went only after days of failures, if the next one comes before the first pass
-        after a restart, and if the clock jumps in between."""
-        for old, late, restart, jump in product((403, REJECTED), (False, True), (False, True), (0, 2 * 86400)):
-            with self.subTest(old=old, late=late, restart=restart, jump=jump):
-                await self._assert_a_notice_waits(push_providers.AUTO_STALE, old, late=late, restart=restart, jump=jump)
-
-    async def _assert_a_notice_waits(self, alert, old, *, late=False, restart=False, jump=0):
-        """``old`` is how the provider answers for the only registration, which is gone afterwards. ``late``: it has
-        failed for two days before that."""
-        day = 86400
+    @contextmanager
+    def _days(self, kind, replies):
+        """A notice, its engine, and a worker as after each start. ``at`` holds the time since the first pass and how far
+        the clock is ahead of it, and ``sent`` the token of each try."""
         self._forget()
-        self._leave_a_notice(alert.kind)
-        replies, sent, at = {"old": 403 if late else old, "new": 403}, [], SimpleNamespace(elapsed=0, ahead=0)
-        if old is not None:
-            push.register_token("manager", registration("old"))
+        self._leave_a_notice(kind)
+        sent, audit, at = [], mock.Mock(), SimpleNamespace(elapsed=0, ahead=0)
 
         async def send(destination, _alert):
             sent.append(destination.token)
@@ -992,41 +978,125 @@ class AlarmPushTests(unittest.IsolatedAsyncioTestCase):
             return push.PushAlarmNotifier({"fcm": SimpleNamespace(send=send)}, audit,
                                           clock=lambda: NOW + at.elapsed + at.ahead)
 
-        audit, engine = mock.Mock(), alarm.AlarmEngine()
-        notifier = worker()
         with mock.patch.object(push, "_monotonic", lambda: at.elapsed):
+            yield alarm.AlarmEngine(), worker, at, sent, audit
+
+    async def _assert_a_whole_first_day(self, notifier, engine, at, sent, *, start, token="new"):
+        """From ``start`` on, the registration gets a try at every pass for a day, and then one a day."""
+        before = sent.count(token)
+        for after, count in ((0, 1), (300, 2), (DAY - 1, 3), (DAY + 300, 3), (2 * DAY - 2, 3), (2 * DAY - 1, 4)):
+            at.elapsed = start + after
+            await self._tell(notifier, engine)
+            self.assertEqual(sent.count(token) - before, count, f"{after} s after the first try")
+
+    async def test_a_notice_waits_while_nobody_gets_alerts(self):
+        """Nobody has registered, the only registration is signed out after a failure, or the provider refuses it
+        (#769)."""
+        for alert, old in product(push_providers.NOTICES, (None, 403, REJECTED)):
+            with self.subTest(alert.kind, old=old):
+                await self._assert_a_notice_waits(alert.kind, old)
+
+    async def test_a_waiting_notice_has_its_whole_first_day_of_tries(self):
+        """Also if the last registration went only after days of failures, if the next one comes before the first pass
+        after a restart, and if the clock jumps in between."""
+        for old, late, restart, jump in product((403, REJECTED), (False, True), (False, True), (0, 2 * DAY)):
+            with self.subTest(old=old, late=late, restart=restart, jump=jump):
+                await self._assert_a_notice_waits(alarm.PUSH_AUTO_STALE, old, late=late, restart=restart, jump=jump)
+
+    async def _assert_a_notice_waits(self, kind, old, *, late=False, restart=False, jump=0):
+        """``old`` is how the provider answers for the only registration, which is gone afterwards. ``late``: it has
+        failed for two days before that."""
+        replies = {"old": 403 if late else old, "new": 403}
+        with self._days(kind, replies) as (engine, worker, at, sent, audit):
+            notifier = worker()
+            if old is not None:
+                push.register_token("manager", registration("old"))
             if late:
-                for at.elapsed in (0, day - 1):
+                for at.elapsed in (0, DAY - 1):
                     await self._tell(notifier, engine)
-                replies["old"], at.elapsed = old, 2 * day - 1  # the daily try
+                replies["old"], at.elapsed = old, 2 * DAY - 1  # the daily try
             await self._tell(notifier, engine)
             tries = len(sent)
             if old == 403:
                 self._forget()
-            if not late or old == 403:  # else the next registration comes before the next pass
-                storing = mock.patch.object(engine, "store_notice_progress", wraps=engine.store_notice_progress)
-                with storing as store:
-                    for at.elapsed in (2 * day + 300, 2 * day + 600, 3 * day):
-                        await self._tell(notifier, engine)
-                self.assertEqual(store.call_count, int(old == 403))  # once, not at every pass
+            with mock.patch.object(engine, "store_notice_progress", wraps=engine.store_notice_progress) as store:
+                for at.elapsed in (2 * DAY + 300, 2 * DAY + 600, 3 * DAY):
+                    await self._tell(notifier, engine)
+            self.assertEqual(store.call_count, int(old is not None))  # once, not at every pass
             self.assertEqual(len(sent), tries)
-            self.assertIsNotNone(engine.idle_notice(alert.kind))
+            self.assertIsNotNone(engine.idle_notice(kind))
             at.ahead = jump
             if restart:
                 notifier = worker()
             push.register_token("manager", registration("new"))
-            for at.elapsed, count in ((3 * day + 300, 1), (3 * day + 600, 2), (4 * day + 299, 3), (4 * day + 600, 3)):
-                await self._tell(notifier, engine)
-                self.assertEqual(sent.count("new"), count, at.elapsed)
-            replies["new"], at.elapsed = 200, 5 * day + 299
+            await self._assert_a_whole_first_day(notifier, engine, at, sent, start=3 * DAY + 300)
+            replies["new"] = 200
+            at.elapsed += DAY
             await self._tell(notifier, engine)
-        self.assertEqual(sent.count("new"), 4)
-        self.assertIsNone(engine.idle_notice(alert.kind))
+        self.assertIsNone(engine.idle_notice(kind))
         revoked = int(old == REJECTED)
         self.assertEqual(audit.call_args_list, [  # once, although nobody got it at any of the passes
-            mock.call(alert.kind, sent=0, failed=int(old is not None), revoked=0 if late else revoked),
-            *[mock.call(alert.kind, sent=0, failed=1, revoked=1)] * (late and revoked),
-            mock.call(alert.kind, sent=1, failed=0, revoked=0)])
+            mock.call(kind, sent=0, failed=int(old is not None), revoked=0 if late else revoked),
+            *[mock.call(kind, sent=0, failed=1, revoked=1)] * (late and revoked),
+            mock.call(kind, sent=1, failed=0, revoked=0)])
+
+    async def test_a_new_registration_does_not_inherit_the_daily_tries(self):
+        """It comes after days of failures, and no pass finds nobody: right after the provider has refused the old one,
+        or between two passes."""
+        revoke_rejected = push._revoke_rejected
+        replaced = partial(push.register_token, "manager", registration("new", install=OTHER))
+
+        def refused(destinations):
+            revoked = revoke_rejected(destinations)
+            replaced()
+            return revoked
+
+        cases = (("refused", "new", None), ("second phone", "new", replaced),
+                 ("new token", "new", partial(push.register_token, "manager", registration("new"))),
+                 ("new sign-in", "old", partial(push.register_token, "manager",
+                                                registration("old", registration_id=OTHER))))
+        for (name, token, register), restart in product(cases, (False, True)):
+            replies = {"old": 403, "new": 403}
+            with self.subTest(name, restart=restart), \
+                    self._days(alarm.PUSH_AUTO_STALE, replies) as (engine, worker, at, sent, _audit):
+                notifier = worker()
+                push.register_token("manager", registration("old"))
+                for at.elapsed in (0, DAY - 1):
+                    await self._tell(notifier, engine)
+                at.elapsed = 2 * DAY - 1  # the daily try
+                if register is None:
+                    replies["old"] = REJECTED
+                    with mock.patch.object(push, "_revoke_rejected", refused):
+                        await self._tell(notifier, engine)
+                else:
+                    await self._tell(notifier, engine)
+                    register()
+                self.assertEqual(sent, ["old"] * 3)
+                if restart:
+                    notifier = worker()
+                await self._assert_a_whole_first_day(notifier, engine, at, sent, start=2 * DAY + 299, token=token)
+
+    async def test_that_a_notice_waits_is_written_again_after_a_failure(self):
+        """Otherwise a restart would go on with the first day of a registration that is gone."""
+        with self._days(alarm.PUSH_AUTO_STALE, {"old": 403}) as (engine, worker, at, _sent, _audit):
+            notifier = worker()
+            push.register_token("manager", registration("old"))
+            await self._tell(notifier, engine)
+            self._forget()
+            store, writes = engine.store_notice_progress, []
+
+            def busy_once(*progress):
+                writes.append(progress)
+                if len(writes) == 1:
+                    raise OSError("synthetic")
+                store(*progress)
+
+            with mock.patch.object(engine, "store_notice_progress", busy_once), \
+                    self.assertLogs("hestia.alarm_push", level="WARNING"):
+                for at.elapsed, count in ((300, 1), (600, 2), (900, 2)):
+                    await self._tell(notifier, engine)
+                    self.assertEqual(len(writes), count)
+        self.assertIsNone(engine.notice_progress(alarm.PUSH_AUTO_STALE)[1])
 
     async def test_a_manager_who_signs_in_again_is_told_of_the_silence(self):
         for restart in (False, True):

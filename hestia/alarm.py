@@ -97,6 +97,8 @@ _NOTICE_KEYS = {
 }
 # ``app_meta``, for the notice tried last: its id, when it was first tried, and the phones reached.
 _PROGRESS_KEYS = {target: f"alarm_notice_progress:{target}" for target in _NOTICE_KEYS}
+# The registrations that the last try went to. Apart, because 2.6.0 refuses a fourth field in the progress.
+_ASKED_KEYS = {target: f"alarm_notice_asked:{target}" for target in _NOTICE_KEYS}
 # ``app_meta``: who was last noted as dropped out of the count, each with the id of the notice that tells of it, ""
 # if none is due, or null while they don't block.
 _UNCOUNTED_KEY = "alarm_uncounted_noted"
@@ -1283,9 +1285,9 @@ class AlarmEngine:
         if auto and missing and not home:
             if occ["member_blocks"]:
                 return self._tell_block(session, now, *noted), None
-            if dropped is None or somebody_has_it or not occ["quiet_members"]:
+            if dropped is None or somebody_has_it:
                 return None, None
-            # Nobody has it yet, and a report is too old to know that everyone is away: the notice of that is next.
+            # Nobody has it yet, and it isn't known any more whether everyone who is counted is away.
         if unsent is not None:
             session.delete(unsent)
         if row is not None:
@@ -1511,17 +1513,22 @@ class AlarmEngine:
                 elif reached_row is not None:
                     session.delete(reached_row)
 
-    def notice_progress(self, target: str) -> "tuple[str, float | None, list[str]] | None":
+    def notice_progress(self, target: str) -> "tuple[str, float | None, list[str], list[str]] | None":
         """What :meth:`store_notice_progress` stored last, perhaps for an older notice."""
         with self._factory()() as session:
-            value = session.scalar(select(AppMeta.value).where(AppMeta.key == _PROGRESS_KEYS[target]))
-        return None if value is None else tuple(json.loads(value))
+            progress, asked = (session.get(AppMeta, keys[target]) for keys in (_PROGRESS_KEYS, _ASKED_KEYS))
+            if progress is None:
+                return None
+            return *json.loads(progress.value), [] if asked is None else json.loads(asked.value)
 
-    def store_notice_progress(self, target: str, notice: str, since: float | None, reached: Iterable[str]) -> None:
+    def store_notice_progress(self, target: str, notice: str, since: float | None, reached: Iterable[str],
+                              asked: Iterable[str]) -> None:
         """Remember the phones that have the notice. A retry after a restart spares them, and a notice that is dropped
-        counts as told if there is one. ``since`` is None while the notice waits for the first phone."""
+        counts as told if there is one. ``since`` is None while nobody gets alerts, and ``asked`` are the registrations
+        that the last try went to: any other one is new."""
         with self._factory().begin() as session:
             session.merge(AppMeta(key=_PROGRESS_KEYS[target], value=json.dumps([notice, since, sorted(reached)])))
+            session.merge(AppMeta(key=_ASKED_KEYS[target], value=json.dumps(sorted(asked))))
 
     def credential_warnings(self) -> list:
         """The warnings still to be sent that a phone must be paired again (#541)."""
