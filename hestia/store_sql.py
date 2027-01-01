@@ -301,7 +301,7 @@ def load_registry(engine, path, *, writer) -> Registry:
         except ValueError as exc:
             log.warning("registry DB: skipping entry %r (%s)", key, exc)
     nodes = usable_nodes(stored)
-    damaged = [key for key in rows if key not in nodes or nodes[key] != stored[key]]
+    damaged = [key for key in rows if key not in nodes or nodes[key] != stored.get(key)]
     if damaged:
         with sessionmaker(engine).begin() as session:
             for key in damaged:

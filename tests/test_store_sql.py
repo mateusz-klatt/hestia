@@ -242,14 +242,15 @@ class Phase3CutoverTests(unittest.TestCase):
         engine, _ = db.init_db(self.db)
         healthy = {"type": "light", "name": "Synthetic lamp", "endpoint_exclude": {"2": True}}
         rows = {"4": '{"type": "light", "name": "Synth', "5": "null", "7": json.dumps(healthy),
-                "6": '{"type": "light", "endpoint_exclude": {"+1": true, "left": true}}'}
+                "6": '{"type": "light", "endpoint_exclude": {"+1": true, "left": true}}',
+                "8": '{"type": "li', "08": '{"inactive": true}', "9": "null", "09": '{"inactive": true}'}
         with Session(engine) as session, session.begin():
             session.add_all([db.Node(key=key, entry_json=row) for key, row in rows.items()])
         with self.assertLogs("hestia", "WARNING") as logs:
             store_sql.load_registry(engine, self.reg_path, writer=None)   # a start without a save changes nothing
             loaded = store_sql.load_registry(engine, self.reg_path, writer=store_sql.registry_db_writer(engine))
         usable = {"7": healthy, "6": {"type": "light", "endpoint_exclude": {"1": True}, "multi_channel": True,
-                                      "exclude_from_all": True}}
+                                      "exclude_from_all": True}, "8": {"inactive": True}, "9": {"inactive": True}}
         self.assertEqual(loaded.nodes, usable)
         self.assertIn("'4'", logs.output[0])
         self.assertNotIn("Synth", "".join(logs.output))
@@ -258,12 +259,13 @@ class Phase3CutoverTests(unittest.TestCase):
         loaded.observe(4, "light", "inferred")
         loaded.save()
         with self.assertNoLogs("hestia", "WARNING"):
-            self.assertEqual(set(store_sql.load_registry(engine, self.reg_path, writer=None).nodes), {"4", "6", "7"})
+            self.assertEqual(set(store_sql.load_registry(engine, self.reg_path, writer=None).nodes), {*usable, "4"})
         with Session(engine) as session:   # what was there stays, for a repair
             kept = {row.key: row.value for row in session.scalars(
                 select(db.AppMeta).where(db.AppMeta.key.startswith("damaged_node:")))}
-        self.assertEqual({key.split(":")[1]: text for key, text in kept.items()}, {key: rows[key] for key in "456"})
-        self.assertEqual(len(kept), 3)
+        self.assertEqual({key.split(":")[1]: text for key, text in kept.items()},
+                         {key: text for key, text in rows.items() if key != "7"})
+        self.assertEqual(len(kept), len(rows) - 1)
         for key in kept:
             self.assertIn(key, "".join(logs.output))
 
