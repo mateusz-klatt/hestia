@@ -11,7 +11,7 @@ and optional caller scenarios remain explicitly marked non-guaranteed.
 """
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import date, timedelta
@@ -496,6 +496,73 @@ def _starting_and_freshness(
     return starting_position, starting_balance, reasons, fetched_stamps, account_summaries
 
 
+def _future_pattern_rows(
+    completed_rows: Sequence[month._IncomeCredit],
+    active_rows: Sequence[month._IncomeCredit],
+    earlier_rows: Sequence[month._IncomeCredit],
+) -> list[month._IncomeCredit]:
+    """Use a payer's active-window credits for later windows when rule 3 settles them with fewer payments."""
+    if not active_rows:
+        return list(completed_rows)
+    active_counts = Counter(row.norm_name for row in active_rows if row.norm_name)
+    completed_counts = Counter(row.norm_name for row in completed_rows if row.norm_name)
+    settled = {
+        name for name, count in active_counts.items()
+        if count < completed_counts.get(name, 0)
+        and month._paid_as_often(name, earlier_rows, completed_rows, active_rows)
+    }
+    if not settled:
+        return list(completed_rows)
+    return [
+        *(row for row in completed_rows if row.norm_name not in settled),
+        *(row for row in active_rows if row.norm_name in settled),
+    ]
+
+
+def _income_reference_rows(
+    income: month.IncomeMonths,
+    cat_id: str,
+    period_cursor: str,
+    active_inc_period: str,
+    completed_inc_period: str,
+    older_inc_period: str,
+) -> tuple[list[month._IncomeCredit], Sequence[month._IncomeCredit]]:
+    completed_actual = income.credits(cat_id, completed_inc_period)
+    older_rows = income.credits(cat_id, older_inc_period)
+    if period_cursor == active_inc_period:
+        if completed_actual:
+            return completed_actual, older_rows
+        return older_rows, income.credits(cat_id, month._shift_period(older_inc_period, -1))
+    if completed_actual:
+        return _future_pattern_rows(completed_actual, income.credits(cat_id, active_inc_period), older_rows), older_rows
+    if older_rows:
+        return older_rows, income.credits(cat_id, month._shift_period(older_inc_period, -1))
+    return income.credits(cat_id, active_inc_period), ()
+
+
+def _merge_same_day_rent(rows: Sequence[month._IncomeCredit]) -> list[month._IncomeCredit]:
+    """Collapse multiple rent transfers from one named tenant into one account on the same day."""
+    grouped: dict[tuple[str, str, int], list[month._IncomeCredit]] = defaultdict(list)
+    result: list[month._IncomeCredit] = []
+    for row in rows:
+        if not row.norm_name:
+            result.append(row)
+        else:
+            grouped[(row.account_id, row.norm_name, row.day)].append(row)
+    for credits in grouped.values():
+        if len(credits) == 1:
+            result.append(credits[0])
+        else:
+            first = credits[0]
+            result.append(month._IncomeCredit(
+                first.account_id, first.entry_reference,
+                month._sum_money_checked(credit.amount for credit in credits),
+                first.day, first.norm_name,
+                frozenset().union(*(credit.payer_accounts for credit in credits)),
+            ))
+    return result
+
+
 def _project_expected_inflows(
     *,
     transactions: Sequence[Mapping],
@@ -614,18 +681,14 @@ def _project_expected_inflows(
         if w_end >= evaluation_date and w_start <= end_date:
             for cat_id in sorted(settings.income_category_ids):
                 booked_rows = income.credits(cat_id, period_cursor)
-                completed_rows = (
-                    income.credits(cat_id, completed_inc_period) or income.credits(cat_id, older_inc_period)
-                )
-                # Prefer the latest completed window so a partial in-progress active window never drops unpaid payers.
-                ref_rows = (
-                    completed_rows
-                    if (period_cursor == active_inc_period or completed_rows)
-                    else income.credits(cat_id, active_inc_period)
+                ref_rows, earlier_rows = _income_reference_rows(
+                    income, cat_id, period_cursor, active_inc_period, completed_inc_period, older_inc_period,
                 )
                 if not ref_rows:
                     continue
-                items, partial = month._expected_income_for_category(cat_id, w_start, w_end, ref_rows, booked_rows)
+                items, partial = month._expected_income_for_category(
+                    cat_id, w_start, w_end, ref_rows, booked_rows, earlier_rows,
+                )
                 if partial:
                     reasons.add("partial_expected_income")
                 for item in items:
@@ -638,13 +701,15 @@ def _project_expected_inflows(
         cal_cursor = current_period
         end_cal = end_date[:7]
         prev_rent = rent_by_cal_month.get(prev_period, [])
+        older_rent = rent_by_cal_month.get(month._shift_period(prev_period, -1), [])
         cur_rent = rent_by_cal_month.get(current_period, [])
         if not prev_rent and open_current_account_ids:
             reasons.add("missing_prior_income_history")
         while cal_cursor <= end_cal:
             booked_rent = rent_by_cal_month.get(cal_cursor, [])
             # Always prefer the latest closed calendar month (prev_rent) over the in-progress current_period.
-            ref_rent = prev_rent if (cal_cursor == current_period or prev_rent) else cur_rent
+            use_prev = cal_cursor == current_period or bool(prev_rent)
+            ref_rent = prev_rent if use_prev else cur_rent
             if ref_rent:
                 if not booked_rent and all(not row.norm_name for row in ref_rent):
                     rent_item = month._expected_rent_item(
@@ -654,8 +719,14 @@ def _project_expected_inflows(
                     rent_partial = rent_item["expected_date"] is None
                 else:
                     cal_end = month._calendar_expected_date(31, cal_cursor)
+                    paid = {row.norm_name for row in booked_rent}
+                    prior_rent = [
+                        *(row for row in ref_rent if row.norm_name in paid),
+                        *_merge_same_day_rent([row for row in ref_rent if row.norm_name not in paid]),
+                    ]
                     rent_items, rent_partial = month._expected_income_for_category(
-                        rent_cat_id, f"{cal_cursor}-01", cal_end, ref_rent, booked_rent,
+                        rent_cat_id, f"{cal_cursor}-01", cal_end,
+                        prior_rent, booked_rent, older_rent if use_prev else (),
                     )
                 if rent_partial:
                     reasons.add("partial_expected_income")

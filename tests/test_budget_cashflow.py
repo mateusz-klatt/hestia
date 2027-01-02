@@ -1148,5 +1148,246 @@ class CashflowStoreSnapshotTests(ProjectionCase):
         self.assertEqual(ctx_proj503.exception.status, 503)
 
 
+class CashflowExpectedIncome786Tests(unittest.TestCase):
+    """Regression tests for #786 (same-day rent transfers, rule 3 parity, and active-window future pattern)."""
+
+    @staticmethod
+    def _eval(txs, *, now=datetime(2027, 1, 25, 12, 0, tzinfo=timezone.utc).timestamp(),
+              horizon_days=45, accounts=None, settings=None):
+        cal_settings = settings or month_budget.MonthBudgetSettings(
+            income_category_ids=("salary",), pass_through=PASS_THROUGH, income_window_start_day=1,
+        )
+        accts = accounts or [_account("acc-cur", "current", [_balance("ITAV", "5000")], now=now)]
+        return _evaluate(now=now, accounts=accts, transactions=txs, settings=cal_settings, horizon_days=horizon_days)
+
+    @staticmethod
+    def _inflows(result, category_id):
+        dated = [
+            (day["date"], ev["budget_period"], ev["amount"])
+            for day in result["days"] for ev in day["events"]
+            if ev["direction"] == "inflow" and ev["category_id"] == category_id
+        ]
+        undated = [
+            (row["budget_period"], row["amount"], row["expected_date"])
+            for row in result["unscheduled_inflows"]
+            if row["category_id"] == category_id
+        ]
+        return dated, undated
+
+    def test_rent_in_two_transfers_same_day_two_days_two_tenants_two_accounts_and_day_31(self):
+        # Evaluated on 2027-01-10: projecting 2027-01 rent from 2026-12 rent.
+        jan10 = datetime(2027, 1, 10, 12, 0, tzinfo=timezone.utc).timestamp()
+        two_same_day = [
+            _tx("r1", "2000", "2026-12-18", category_id="rent", debtor_name="Tenant One"),
+            _tx("r2", "50", "2026-12-18", category_id="rent", debtor_name="Tenant One"),
+        ]
+        res = self._eval(two_same_day, now=jan10, horizon_days=20)
+        self.assertEqual(self._inflows(res, "rent"), ([("2027-01-18", "2027-01", "2050")], []))
+        self.assertNotIn("partial_expected_income", res["freshness"]["reasons"])
+        self.assertEqual(res["days"][-1]["closing_balance"], "7050")
+
+        # Two transfers on different days remain undated and partial.
+        two_days = [
+            _tx("r1", "2000", "2026-12-18", category_id="rent", debtor_name="Tenant One"),
+            _tx("r2", "50", "2026-12-20", category_id="rent", debtor_name="Tenant One"),
+        ]
+        res_days = self._eval(two_days, now=jan10, horizon_days=20)
+        self.assertEqual(self._inflows(res_days, "rent"), ([], [("2027-01", "2050", None)]))
+        self.assertIn("partial_expected_income", res_days["freshness"]["reasons"])
+        self.assertEqual(res_days["days"][-1]["closing_balance"], "5000")
+
+        # Two tenants with two same-day transfers each keep their own dated payments.
+        two_tenants = [
+            _tx("t1a", "2000", "2026-12-18", category_id="rent", debtor_name="Tenant One"),
+            _tx("t1b", "50", "2026-12-18", category_id="rent", debtor_name="Tenant One"),
+            _tx("t2a", "1500", "2026-12-22", category_id="rent", debtor_name="Tenant Two"),
+            _tx("t2b", "30", "2026-12-22", category_id="rent", debtor_name="Tenant Two"),
+        ]
+        res_two = self._eval(two_tenants, now=jan10, horizon_days=20)
+        self.assertEqual(
+            self._inflows(res_two, "rent"),
+            ([("2027-01-18", "2027-01", "2050"), ("2027-01-22", "2027-01", "1530")], []),
+        )
+        self.assertNotIn("partial_expected_income", res_two["freshness"]["reasons"])
+
+        # Same tenant paying two transfers on day 18 into two different accounts stays separate (not merged).
+        two_accts = [
+            _account("acc-cur", "current", [_balance("ITAV", "5000")], now=jan10),
+            _account("acc-two", "current", [_balance("ITAV", "0")], now=jan10),
+        ]
+        split_accts = [
+            _tx("a1", "2000", "2026-12-18", account_id="acc-cur", category_id="rent", debtor_name="Tenant One"),
+            _tx("a2", "50", "2026-12-18", account_id="acc-two", category_id="rent", debtor_name="Tenant One"),
+        ]
+        res_split = self._eval(split_accts, now=jan10, horizon_days=20, accounts=two_accts)
+        self.assertEqual(
+            self._inflows(res_split, "rent"),
+            ([("2027-01-18", "2027-01", "2000"), ("2027-01-18", "2027-01", "50")], []),
+        )
+
+        # Mixed unnamed and named same-day rent preserves unnamed rows without merging them into named ones.
+        mixed = [
+            *two_same_day,
+            _tx("u1", "100", "2026-12-19", category_id="rent", debtor_name=None),
+        ]
+        res_mixed = self._eval(mixed, now=jan10, horizon_days=20)
+        self.assertEqual(
+            self._inflows(res_mixed, "rent"),
+            ([("2027-01-18", "2027-01", "2050")], [("2027-01", "100", None)]),
+        )
+        self.assertIn("partial_expected_income", res_mixed["freshness"]["reasons"])
+
+        # Partial booked rent keeps partial_expected_income; all transfers settle it;
+        # an unpaid tenant in the same month still gets one merged dated estimate.
+        dec10 = datetime(2026, 12, 10, 12, 0, tzinfo=timezone.utc).timestamp()
+        two_oct_nov = [
+            _tx("o1", "1000", "2026-10-05", category_id="rent", debtor_name="Tenant One"),
+            _tx("o2", "1000", "2026-10-05", category_id="rent", debtor_name="Tenant One"),
+            _tx("n1", "1000", "2026-11-05", category_id="rent", debtor_name="Tenant One"),
+            _tx("n2", "1000", "2026-11-05", category_id="rent", debtor_name="Tenant One"),
+            _tx("d1", "1000", "2026-12-05", category_id="rent", debtor_name="Tenant One"),
+        ]
+        res_half_rent = self._eval(two_oct_nov, now=dec10, horizon_days=15)
+        self.assertEqual(self._inflows(res_half_rent, "rent"), ([], []))
+        self.assertIn("partial_expected_income", res_half_rent["freshness"]["reasons"])
+        # Tenant One paid in full (two transfers); Tenant Two hasn't paid yet (two same-day transfers -> merged).
+        with_unpaid_tenant = [
+            *two_oct_nov,
+            _tx("d2", "1000", "2026-12-05", category_id="rent", debtor_name="Tenant One"),
+            _tx("t2n1", "1500", "2026-11-18", category_id="rent", debtor_name="Tenant Two"),
+            _tx("t2n2", "30", "2026-11-18", category_id="rent", debtor_name="Tenant Two"),
+        ]
+        res_tenant_split = self._eval(with_unpaid_tenant, now=dec10, horizon_days=15)
+        self.assertEqual(self._inflows(res_tenant_split, "rent"), ([("2026-12-18", "2026-12", "1530")], []))
+        self.assertNotIn("partial_expected_income", res_tenant_split["freshness"]["reasons"])
+        # Prior split across two days (5th & 6th), both booked on the 5th in current month -> settled by rule 3.
+        split_days_settled = [
+            _tx("sd1", "2000", "2026-11-05", category_id="rent", debtor_name="Tenant One"),
+            _tx("sd2", "50", "2026-11-06", category_id="rent", debtor_name="Tenant One"),
+            _tx("sc1", "2000", "2026-12-05", category_id="rent", debtor_name="Tenant One"),
+            _tx("sc2", "50", "2026-12-05", category_id="rent", debtor_name="Tenant One"),
+        ]
+        res_split_settled = self._eval(split_days_settled, now=dec10, horizon_days=15)
+        self.assertEqual(self._inflows(res_split_settled, "rent"), ([], []))
+        self.assertNotIn("partial_expected_income", res_split_settled["freshness"]["reasons"])
+
+        # Day 31 clamps to February 28 in a shorter month.
+        feb1 = datetime(2027, 2, 1, 12, 0, tzinfo=timezone.utc).timestamp()
+        jan31 = [
+            _tx("d31a", "2000", "2027-01-31", category_id="rent", debtor_name="Tenant One"),
+            _tx("d31b", "50", "2027-01-31", category_id="rent", debtor_name="Tenant One"),
+        ]
+        res_feb = self._eval(jan31, now=feb1, horizon_days=30)
+        self.assertEqual(self._inflows(res_feb, "rent"), ([("2027-02-28", "2027-02", "2050")], []))
+
+    def test_salary_in_two_parts_on_same_day_is_not_merged(self):
+        jan10 = datetime(2027, 1, 10, 12, 0, tzinfo=timezone.utc).timestamp()
+        txs = [
+            _tx("s1", "8000", "2026-12-24", category_id="salary", debtor_name="Employer"),
+            _tx("s2", "900", "2026-12-24", category_id="salary", debtor_name="Employer"),
+        ]
+        res = self._eval(txs, now=jan10, horizon_days=20)
+        self.assertEqual(self._inflows(res, "salary"), ([], [("2027-01", "8900", None)]))
+        self.assertIn("partial_expected_income", res["freshness"]["reasons"])
+
+    def test_case_2_table_rows_and_rule_3_parity_with_month_page(self):
+        # Evaluated on 2027-01-25 (active window 2027-01, completed 2026-12, earlier 2026-11).
+        jan25 = datetime(2027, 1, 25, 12, 0, tzinfo=timezone.utc).timestamp()
+        two_accts = [
+            _account("acc-cur", "current", [_balance("ITAV", "5000")], now=jan25),
+            _account("acc-two", "current", [_balance("ITAV", "0")], now=jan25),
+        ]
+        cases = [
+            # Row 1: salary | salary + bonus | salary -> next window 8000 on 24 Feb, not partial
+            ("row1-bonus", [
+                _tx("n", "8000", "2026-11-24"), _tx("d1", "8000", "2026-12-24"),
+                _tx("d2", "900", "2026-12-26"), _tx("j", "8000", "2027-01-24"),
+            ], [("2027-02-24", "2027-02", "8000")], [], False),
+            # Row 1 with one-off label on bonus: bonus is no evidence even before active salary arrives
+            ("row1-oneoff-bonus", [
+                _tx("n", "8000", "2026-11-24"), _tx("d1", "8000", "2026-12-24"),
+                {**_tx("d2", "900", "2026-12-26"),
+                 "annotation": {"one_off_label": "Bonus", "one_off_amount": "900"}},
+                _tx("j", "8000", "2027-01-24"),
+            ], [("2027-02-24", "2027-02", "8000")], [], False),
+            # Row 2: salary | salary | salary + bonus -> next window 8000 on 24 Feb
+            ("row2-active-bonus", [
+                _tx("n", "8000", "2026-11-24"), _tx("d1", "8000", "2026-12-24"),
+                _tx("j1", "8000", "2027-01-24"), _tx("j2", "900", "2027-01-25"),
+            ], [("2027-02-24", "2027-02", "8000")], [], False),
+            # Row 3: two regular | same two | first one -> still incomplete, 8000 undated, partial
+            ("row3-two-regular", [
+                _tx("n1", "4000", "2026-11-10"), _tx("n2", "4000", "2026-11-24"),
+                _tx("d1", "4000", "2026-12-10"), _tx("d2", "4000", "2026-12-24"),
+                _tx("j1", "4000", "2027-01-10"),
+            ], [], [("2027-02", "8000", None)], True),
+            # Row 4: salary | salary + second regular begun | salary -> next window 8000 on 24 Feb
+            ("row4-second-begun", [
+                _tx("n", "8000", "2026-11-24"), _tx("d1", "8000", "2026-12-24"),
+                _tx("d2", "2000", "2026-12-28"), _tx("j", "8000", "2027-01-24"),
+            ], [("2027-02-24", "2027-02", "8000")], [], False),
+            # Row 5: salary | salary + bonus | nothing yet -> active window still 8900 undated, partial
+            ("row5-nothing-yet", [
+                _tx("n", "8000", "2026-11-24"), _tx("d1", "8000", "2026-12-24"),
+                _tx("d2", "900", "2026-12-26"),
+            ], [], [("2027-01", "8900", None), ("2027-02", "8900", None)], True),
+            # Row 6: salary | salary | salary on another account -> next window 8000 on 24 Feb
+            ("row6-other-account", [
+                _tx("n", "8000", "2026-11-24"), _tx("d1", "8000", "2026-12-24"),
+                _tx("j", "8000", "2027-01-24", account_id="acc-two"),
+            ], [("2027-02-24", "2027-02", "8000")], [], False),
+        ]
+        for name, txs, exp_dated, exp_undated, exp_partial in cases:
+            with self.subTest(case=name):
+                res = self._eval(txs, now=jan25, horizon_days=35, accounts=two_accts)
+                self.assertEqual(self._inflows(res, "salary"), (exp_dated, exp_undated))
+                self.assertEqual("partial_expected_income" in res["freshness"]["reasons"], exp_partial)
+
+        # Projection and month page agree on the active window for row 1 (rule 3: nothing open, not partial).
+        row1_txs = cases[0][1]
+        cfg = month_budget.MonthBudgetSettings(
+            income_category_ids=("salary",), pass_through=None, income_window_start_day=1,
+        )
+        income_months = month_budget.IncomeMonths(1)
+        for row in row1_txs:
+            income_months.add(row, "salary", row["payload"]["booking_date"], row["payload"]["amount"])
+        month_expected = month_budget._compute_expected_income(
+            "2027-01", "2027-01", "2027-01-25", "2027-01-01", "2027-01-31", ("salary",), income_months,
+        )
+        self.assertEqual(month_expected, {"status": "none", "total": "0", "items": []})
+        proj = self._eval(row1_txs, now=jan25, horizon_days=5, settings=cfg)
+        self.assertEqual(self._inflows(proj, "salary"), ([], []))
+        self.assertNotIn("partial_expected_income", proj["freshness"]["reasons"])
+
+        # Two payers: one settled with fewer payments never drops another payer who hasn't paid yet.
+        two_payers = [
+            _tx("n1", "8000", "2026-11-24", debtor_name="Employer A"),
+            _tx("d1a", "8000", "2026-12-24", debtor_name="Employer A"),
+            _tx("d1b", "900", "2026-12-26", debtor_name="Employer A"),
+            _tx("d2", "3000", "2026-12-20", debtor_name="Employer B"),
+            _tx("j1", "8000", "2027-01-24", debtor_name="Employer A"),
+        ]
+        res_two_payers = self._eval(two_payers, now=jan25, horizon_days=35, settings=cfg)
+        self.assertEqual(
+            self._inflows(res_two_payers, "salary"),
+            ([("2027-02-20", "2027-02", "3000"), ("2027-02-24", "2027-02", "8000")],
+             [("2027-01", "3000", "2027-01-20")]),
+        )
+        self.assertNotIn("partial_expected_income", res_two_payers["freshness"]["reasons"])
+        self.assertIn("overdue_expected_income", res_two_payers["freshness"]["reasons"])
+
+        # Completed window empty while older window has data (active & future windows).
+        older_only = [_tx("nov-only", "8000", "2026-11-24")]
+        res_older = self._eval(older_only, now=jan25, horizon_days=35, settings=cfg)
+        self.assertEqual(
+            self._inflows(res_older, "salary"),
+            ([("2027-02-24", "2027-02", "8000")], [("2027-01", "8000", "2027-01-24")]),
+        )
+        # Empty completed and older windows fall back to active window for future periods.
+        active_only = [_tx("jan-only", "8000", "2027-01-24")]
+        res_active = self._eval(active_only, now=jan25, horizon_days=35, settings=cfg)
+        self.assertEqual(self._inflows(res_active, "salary"), ([("2027-02-24", "2027-02", "8000")], []))
+
+
 if __name__ == "__main__":
     unittest.main()
