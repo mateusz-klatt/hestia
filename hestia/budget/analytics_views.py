@@ -1750,7 +1750,9 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     evaluation_date=evaluation_date,
                     account_timestamps=self._forecast_account_timestamps(session, owner),
                     schedules=models,
-                    hints=_forecast_recurring(snapshot),
+                    hints=month_forecast_mod.moved_series(
+                        _forecast_recurring(snapshot), snapshot["transactions"],
+                        self._closed_accounts(session, owner), evaluation_date=evaluation_date),
                     reference_secret=key_context[0],
                 )
             for row in schedules:
@@ -1847,15 +1849,15 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 hints = _forecast_recurring(snapshot)
                 closed_accounts = self._closed_accounts(session, owner)
             # The detached inputs describe one SQLite snapshot. Pairing needs no shared lock.
-            projected_hints = month_forecast_mod.without_closed_series(hints, snapshot["transactions"], closed_accounts)
+            hints = month_forecast_mod.moved_series(
+                hints, snapshot["transactions"], closed_accounts, evaluation_date=evaluation_date)
             baselines, estimator, conflicts = forecast_mod.baselines_for_snapshot(
-                snapshot, evaluation_date, month_forecast_mod.baseline_hints(hints, projected_hints),
-                schedule_models, account_timestamps=account_timestamps)
+                snapshot, evaluation_date, hints, schedule_models, account_timestamps=account_timestamps)
             result = forecast_mod.evaluate_forecast(
                 owner=owner, evaluation_date=evaluation_date, months=months, currency=currency,
                 account_timestamps=account_timestamps, excluded_accounts=snapshot["counts"]["excluded_accounts"],
                 schedules=schedule_models,
-                hints=projected_hints,
+                hints=month_forecast_mod.without_closed_series(hints, closed_accounts),
                 snapshot_digest=snapshot["digest"], schedules_version=schedules_version,
                 baselines=baselines, baseline_estimator=estimator, baseline_conflicts=conflicts,
                 include_schedule_links=include_schedule_links,
@@ -1891,6 +1893,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 ledger_as_of = self._ledger_as_of(session, owner, evaluation_date, closed=not account_timestamps)
                 schedule_models = _mortgage_models(owner, schedules)
                 hints = _forecast_recurring(snapshot)
+                closed_accounts = self._closed_accounts(session, owner)
             return loans_mod.evaluate_loans(
                 owner=owner,
                 evaluation_date=evaluation_date,
@@ -1900,7 +1903,8 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 account_timestamps=account_timestamps,
                 excluded_accounts=snapshot["counts"]["excluded_accounts"],
                 schedules=schedule_models,
-                hints=hints,
+                hints=month_forecast_mod.moved_series(
+                    hints, snapshot["transactions"], closed_accounts, evaluation_date=evaluation_date),
                 snapshot_digest=snapshot["digest"],
                 schedules_version=schedules_version,
                 reference_secret=None if key_context is None else key_context[0],
@@ -1986,7 +1990,9 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         forecast = month_forecast_mod.MonthForecast(
             include_liquidity=include_liquidity,
             owner=owner, evaluation_date=evaluation_date, currency=currency,
-            hints=_forecast_recurring(_merchant_snapshot(session, owner, snapshot)),
+            hints=month_forecast_mod.joined_series(
+                _forecast_recurring(_merchant_snapshot(session, owner, snapshot)),
+                evaluation_date=evaluation_date),
             schedules=_mortgage_models(owner, self._forecast_schedules(session, owner, key_context)),
             account_timestamps=self._forecast_account_timestamps(session, owner), accounts=accounts, money=money,
             mortgage_category_id=None if settings.pass_through is None else settings.pass_through.mortgage_category_id,
@@ -2317,13 +2323,11 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 hints = _forecast_recurring(cutoff_snapshot)
                 closed_accounts = self._closed_accounts(session, owner)
                 in_transit = _in_transit(owner, snapshot, accounts, evaluated_at)
-            projected_hints = month_forecast_mod.without_closed_series(
-                hints, cutoff_snapshot["transactions"], closed_accounts)
+            hints = month_forecast_mod.moved_series(
+                hints, cutoff_snapshot["transactions"], closed_accounts, evaluation_date=evaluation_date)
             baselines, estimator, conflicts = (
                 forecast_mod.baselines_for_snapshot(
-                    cutoff_snapshot, evaluation_date,
-                    month_forecast_mod.baseline_hints(hints, projected_hints),
-                    schedule_models, account_timestamps=account_timestamps,
+                    cutoff_snapshot, evaluation_date, hints, schedule_models, account_timestamps=account_timestamps,
                 )
                 if parsed["include_category_baselines"]
                 else ((), "median", ())
@@ -2334,7 +2338,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 settings=settings, account_timestamps=account_timestamps,
                 excluded_accounts=snapshot["counts"]["excluded_accounts"],
                 schedules=schedule_models,
-                hints=projected_hints,
+                hints=month_forecast_mod.without_closed_series(hints, closed_accounts),
                 snapshot_digest=snapshot["digest"], schedules_version=schedules_version,
                 identities=snapshot["identities"], transfers=snapshot["_transfers"],
                 scan_limited=snapshot["_scan_limited"], in_transit=in_transit,
