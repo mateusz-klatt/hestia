@@ -3082,6 +3082,7 @@ class AutosaveTests(unittest.IsolatedAsyncioTestCase):
                     await proxy._persist_state(rt)
         self.assertFalse(rt.state.dirty)
         self.assertEqual(saved, [{"doors": {}, "motion": {}, "levels": {}, "switches": {"14": True},
+                                  "reported_switches": [],
                                   "thermostat_setpoint": {}, "thermostat_on": {},
                                   "temperature": {}, "plug_w": {}, "plug_kwh": {},
                                   "plug_v": {}, "gang": {},
