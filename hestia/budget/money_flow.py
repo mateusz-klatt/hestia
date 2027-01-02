@@ -128,9 +128,9 @@ class _Ledger:
         reads = [set(self._bases[day]) for day in days]
         return not reads or bool(set.intersection(*reads))
 
-    def balance(self, boundary: str, base: str | None, *, told: bool) -> str | None:
+    def balance(self, boundary: str, base: str | None, *, told: bool, proven: bool = False) -> str | None:
         """The balance at the start of ``boundary``. If the bank didn't tell one close to it, it is calculated."""
-        if base is None or not (told or self.reaches(boundary, base)):
+        if base is None or not (told or proven or self.reaches(boundary, base)):
             return None
         return month._add_money(base, self._before(boundary))
 
@@ -160,8 +160,9 @@ class _Account:
         else:
             self._base = last = next(iter(closing or opening), ledger.any_base(cutoff))
             self.check, self.unexplained = "not_possible", None
-        self.opening = ledger.balance(start, self._base, told=bool(opening))
-        self.closing = ledger.balance(self._after, last, told=bool(closing))
+        proven = ledger.first_day is not None and self._is_proven(self._start)
+        self.opening = ledger.balance(start, self._base, told=bool(opening), proven=bool(closing) and proven)
+        self.closing = ledger.balance(self._after, last, told=bool(closing), proven=bool(opening) and proven)
 
     @staticmethod
     def _before(boundary: str) -> list[str]:
