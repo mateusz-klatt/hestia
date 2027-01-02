@@ -207,6 +207,21 @@ class CompleteIncomeTests(IncomeMonthCase):
             ("the office paid once before, and not yet now", (*extra, office[2]), ("estimated", "900")),
         ))
 
+    def test_a_settled_payer_paying_extra_into_another_account_keeps_other_estimates(self):
+        # Office paid 5000 on daily in both prior and current windows (matched in Step 1) and an extra 700 on joint.
+        # Tenant has not paid yet this window (#785 Case 2).
+        tenant = (paid("2026-12-09", "1200", "Synthetic Tenant"),)
+        matched_office = (paid("2026-11-28", "5000", self.OFFICE), paid("2026-12-28", "5000", self.OFFICE))
+        extra_other_account = paid("2027-01-02", "700", self.OFFICE, account="joint")
+        # A payer who paid two windows ago (not last window) stays partial.
+        older_only = (paid("2026-10-28", "400", "Synthetic Old"), paid("2027-01-02", "400", "Synthetic Old"))
+        self.check((
+            ("extra payment into another account after same-account match",
+             (*tenant, *matched_office, extra_other_account), ("estimated", "1200")),
+            ("older-only payer does not slip through",
+             (*tenant, *matched_office, *older_only), ("partial", None)),
+        ))
+
     def test_a_salary_that_came_early_keeps_the_warning(self):
         # Two salaries in December's window. In December nothing is open, in January both seem to be missing.
         for today, total in (("2026-12-24", None), ("2027-01-05", "16000")):
