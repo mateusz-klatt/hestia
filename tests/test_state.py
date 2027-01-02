@@ -440,9 +440,28 @@ class ApplyCommandTests(unittest.TestCase):
         st = State()
         self.assertEqual(st.apply_command({"op": "switch", "node": 5, "on": True}), {"switch": True})
         self.assertIs(st.switches[5], True)
+        self.assertNotIn(5, st.reported_switches)
         self.assertTrue(st.dirty)
         self.assertEqual(st.apply_command({"op": "switch", "node": 5, "on": False}), {"switch": False})
         self.assertIs(st.switches[5], False)
+        self.assertNotIn(5, st.reported_switches)
+        # A genuine report with the same value still confirms the node and marks dirty.
+        st.dirty = False
+        self.assertEqual(st.apply(event(5, bytes.fromhex("250300"))), {})
+        self.assertIn(5, st.reported_switches)
+        self.assertTrue(st.dirty)
+        st.dirty = False
+        self.assertEqual(st.apply(event(5, bytes.fromhex("250300"))), {})
+        self.assertFalse(st.dirty)
+        # Snapshot round-trip preserves reported_switches and ignores corrupt entries.
+        snap = st.to_snapshot()
+        self.assertEqual(snap["reported_switches"], [5])
+        restored = State()
+        restored.load_snapshot({**snap, "reported_switches": [5, True, "bad", None]})
+        self.assertEqual(restored.reported_switches, {5})
+        bad = State()
+        bad.load_snapshot({"reported_switches": "not-a-list"})
+        self.assertEqual(bad.reported_switches, set())
 
     def test_switch_unchanged_emits_nothing(self):
         st = State()

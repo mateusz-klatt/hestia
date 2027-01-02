@@ -69,6 +69,10 @@ def _apply_level(state, node: int, data: bytes, changed: dict) -> None:
 
 def _apply_switch(state, node: int, data: bytes, changed: dict) -> None:
     _set_changed(state.switches, node, changed, "switch", data[2] == 0xFF)
+    # Only a genuine [1e 09] report confirms a whole-device switch; command echoes must never do so.
+    if node not in state.reported_switches:
+        state.reported_switches.add(node)
+        state.dirty = True
 
 
 def _apply_gang(state, node: int, data: bytes, changed: dict) -> None:
@@ -316,6 +320,12 @@ def _load_klima(data) -> "dict | None":
     return {"power": power, "mode": mode, "temp": temp}
 
 
+def _load_int_set(data) -> set:
+    if not isinstance(data, list):
+        return set()
+    return {node for node in data if isinstance(node, int) and not isinstance(node, bool)}
+
+
 def _load_gang(data) -> dict:
     if not isinstance(data, dict):
         return {}
@@ -346,6 +356,7 @@ class State:
     motion: dict = field(default_factory=dict)               # node -> bool (PIR: motion detected / idle)
     levels: dict = field(default_factory=dict)               # node -> 0..99 (dimmer/blind)
     switches: dict = field(default_factory=dict)             # node -> bool (on/off relay)
+    reported_switches: set = field(default_factory=set)      # nodes confirmed by a real [1e 09] switch report
     thermostat_setpoint: dict = field(default_factory=dict)  # node -> °C
     thermostat_on: dict = field(default_factory=dict)        # node -> bool
     temperature: dict = field(default_factory=dict)          # node -> °C (measured)
@@ -426,6 +437,7 @@ class State:
             str(node): {str(endpoint): value for endpoint, value in endpoints.items()}
             for node, endpoints in self.gang.items()
         }
+        snap["reported_switches"] = sorted(self.reported_switches)
         snap["globals"] = {name: getattr(self, name) for name in _SNAPSHOT_GLOBALS}
         snap["klima"] = self.klima                # node-less optimistic A/C state (a plain dict or None — JSON-safe)
         return snap
@@ -440,6 +452,7 @@ class State:
             return
         for name in _SNAPSHOT_MAPS:
             _load_int_keyed(getattr(self, name), snap.get(name), valid=_MAP_VALIDATORS.get(name))
+        self.reported_switches.update(_load_int_set(snap.get("reported_switches")))
         self.gang.update(_load_gang(snap.get("gang")))
         _load_globals(self, snap.get("globals"))
         self.klima = _load_klima(snap.get("klima"))

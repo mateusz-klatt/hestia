@@ -50,7 +50,7 @@ _FROST = 4  # what the web page sets before it switches a thermostat off: a lost
 _ANNOTATIONS = {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": False}
 
 
-def _device_ops(node, entry, args, channels) -> list:
+def _device_ops(node, entry, args, channels, *, switch_reported: bool = False) -> list:
     """The control ops that bring the device to the state in ``args``, as the web page would send them."""
     (state, value), = ((name, args[name]) for name in _STATES if name in args)
     channel, kind = args.get("channel"), entry["type"]
@@ -59,7 +59,7 @@ def _device_ops(node, entry, args, channels) -> list:
             if channel is None or channel not in channels:
                 raise _Refused("invalid_arguments", "channel")
             return [{"op": "switch", "node": node, "endpoint": channel, "on": value}]
-        if not _whole_switch_known(entry):
+        if not _whole_switch_known(entry, switch_reported=switch_reported):
             raise _Refused("not_supported", "switch")
         if kind == "light" and entry["level"] is not None:
             return [{"op": "level", "node": node, "value": 99 if value else 0}]
@@ -119,7 +119,8 @@ def _ops(rt, target, args) -> list:
     if target == KLIMA_KEY:
         return _klima_ops(proxy.KLIMA, args)
     channels = proxy._known_endpoints(rt, target, rt.registry.nodes.get(str(target), {}))
-    return _device_ops(target, proxy._merged_discovery(rt)[str(target)], args, channels)
+    return _device_ops(target, proxy._merged_discovery(rt)[str(target)], args, channels,
+                       switch_reported=target in rt.state.reported_switches)
 
 
 def _outdated(rt, target, args, ops) -> "_Refused | None":

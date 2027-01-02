@@ -649,7 +649,11 @@ class UpdateTests(_Automations):
         await self.allow(13)
         await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "switch", "node": 13, "on": False}]}, "actions[0]")
         del self.rt.state.plug_kwh[13]
-        self.rt.state.switches[13] = False
+        # An optimistic command echo alone must not unlock whole-device actions on an unheard switch.
+        self.rt.state.apply_command({"op": "switch", "node": 13, "on": False})
+        await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "switch", "node": 13, "on": False}]},
+                           "actions[0]")
+        self.rt.state.reported_switches.add(13)
         await self.saved(EVENING, {"actions": [{"op": "switch", "node": 13, "on": True}]})
         # Unheard blind refuses level/lights; blind with channels refuses cover.
         await self.refused("invalid_arguments", EVENING, {"actions": [{"op": "level", "node": 11, "value": 50}]}, "actions[0]")
