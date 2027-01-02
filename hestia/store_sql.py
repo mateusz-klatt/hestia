@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
+import hashlib
 import json
 import logging
 import os
@@ -35,7 +36,7 @@ from .budget.i18n import preferred_languages
 from .db import (AlarmPresence, AppMeta, Audit, AuthSessionRevocation, Automation, BudgetHouseholdMember,
                  BudgetReceiptDeviceToken, BudgetReceiptPairCode, NativeLoginCode, Node, PermissionGrant, User,
                  UserSetting, _is_sqlite_contention, db_path, init_db, make_engine, session_scope)
-from .registry import Registry
+from .registry import Registry, usable_nodes
 
 log = logging.getLogger("hestia.store_sql")
 
@@ -289,9 +290,24 @@ def is_db_authoritative(engine) -> bool:
 
 
 def load_registry(engine, path, *, writer) -> Registry:
-    """Build a Registry from the DB rows, wired to persist back to the DB via ``writer``."""
+    """Build a Registry from the DB rows, wired to persist back to the DB via ``writer``. What can't be read is left
+    out and logged. The next save replaces or deletes such a row, so its text goes to ``app_meta`` first."""
     with Session(engine) as session:
-        nodes = {n.key: json.loads(n.entry_json) for n in session.execute(select(Node)).scalars()}
+        rows = {row.key: row.entry_json for row in session.execute(select(Node)).scalars()}
+    stored = {}
+    for key, raw in rows.items():
+        try:
+            stored[key] = json.loads(raw)
+        except ValueError as exc:
+            log.warning("registry DB: skipping entry %r (%s)", key, exc)
+    nodes = usable_nodes(stored)
+    damaged = [key for key in rows if key not in nodes or nodes[key] != stored.get(key)]
+    if damaged:
+        with sessionmaker(engine).begin() as session:
+            for key in damaged:
+                kept = f"damaged_node:{key}:{hashlib.sha256(rows[key].encode()).hexdigest()[:8]}"
+                _upsert(session, AppMeta, "key", kept, {"value": rows[key]})
+                log.warning("registry DB: the text of entry %r is kept in app_meta under %r", key, kept)
     return Registry(path, nodes=nodes, mode=read_mode(engine), writer=writer)
 
 
@@ -487,8 +503,10 @@ def open_stores(*, registry_path, automations_path, users_path, persist=None):
         registry_auth = session.get(AppMeta, _AUTHORITATIVE) is not None
         users_auth = session.get(AppMeta, _USERS_AUTHORITATIVE) is not None
     if not registry_auth:
-        cutover_import(engine, Registry.load(registry_path), AutomationStore.load(automations_path),
-                       auth.load_users(Path(users_path)))
+        registry = Registry.load(registry_path)
+        if registry.damaged:  # a single import, so what is left out now would never come in
+            raise ValueError(f"{registry_path} can't be read completely. Repair it, or move it away to start empty")
+        cutover_import(engine, registry, AutomationStore.load(automations_path), auth.load_users(Path(users_path)))
     if not users_auth:                          # Phase 4: flip users (independent of the registry cutover)
         users = auth.load_users(Path(users_path))
         if users:                               # only promote a REAL, non-empty users.json: load_users returns

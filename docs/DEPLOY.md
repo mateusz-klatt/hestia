@@ -78,6 +78,17 @@ Within `0019`–`0022`, only `0020` (categories) and `0021` (annotations) use `b
 
 Future migrations that batch-alter `budget_receipts`, which lines reference, need the same guards and populated round-trip checks.
 
+## Damaged device data
+
+Hestia starts even if a saved device entry is damaged. It leaves out what it can't read and logs a warning. The next save replaces the stored data, so the original is kept for a repair:
+
+- **SQLite:** at the start, the text of each damaged entry is copied to `app_meta`, under the key `damaged_node:<device>:<checksum>` that the warning names. To bring an entry back, stop Hestia, correct the text and write it to `entry_json` in the table `nodes`.
+- **JSON file:** the first save copies the whole file to `registry.json.damaged-…` in the same folder, with a new name each time. If that fails, the save fails too, and the damaged file stays.
+
+The one-time import of `registry.json` into SQLite stops the start if the file is damaged. Repair the file, or move it away to start without any devices.
+
+If Hestia can't read which channel of a switch is excluded from the house-wide scenes, it excludes the whole switch until an administrator changes that on the page.
+
 ## Alarm push notifications
 
 Configure the providers independently in the `hestia` service environment. Mount their private key files

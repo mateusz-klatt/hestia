@@ -734,6 +734,8 @@ class BudgetToolTests(_Rpc, unittest.IsolatedAsyncioTestCase):
                     del page["pace"], page["pass_through"]["mortgage_debit_keys"]
                     found = (await self.call("budget_month", arguments))["structuredContent"]
                     self.assertIn("income_suggestions", found)
+                    # The assistant also gets how long the savings last. Nobody has a savings account here.
+                    self.assertIsNone(found["savings_runway"])
                     self.assertEqual(found, page)
                     self.assertEqual((found["month_result"]["period"], found["month_result"]["move"]["direction"]),
                                      ("2026-10", "from_savings"))

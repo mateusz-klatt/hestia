@@ -253,8 +253,16 @@ _COMMAND_APPLIERS = {
 }
 
 
+def _is_number(value) -> bool:
+    """A number that can be a reading: not a ``bool`` (an ``int`` subclass), NaN, infinity or too large for a float."""
+    try:
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 def _is_nonneg_number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+    return _is_number(value) and value >= 0
 
 
 _MAP_VALIDATORS = {
@@ -280,14 +288,13 @@ def _load_int_keyed(target: dict, data, *, valid=None) -> None:
 
 def _load_globals(state, data) -> None:
     """Restore the cached global temps, ignoring anything non-numeric (a corrupt
-    blob must never crash boot or poison a temp). ``bool`` is rejected explicitly
-    (it is an ``int`` subclass, but a temperature is never a boolean)."""
+    blob must never crash boot or poison a temp)."""
     if not isinstance(data, dict):
         return
     for name in _SNAPSHOT_GLOBALS:
         value = data.get(name)
-        if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value):
-            setattr(state, name, value)            # reject NaN/inf (a corrupt JSON blob round-trips them)
+        if _is_number(value):
+            setattr(state, name, value)
 
 
 def _load_klima(data) -> "dict | None":
@@ -322,6 +329,8 @@ def _load_gang(data) -> dict:
             continue
         parsed = {}
         for endpoint, value in endpoints.items():
+            if not isinstance(value, bool):
+                continue
             try:
                 parsed[int(endpoint)] = value
             except (TypeError, ValueError):

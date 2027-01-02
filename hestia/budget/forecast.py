@@ -26,7 +26,7 @@ from .loan_references import (
 )
 from .mortgage_reminders import (DEFAULT_STALE_AFTER_DAYS, MortgageInputError, MortgageLimitError,
                                  MortgageSchedule, evaluate_mortgage_reminders, installment_due_date)
-from .recurring import MIN_GAP_DAYS, RecurringHint, RecurringOccurrence
+from .recurring import RecurringHint, RecurringOccurrence
 
 RULE_VERSION = 3
 LAPSED_AFTER_DAYS = 45
@@ -996,8 +996,28 @@ def _linked_row_paid_months(schedule, active) -> set[str]:
     return months
 
 
+def _record_linked_match(by_observation, schedule, active) -> None:
+    observed = (*active.hint.evidence, *active.hint.match_evidence)
+    if not observed:
+        match = _due_match(schedule, active, "linked")
+        if match is not None:
+            by_observation[active.key].append(match)
+        return
+    matched_dates = [
+        (item, month) for item in observed
+        if (month := _matched_schedule_month(schedule, _iso_day(item.date))) is not None
+    ]
+    if not matched_dates:
+        return
+    due = _due_date(schedule, matched_dates[-1][1])
+    distance = abs((_iso_day(matched_dates[-1][0].date) - date.fromisoformat(due)).days)
+    match = _DeduplicationMatch(schedule, active, due, distance, "linked")
+    for item, _month in matched_dates:
+        by_observation[(item.account_id, item.entry_reference)].append(match)
+
+
 def _linked_matches(schedules, hints):
-    by_hint = defaultdict(list)
+    by_observation = defaultdict(list)
     for schedule in schedules:
         references = {reference["hash"] for reference in schedule.match_references}
         for active in hints:
@@ -1005,35 +1025,47 @@ def _linked_matches(schedules, hints):
                     or schedule.currency != active.hint.currency
                     or active.hint.cadence != "monthly" or references.isdisjoint(active.references)):
                 continue
-            match = _due_match(schedule, active, "linked")
-            if match is not None:
-                by_hint[active.key].append(match)
-    return by_hint
+            _record_linked_match(by_observation, schedule, active)
+    return by_observation
+
+
+def _instalment_paid_months(rows) -> frozenset[str] | None:
+    instalments = sorted((row for row in rows if row.active.loan_kind == "instalment"),
+                         key=lambda row: row.active.hint.first_date)
+    if (not instalments or instalments[-1].active.account_stale
+            or not all(any(_same_payer(instalment, row) for instalment in instalments) for row in rows)):
+        return None
+    months_by_row = [_linked_row_paid_months(row.schedule, row.active) for row in instalments]
+    if (any(_iso_day(later.active.hint.first_date) <= earlier.active.last_date
+            for earlier, later in pairwise(instalments))
+            or sum(len(item) for item in months_by_row) != len(frozenset().union(*months_by_row))):
+        return None
+    return frozenset().union(*months_by_row) or None
 
 
 def _auto_paid_months(by_hint) -> dict[str, frozenset[str]]:
     # Auto-paid months come only from a schedule's single unambiguous linked instalment payer on
-    # one non-stale account across active and lapsed hints. Series that follow each other are one payer
-    # that moved or paused, and both can have paid in the month of the move. Cross-claimed hints, instalment
-    # series that overlap for longer, links to an account that never paid the instalment, companion insurance
+    # one non-stale account across active and lapsed hints. Series that follow each other without
+    # sharing a month are one payer that moved or paused. Cross-claimed payments, overlapping
+    # instalment series, links to an account that never paid the instalment, companion insurance
     # and insurance-only schedules never auto-pay.
-    blocked = {match.schedule.schedule_id for rows in by_hint.values() if len(rows) > 1 for match in rows}
-    by_schedule = defaultdict(list)
+    blocked = {
+        match.schedule.schedule_id
+        for rows in by_hint.values()
+        if len({row.schedule.schedule_id for row in rows}) > 1
+        for match in rows
+    }
+    by_schedule = defaultdict(dict)
     for rows in by_hint.values():
-        if len(rows) == 1 and rows[0].schedule.schedule_id not in blocked:
-            by_schedule[rows[0].schedule.schedule_id].append(rows[0])
+        schedule_id = rows[0].schedule.schedule_id
+        if schedule_id not in blocked:
+            for row in rows:
+                by_schedule[schedule_id][row.active.key] = row
     paid = {}
-    for schedule_id, rows in by_schedule.items():
-        instalments = sorted((row for row in rows if row.active.loan_kind == "instalment"),
-                             key=lambda row: row.active.hint.first_date)
-        if (not instalments or instalments[-1].active.account_stale
-                or any((_iso_day(later.active.hint.first_date) - earlier.active.last_date).days <= -MIN_GAP_DAYS
-                       for earlier, later in pairwise(instalments))
-                or not all(any(_same_payer(instalment, row) for instalment in instalments) for row in rows)):
-            continue
-        months = {month for row in instalments for month in _linked_row_paid_months(row.schedule, row.active)}
-        if months:
-            paid[schedule_id] = frozenset(months)
+    for schedule_id, row_map in by_schedule.items():
+        months = _instalment_paid_months(list(row_map.values()))
+        if months is not None:
+            paid[schedule_id] = months
     return paid
 
 
@@ -1138,8 +1170,8 @@ def _component_groups(rows, median):
         active = row.active
         amount = median(active.hint.observed_amounts or (active.amount,))
         signature = active.hint.account_ids, active.last_date, active.amount, active.hint.matching_only, amount
-        groups[(row.due, signature)].append(row)
-    return [_LoanComponent(group, signature) for (_, signature), group in groups.items()]
+        groups[(row.due, signature, frozenset(_payers(active.hint)))].append(row)
+    return [_LoanComponent(group, signature) for (_, signature, _), group in groups.items()]
 
 
 def _instalment_pairs(instalment, insurers, expected, tolerance, used):
@@ -1201,8 +1233,9 @@ def _choose_pairs(pairs, blocked_schedules, used, *, ambiguous_hints=None):
             available.append((pair.schedule_id, instalments, insurers, signature))
 
         claims, selected = {}, {}
+        options = Counter(item[0] for item in available)
         # Use the narrowest pools first, then stable keys, preserving interchangeable series for other schedules.
-        available.sort(key=lambda item: (len(item[1]), len(item[2]), item[0]))
+        available.sort(key=lambda item: (options[item[0]], len(item[1]), len(item[2]), item[0]))
         for schedule_id, instalments, insurers, signature in available:
             if schedule_id in ambiguous or schedule_id in selected:
                 continue

@@ -25,6 +25,11 @@ def told(day, amount, account="daily", *, currency="PLN", reference_date=None):
             "reference_date": reference_date}
 
 
+def cover(date_from, date_to, stamp=10.0):
+    """The window of the last clean read."""
+    return {"balances_at": stamp, "transactions_at": stamp, "date_from": date_from, "date_to": date_to}
+
+
 def line(direction, kind, amount, count=1, *, category=None, account=None, account_kind=None):
     return direction, kind, category, account, account_kind, amount, count
 
@@ -357,47 +362,82 @@ class HolderTests(FlowCase):
         self.assert_part(self.total(result, None)["month"], savings=None, complete=False)
 
     def test_covered_unused_card_and_late_first_payment_are_complete(self):
-        def cover(date_from, date_to, stamp=10.0):
-            return {"balances_at": stamp, "transactions_at": stamp, "date_from": date_from, "date_to": date_to}
-
         kinds = {"daily": "current", "card": "credit_card"}
         holders = {"daily": ANN, "card": ANN}
         daily_balances = [told("2025-12-30", "100"), told("2026-11-30", "100"), told("2026-12-31", "100")]
         # Unused card with a clean sync covering the full year does not make month or year incomplete.
         unused = self.flow(kinds=kinds, holders=holders, balances=daily_balances,
-                           coverages={"card": cover("2025-12-26", "2026-12-31")}, fetched={"card": 10.0})
+                           coverages={"card": cover("2025-12-26", "2027-01-01")}, fetched={"card": 10.0})
         ann = self.total(unused, ANN)
         self.assert_part(ann["month"], card_debt=None, complete=True)
         self.assert_part(ann["year"], card_debt=None, complete=True)
         self.assertIsNone(self.account(unused, "card")["known_from"])
         # First payment after since is still complete when the clean sync covered since..cutoff.
         late = self.flow(spend("180", "2026-03-10", account="card"), kinds=kinds, holders=holders,
-                         balances=daily_balances, coverages={"card": cover("2025-12-26", "2026-12-31")},
+                         balances=daily_balances, coverages={"card": cover("2025-12-26", "2027-01-01")},
                          fetched={"card": 10.0})
         self.assert_part(self.total(late, ANN)["year"], card_debt="180", complete=True)
         # First payment mid-month clears known_from when the whole month is covered, and keeps it when not.
         mid_month = self.flow(spend("40", "2026-12-10", account="card"), kinds=kinds, holders=holders,
-                              balances=daily_balances, coverages={"card": cover("2026-12-01", "2026-12-31")},
+                              balances=daily_balances, coverages={"card": cover("2026-12-01", "2027-01-01")},
                               fetched={"card": 10.0})
         self.assertIsNone(self.account(mid_month, "card")["known_from"])
         self.assert_part(self.total(mid_month, ANN)["month"], card_debt="40", complete=True)
         self.assert_part(self.total(mid_month, ANN)["year"], card_debt="40", complete=False)
         partial_month = self.flow(spend("40", "2026-12-10", account="card"), kinds=kinds, holders=holders,
-                                  balances=daily_balances, coverages={"card": cover("2026-12-05", "2026-12-31")},
+                                  balances=daily_balances, coverages={"card": cover("2026-12-05", "2027-01-01")},
                                   fetched={"card": 10.0})
         self.assertEqual(self.account(partial_month, "card")["known_from"], "2026-12-10")
         self.assert_part(self.total(partial_month, ANN)["month"], card_debt="40", complete=False)
         # Fail closed when stale, mismatched, missing stamp, or carrying unresolved rows.
         for label, extra in (
                 ("stale date_to", {"coverages": {"card": cover("2025-12-26", "2026-12-20")}, "fetched": {"card": 10.0}}),
-                ("mismatched stamp", {"coverages": {"card": cover("2025-12-26", "2026-12-31")}, "fetched": {"card": 9.0}}),
-                ("missing stamp", {"coverages": {"card": cover("2025-12-26", "2026-12-31")}, "fetched": {"card": None}}),
-                ("unresolved row", {"coverages": {"card": cover("2025-12-26", "2026-12-31")}, "fetched": {"card": 10.0},
+                # A read on the last day can miss what was booked later that day.
+                ("read on the last day", {"coverages": {"card": cover("2025-12-26", "2026-12-31")},
+                                          "fetched": {"card": 10.0}}),
+                ("mismatched stamp", {"coverages": {"card": cover("2025-12-26", "2027-01-01")}, "fetched": {"card": 9.0}}),
+                ("missing stamp", {"coverages": {"card": cover("2025-12-26", "2027-01-01")}, "fetched": {"card": None}}),
+                ("unresolved row", {"coverages": {"card": cover("2025-12-26", "2027-01-01")}, "fetched": {"card": 10.0},
                                     "unresolved": {"card": [{"credit_debit_indicator": "DBIT"}]}})):
             with self.subTest(label):
                 failed = self.flow(kinds=kinds, holders=holders, balances=daily_balances, **extra)
                 self.assert_part(self.total(failed, ANN)["month"], card_debt=None, complete=False)
                 self.assert_part(self.total(failed, ANN)["year"], card_debt=None, complete=False)
+
+    def test_on_the_last_day_of_the_running_month_a_read_of_that_day_is_enough(self):
+        result = self.flow(kinds={"card": "credit_card"}, period=None, today="2026-12-31",
+                           coverages={"card": cover("2025-12-31", "2026-12-31")}, fetched={"card": 10.0})
+        self.assert_part(self.total(result, None)["month"], card_debt=None, complete=True)
+
+    def test_a_clean_read_proves_nothing_if_the_balances_show_a_missing_payment(self):
+        def savings(*rows, balances, today="2027-01-03"):
+            result = self.flow(*rows, kinds={"savings": "savings"}, today=today, balances=[
+                told(day, amount, "savings") for day, amount in balances],
+                coverages={"savings": cover("2025-12-26", "2027-01-01")}, fetched={"savings": 10.0})
+            total = self.total(result, None)
+            return (total["month"]["savings"], total["month"]["complete"], total["year"]["complete"],
+                    self.account(result, "savings")["known_from"])
+
+        interest = came("500", "2026-12-20", "savings")
+        for label, rows, balances, expected in (
+                ("no balance", (), (), (None, True, True, None)),
+                ("nothing changed", (), (("2026-12-10", "1000"), ("2026-12-31", "1000")), (None, True, True, None)),
+                ("500 came in", (), (("2026-12-10", "1000"), ("2026-12-31", "1500")), (None, False, False, None)),
+                ("500 came in before the first balance of the month", (),
+                 (("2026-11-28", "1000"), ("2026-12-10", "1500")), (None, False, False, None)),
+                ("the payment explains it", (interest,), (("2026-12-10", "1000"), ("2026-12-31", "1500")),
+                 ("500", True, True, None)),
+                ("the payment explains only a part", (interest,), (("2026-12-10", "1000"), ("2026-12-31", "1600")),
+                 ("500", False, False, "2026-12-20")),
+                ("only January's payment is missing", (),
+                 (("2026-12-10", "1000"), ("2026-12-31", "1000"), ("2027-01-02", "900")), (None, True, True, None)),
+                ("the payment can be of either month", (), (("2026-12-10", "1000"), ("2027-01-02", "900")),
+                 (None, False, False, None)),
+                # It was missing before December, so the month is complete and the year isn't.
+                ("an earlier payment is missing", (),
+                 (("2026-10-10", "1000"), ("2026-12-10", "1500"), ("2026-12-31", "1500")), (None, True, False, None))):
+            with self.subTest(label):
+                self.assertEqual(savings(*rows, balances=balances), expected)
 
 
 class StoredFlowTests(StoredCase):
@@ -460,7 +500,7 @@ class StoredFlowTests(StoredCase):
         self.account("b", kind="credit_card", kind_confirmed_at=1.0)
         for unused in ("c", "d"):
             self.account(unused, enabled=False)
-        coverage = {"balances_at": 10.0, "transactions_at": 10.0, "date_from": "2025-12-26", "date_to": "2026-12-31"}
+        coverage = {"balances_at": 10.0, "transactions_at": 10.0, "date_from": "2025-12-26", "date_to": "2027-01-01"}
         with self.sessions.begin() as session:
             session.merge(db.BudgetAccountDisplay(
                 account_id=b, product="Synthetic Card", currency="PLN", masked_suffix="0009",

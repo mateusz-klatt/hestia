@@ -49,6 +49,8 @@ describe("analysis month helpers", () => {
     expect(monthLabel("2026-11", "en")).toBe("November 2026");
     expect(monthLabel("2026-11", "pl")).toMatch(/listopad 2026/);
     expect(monthLabel("bad", "en")).toBe("bad");
+    expect([monthLabel("2026-11", "en", "short"), monthLabel("2026-11", "pl", "short"), monthLabel("bad", "en", "short")])
+      .toEqual(["Nov 2026", "lis 2026", "bad"]);
   });
 });
 

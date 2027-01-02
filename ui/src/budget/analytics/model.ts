@@ -105,6 +105,7 @@ export type AnalyticsMonthResult = Schemas["BudgetAnalyticsMonthResult"];
 export type AnalyticsMonthResultMove = NonNullable<AnalyticsMonthResult["move"]>;
 export type AnalyticsMonthSettlement = Schemas["BudgetAnalyticsMonthSettlement"];
 export type AnalyticsSavingsTransfers = Schemas["BudgetAnalyticsSavingsTransfers"];
+export type AnalyticsSavingsRunway = Schemas["BudgetAnalyticsSavingsRunway"];
 export type MonthSettledRequest = Schemas["BudgetAnalyticsMonthSettledRequest"];
 export type AnalyticsMonthlyBudgetCategorySpend = Schemas["BudgetAnalyticsMonthlyBudgetCategorySpend"];
 export type AnalyticsMonthlyBudgetCategoryLimit = Schemas["BudgetAnalyticsMonthlyBudgetCategoryLimit"];
@@ -788,12 +789,15 @@ export function shiftMonth(month: string, delta: number): string {
   return `${String(Math.floor(index / 12)).padStart(4, "0")}-${String((index % 12) + 1).padStart(2, "0")}`;
 }
 
-/** "listopad 2026" / "November 2026" in the page locale; an invalid key is shown as it is. */
-export function monthLabel(month: string, locale: string): string {
+/**
+ * "listopad 2026" / "November 2026" in the page locale, or "lis 2026" / "Nov 2026" where the place is narrow.
+ * An invalid key is shown as it is.
+ */
+export function monthLabel(month: string, locale: string, width: "long" | "short" = "long"): string {
   const match = MONTH.exec(month);
   if (match === null) return month;
   const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, 15));
-  return new Intl.DateTimeFormat(locale, { month: "long", year: "numeric", timeZone: "UTC" }).format(date);
+  return new Intl.DateTimeFormat(locale, { month: width, year: "numeric", timeZone: "UTC" }).format(date);
 }
 
 /** For sorting by currency. The household's budget is in PLN, so PLN comes first. */

@@ -107,6 +107,8 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(st.crib_temp, 21.5)               # NaN/inf rejected → values unchanged
         self.assertIsNone(st.crib_humidity)
         self.assertIsNone(st.outdoor_temp)
+        st.load_snapshot({"globals": {"crib_temp": 10 ** 400, "outdoor_temp": 4.5}})
+        self.assertEqual((st.crib_temp, st.outdoor_temp), (21.5, 4.5))   # too large for a float → the same
 
     def test_load_klima_accepts_valid_shapes_and_rejects_malformed(self):
         st = State()
@@ -163,19 +165,21 @@ class SnapshotTests(unittest.TestCase):
 
     def test_load_snapshot_rejects_bad_meter_level_and_switch_values(self):
         st = State()
-        bad_numbers = [True, False, "1", None, float("nan"), float("inf"), float("-inf"), -0.5, -1]
+        bad_numbers = [True, False, "1", None, float("nan"), float("inf"), float("-inf"), -0.5, -1, 10 ** 400]
         st.load_snapshot({
             "levels": {str(i): val for i, val in enumerate(bad_numbers)} | {"99": 0},
             "switches": {"1": 1, "2": "on", "3": None, "4": True, "5": False},
             "plug_w": {str(i): val for i, val in enumerate(bad_numbers)} | {"99": 0.0},
             "plug_kwh": {str(i): val for i, val in enumerate(bad_numbers)} | {"99": 0.0},
             "plug_v": {str(i): val for i, val in enumerate(bad_numbers)} | {"99": 230.5},
+            "gang": {"7": {"1": "off", "2": True}, "8": {"1": 1, "2": None}},
         })
         self.assertEqual(st.levels, {99: 0})
         self.assertEqual(st.switches, {4: True, 5: False})
         self.assertEqual(st.plug_w, {99: 0.0})
         self.assertEqual(st.plug_kwh, {99: 0.0})
         self.assertEqual(st.plug_v, {99: 230.5})
+        self.assertEqual(st.gang, {7: {2: True}})
 
 
 class ApplyNonEventTests(unittest.TestCase):

@@ -420,7 +420,12 @@ ALLOWANCE_VERSION = tuple(int(part) for part in ALLOWANCE_VERSION_LABEL.split(".
 #          version via X-Hestia-Contract-Version receive the new scenarios and the revised aggregate spare.
 LIQUIDITY_VERSION_LABEL = "0.141.0"
 LIQUIDITY_VERSION = tuple(int(part) for part in LIQUIDITY_VERSION_LABEL.split("."))
-CONTRACT_VERSION = LIQUIDITY_VERSION_LABEL
+# 0.142.0: ``savings_runway`` on the monthly budget (#772): for how many months the savings accounts pay for the average
+#          spending of the last three complete months, if no income came in. Negotiated via X-Hestia-Contract-Version.
+#          No migration.
+SAVINGS_RUNWAY_VERSION_LABEL = "0.142.0"
+SAVINGS_RUNWAY_VERSION = tuple(int(part) for part in SAVINGS_RUNWAY_VERSION_LABEL.split("."))
+CONTRACT_VERSION = SAVINGS_RUNWAY_VERSION_LABEL
 _HOUSEHOLD_RULES_NOTE = (
     f" From {HOUSEHOLD_RULES_VERSION_LABEL}, rules that read whole-household presence "
     "(trigger or condition type household) also require alarm.view.")
@@ -4645,6 +4650,38 @@ class BudgetAnalyticsIncomeSuggestion(BaseModel):
     suggested_period: Annotated[str, Field(description="The month without a payment, right before or after period.")]
 
 
+class BudgetAnalyticsSavingsRunway(BaseModel):
+    """For how many months the savings pay for the household's spending if no income came in at all. A ratio for
+    orientation, never a forecast: no salary, rent or benefit counts, and no money on the current accounts. Clients
+    show these figures and calculate nothing."""
+    model_config = _READ
+    status: Annotated[Literal["available", "partial", "no_balance", "no_history", "no_spending"], Field(description=(
+        "The first that applies, in the order no_balance, no_history, no_spending, partial, available. "
+        "no_balance: no savings account of the budget's currency has a known balance, so there is no estimate. "
+        "no_history: the ledger doesn't reach back before from, so there is no estimate. no_spending: "
+        "monthly_spending isn't above 0, so there is no estimate. partial: the estimate is there, but a savings "
+        "balance is unknown or out of date, or an account's transactions are out of date, or a payment of the three "
+        "months may still turn out to be a transfer between own accounts, so it can be wrong."))]
+    savings: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(description=(
+        "What is available on the savings accounts of the budget's currency, added up. An account without a known "
+        "balance is left out, and status is then partial. Null for no_balance: an unknown balance is never shown "
+        "as 0."))]
+    balance_date: Annotated[Annotated[str, Field(pattern=r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")] | None, Field(description=(
+        "The day (Europe/Warsaw) of the oldest reading among the balances in savings. Null if there is none."))]
+    monthly_spending: Annotated[BudgetAnalyticsMonthlyBudgetMoney | None, Field(description=(
+        "Average of the three complete calendar months that from and to name: what the budget counts as an expense, "
+        "minus refunds. Loan instalments count in full, also those that rent covers. Income, transfers between own "
+        "accounts and card repayments don't count. Rounded to 2 decimals. Null if the ledger doesn't reach back "
+        "before from."))]
+    months: Annotated[Annotated[str, Field(pattern=r"^[0-9]+\.[0-9]$")] | None, Field(description=(
+        "savings divided by monthly_spending, rounded down to one decimal, such as 3.0. Null unless status is "
+        "available or partial."))]
+    from_: Annotated[str, Field(alias="from", pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$", description=(
+        "The first of the three months, YYYY-MM."))]
+    to: Annotated[str, Field(pattern=r"^[0-9]{4}-(0[1-9]|1[0-2])$", description=(
+        "The last of the three months, YYYY-MM."))]
+
+
 class BudgetAnalyticsMonthlyBudget(BaseModel):
     """Read-only owner-private monthly budget dashboard evaluated in Europe/Warsaw from one snapshot."""
     model_config = _READ
@@ -4683,6 +4720,11 @@ class BudgetAnalyticsMonthlyBudget(BaseModel):
         default=None, json_schema_extra=_OMIT, description=(
             "Only those that concern the response's month, as period or as suggested_period. "
             f"Omitted before {INCOME_MONTH_VERSION_LABEL}."))] = None
+    savings_runway: Annotated[BudgetAnalyticsSavingsRunway | None, Field(
+        default=None, json_schema_extra=_OMIT, description=(
+            "For how many months the savings cover the recent spending. Null for a past month, without a configured "
+            "budget, and when no savings account of the budget's currency is known. "
+            f"Omitted before {SAVINGS_RUNWAY_VERSION_LABEL}."))] = None
 
 
 class BudgetAnalyticsMonthSettlement(BaseModel):

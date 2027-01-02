@@ -663,7 +663,8 @@ class BudgetOpenApiTests(unittest.TestCase):
 
     def test_monthly_budget_schemas_pin_wire_fields_and_bounds(self):
         schemas = contract.build_openapi()["components"]["schemas"]
-        optional_keys = {"": {"card_debt", "forecast", "month_result", "savings_transfers", "income_suggestions"},
+        optional_keys = {"": {"card_debt", "forecast", "month_result", "savings_transfers", "income_suggestions",
+                              "savings_runway"},
                          "Configuration": {"income_window"},
                          "Coverage": {"pending_row_keys", "pending_row_keys_truncated"},
                          "CategorySpend": {"one_off", "one_off_key", "display_name", "display_label", "color_hue"},
@@ -673,7 +674,7 @@ class BudgetOpenApiTests(unittest.TestCase):
             "": {"period", "start", "end", "cutoff", "current_month", "evaluated_at", "evaluation_date",
                  "evaluation_timezone", "currency", "available_currencies", "configuration", "coverage",
                  "summary", "expected_income", "pace", "category_spend", "pass_through", "card_exposure", "card_debt",
-                 "forecast", "month_result", "savings_transfers", "income_suggestions"},
+                 "forecast", "month_result", "savings_transfers", "income_suggestions", "savings_runway"},
             "Configuration": {"status", "source", "income_window"},
             "IncomeWindow": {"start", "end", "start_day"},
             "Coverage": {"ledger_as_of", "stale_selected_accounts", "purchase_date_fallback_count",
@@ -733,6 +734,25 @@ class BudgetOpenApiTests(unittest.TestCase):
             {"type": "string", "pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, {"type": "null"}])
         for key in ("expected_income", "rent_cover", "everyday_in_budget"):
             self.assertEqual((savings[key]["type"], savings[key]["maxLength"]), ("string", 192))
+        # For how many months the savings cover the recent spending (#772).
+        runway = schemas["BudgetAnalyticsSavingsRunway"]
+        keys = {"status", "savings", "balance_date", "monthly_spending", "months", "from", "to"}
+        self.assertEqual((set(runway["properties"]), set(runway["required"])), (keys, keys))
+        self.assertNotIn("additionalProperties", runway)
+        self.assertEqual(runway["properties"]["status"]["enum"],
+                         ["available", "partial", "no_balance", "no_history", "no_spending"])
+        amount = [{"type": "string", "maxLength": 192}, {"type": "null"}]
+        self.assertEqual((runway["properties"]["savings"]["anyOf"], runway["properties"]["monthly_spending"]["anyOf"]),
+                         (amount, amount))
+        self.assertEqual(runway["properties"]["balance_date"]["anyOf"], [
+            {"type": "string", "pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}, {"type": "null"}])
+        self.assertEqual(runway["properties"]["months"]["anyOf"],
+                         [{"type": "string", "pattern": r"^[0-9]+\.[0-9]$"}, {"type": "null"}])
+        for key in ("from", "to"):
+            self.assertEqual((runway["properties"][key]["type"], runway["properties"][key]["pattern"]),
+                             ("string", r"^[0-9]{4}-(0[1-9]|1[0-2])$"))
+        self.assertEqual(schemas["BudgetAnalyticsMonthlyBudget"]["properties"]["savings_runway"]["anyOf"],
+                         [{"$ref": "#/components/schemas/BudgetAnalyticsSavingsRunway"}, {"type": "null"}])
         # The result of an ended month and the savings transfers (#560).
         for name, keys in {
             "MonthResult": {"period", "amount", "move", "status", "waiting_for", "final_on", "settled"},

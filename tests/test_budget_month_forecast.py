@@ -640,9 +640,10 @@ class RecurringTests(ForecastCase):
                 ("the first account buys something", ("acc-a", "2026-10-24"), ("acc-b", "2026-11-01")),
                 ("the series returns after a purchase", ("acc-b", "2026-10-24"), ("acc-a", "2026-11-01")),
                 ("the series returns before a purchase", ("acc-a", "2026-11-08"), ("acc-a", "2026-11-01")),
-                # If both are on time, the first account comes last.
-                ("the payment is a day late", ("acc-a", "2026-11-01"), ("acc-b", "2026-11-02")),
-                ("the payment is two days early", ("acc-a", "2026-11-01"), ("acc-b", "2026-10-30")),
+                # If both are on time, the closer day comes first, and the first account comes last on a tie.
+                ("the payment is a day late", ("acc-a", "2026-11-03"), ("acc-b", "2026-11-02")),
+                ("the payment is two days early", ("acc-a", "2026-11-04"), ("acc-b", "2026-10-30")),
+                ("the same day on the other account", ("acc-a", "2026-11-01"), ("acc-b", "2026-11-01")),
                 ("the closest one of the same account", ("acc-b", "2026-10-29"), ("acc-b", "2026-11-01"))):
             with self.subTest(label):
                 rows = [*gym, moved, tx("purchase", "310", purchase[1], account=purchase[0], name="Gym"),
@@ -667,6 +668,40 @@ class RecurringTests(ForecastCase):
                     self.assertEqual(self.due(result), due)
                     projected, = moved_series([hint], rows, frozenset())
                     self.assertEqual((projected.last_date, projected.account_ids), (last_date, (payer,)))
+
+    def test_an_on_time_payment_from_the_first_account_beats_a_later_purchase(self):
+        gym, hint = series("Gym", "300", "2026-07-01", "2026-08-01", "2026-09-01")
+        moved = tx("moved", "300", "2026-10-01", account="acc-b", name="Gym")
+        returned = tx("returned", "300", "2026-11-01", account="acc-a", name="Gym")
+        purchase = tx("purchase", "300", "2026-11-04", account="acc-b", name="Gym")
+        rows = [*gym, moved, returned, purchase]
+        projected, = moved_series([hint], rows, frozenset())
+        self.assertEqual((projected.last_date, projected.account_ids), ("2026-11-01", ("acc-a",)))
+        result = self.forecast(*BASE, *EVERYDAY, *rows, hints=[hint], today="2026-11-10")
+        self.assertEqual(self.due(result), [])
+        # When both accounts pay on the exact same day, the non-returned account still wins.
+        same_day = tx("same-day", "300", "2026-11-01", account="acc-b", name="Gym")
+        tie, = moved_series([hint], [*gym, moved, returned, same_day], frozenset())
+        self.assertEqual((tie.last_date, tie.account_ids), ("2026-11-01", ("acc-b",)))
+
+    def test_an_early_purchase_before_a_move_does_not_hide_the_real_series(self):
+        gym, hint = series("Gym", "300", "2026-05-20", "2026-06-20", "2026-07-20")
+        purchase = tx("purchase", "300", "2026-07-30", account="acc-b", name="Gym")
+        paid = [tx(f"b-{month}", "300", f"2026-{month}-20", account="acc-b", name="Gym") for month in ("08", "09", "10")]
+        rows = [*gym, purchase, *paid]
+        projected, = moved_series([hint], rows, frozenset())
+        self.assertEqual((projected.last_date, projected.account_ids), ("2026-10-20", ("acc-b",)))
+        result = self.forecast(*BASE, *EVERYDAY, *rows, hints=[hint], today="2026-11-10")
+        self.assertEqual(self.due(result), [("Gym", "300", "2026-11-20")])
+        # A closer valid first payment beats an earlier valid-gap purchase, while a worse one never replaces it.
+        closer = [tx("early", "300", "2026-08-15", account="acc-b", name="Gym"),
+                  tx("exact", "300", "2026-08-20", account="acc-b", name="Gym")]
+        chosen, = moved_series([hint], [*gym, *closer], frozenset())
+        self.assertEqual(chosen.last_date, "2026-08-20")
+        worse = [tx("exact", "300", "2026-08-20", account="acc-b", name="Gym"),
+                 tx("late", "300", "2026-08-25", account="acc-b", name="Gym")]
+        kept, = moved_series([hint], [*gym, *worse], frozenset())
+        self.assertEqual(kept.last_date, "2026-08-20")
 
     def test_the_first_account_goes_on_with_a_series_only_on_time(self):
         gym, hint = series("Gym", "300", "2026-07-01", "2026-08-01", "2026-09-01")
@@ -747,8 +782,8 @@ class JoinedSeriesTests(unittest.TestCase):
         return series(label, amount, *days, account=account)[1]
 
     def test_a_series_that_starts_where_another_account_stopped_goes_on_with_it(self):
-        # Both accounts may have paid in the month of the move, and a whole month may be missing.
-        for first in ("2026-09-28", "2026-10-20", "2026-11-20", "2026-12-04"):
+        # At most one month may overlap, and a whole month may be missing.
+        for first in ("2026-10-02", "2026-10-20", "2026-11-20", "2026-12-04"):
             with self.subTest(first=first):
                 new = self.starting(first)
                 self.assertEqual(joined_series((self.old, new)), (replace(new, match_evidence=self.old.evidence),))
@@ -756,14 +791,35 @@ class JoinedSeriesTests(unittest.TestCase):
         new = replace(self.starting("2026-11-20", amount="330"), amount="400")
         self.assertEqual(len(joined_series((new, self.old))), 1)
         self.assertEqual(len(joined_series((self.old, replace(new, observed_amounts=())))), 2)
+        # Evaluation date allows a series starting on that date, not completely after it.
+        on_day = self.starting("2026-11-20")
+        self.assertEqual(len(joined_series((self.old, on_day), evaluation_date="2026-11-20")), 1)
+        self.assertEqual(joined_series((self.old, on_day), evaluation_date="2026-11-19"), (self.old, on_day))
+        # Fee series may only join other fee series.
+        old_fee, new_fee = replace(self.old, remittance_fee=True), replace(on_day, remittance_fee=True)
+        self.assertEqual(len(joined_series((old_fee, new_fee))), 1)
 
     def test_what_is_not_the_same_series_stays(self):
-        for other in (self.starting("2026-09-27"), self.starting("2026-12-05"),
+        parallel_old = series("Gym", "300", "2026-10-05", "2026-11-05", "2026-12-05")[1]
+        parallel_new = series("Gym", "300", "2026-11-15", "2026-12-15", "2027-01-15", account="acc-b")[1]
+        self.assertEqual(joined_series((parallel_old, parallel_new), evaluation_date="2027-01-16"),
+                         (parallel_old, parallel_new))
+        aug_nov = series("Gym", "300", "2026-08-02", "2026-09-02", "2026-10-02", "2026-11-02")[1]
+        oct_dec = series("Gym", "300", "2026-10-12", "2026-11-12", "2026-12-12", account="acc-b")[1]
+        self.assertEqual(joined_series((aug_nov, oct_dec)), (aug_nov, oct_dec))
+        for other in (self.starting("2026-09-27"), self.starting("2026-09-28"), self.starting("2026-12-05"),
                       self.starting("2026-11-20", amount="331"), self.starting("2026-11-20", label="Other gym"),
                       self.starting("2026-12-04", account="acc-a"),
-                      replace(self.starting("2026-11-20"), currency="EUR")):
+                      replace(self.starting("2026-11-20"), currency="EUR"),
+                      replace(self.starting("2026-11-20"), remittance_fee=True),
+                      replace(self.starting("2026-11-20"), receipt_label=True)):
             with self.subTest(other=other):
                 self.assertEqual(joined_series((self.old, other)), (self.old, other))
+        fee = replace(self.old, remittance_fee=True)
+        receipt = replace(self.old, receipt_label=True)
+        new = self.starting("2026-11-20")
+        self.assertEqual(joined_series((fee, new)), (fee, new))
+        self.assertEqual(joined_series((receipt, new)), (receipt, new))
 
     def test_a_series_can_move_more_than_once(self):
         second, back = self.starting("2026-11-20"), self.starting("2027-02-18", account="acc-a")

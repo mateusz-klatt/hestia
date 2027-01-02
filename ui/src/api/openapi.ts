@@ -6129,6 +6129,8 @@ export interface components {
             pass_through: components["schemas"]["BudgetAnalyticsMonthlyBudgetPassThrough"] | null;
             /** Period */
             period: string;
+            /** @description For how many months the savings cover the recent spending. Null for a past month, without a configured budget, and when no savings account of the budget's currency is known. Omitted before 0.142.0. */
+            savings_runway?: components["schemas"]["BudgetAnalyticsSavingsRunway"] | null;
             /** @description Omitted before 0.113.0. */
             savings_transfers?: components["schemas"]["BudgetAnalyticsSavingsTransfers"];
             /** Start */
@@ -7067,6 +7069,50 @@ export interface components {
         BudgetAnalyticsRules: {
             /** Rules */
             rules: components["schemas"]["BudgetAnalyticsRule"][];
+        };
+        /**
+         * BudgetAnalyticsSavingsRunway
+         * @description For how many months the savings pay for the household's spending if no income came in at all. A ratio for
+         *     orientation, never a forecast: no salary, rent or benefit counts, and no money on the current accounts. Clients
+         *     show these figures and calculate nothing.
+         */
+        BudgetAnalyticsSavingsRunway: {
+            /**
+             * Balance Date
+             * @description The day (Europe/Warsaw) of the oldest reading among the balances in savings. Null if there is none.
+             */
+            balance_date: string | null;
+            /**
+             * From
+             * @description The first of the three months, YYYY-MM.
+             */
+            from: string;
+            /**
+             * Monthly Spending
+             * @description Average of the three complete calendar months that from and to name: what the budget counts as an expense, minus refunds. Loan instalments count in full, also those that rent covers. Income, transfers between own accounts and card repayments don't count. Rounded to 2 decimals. Null if the ledger doesn't reach back before from.
+             */
+            monthly_spending: string | null;
+            /**
+             * Months
+             * @description savings divided by monthly_spending, rounded down to one decimal, such as 3.0. Null unless status is available or partial.
+             */
+            months: string | null;
+            /**
+             * Savings
+             * @description What is available on the savings accounts of the budget's currency, added up. An account without a known balance is left out, and status is then partial. Null for no_balance: an unknown balance is never shown as 0.
+             */
+            savings: string | null;
+            /**
+             * Status
+             * @description The first that applies, in the order no_balance, no_history, no_spending, partial, available. no_balance: no savings account of the budget's currency has a known balance, so there is no estimate. no_history: the ledger doesn't reach back before from, so there is no estimate. no_spending: monthly_spending isn't above 0, so there is no estimate. partial: the estimate is there, but a savings balance is unknown or out of date, or an account's transactions are out of date, or a payment of the three months may still turn out to be a transfer between own accounts, so it can be wrong.
+             * @enum {string}
+             */
+            status: "available" | "partial" | "no_balance" | "no_history" | "no_spending";
+            /**
+             * To
+             * @description The last of the three months, YYYY-MM.
+             */
+            to: string;
         };
         /**
          * BudgetAnalyticsSavingsTransfers

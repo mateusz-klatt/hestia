@@ -868,10 +868,10 @@ class _MovedSeries:
         return ((self._hint.label_source == "description" or item.label == self._hint.normalized_label)
                 and recurring._within_bridge_drift(Fraction(item.amount), self._amount))
 
-    def _fit(self, item: _Booked, before: date) -> tuple[bool, bool, int] | None:
+    def _fit(self, item: _Booked, before: date) -> tuple[bool, int, bool] | None:
         """How well a payment follows the one on ``before``: the lowest value fits best, ``None`` doesn't fit.
 
-        A payment on time comes first, then one that isn't from the first account, then the closest one. The first
+        A payment on time comes first, then the closest one, then one that isn't from the first account. The first
         account can also have paid for something else in the same shop, so its payment only counts on time.
         """
         day, returned = date.fromisoformat(item.day), item.key[0] in self._hint.account_ids
@@ -879,7 +879,7 @@ class _MovedSeries:
         late = miss > _MATCH_DAYS
         if returned and late or not recurring.MIN_GAP_DAYS <= (day - before).days <= commitments.LAPSED_AFTER_DAYS:
             return None
-        return late, returned, miss
+        return late, miss, returned
 
     def goes_on_with(self, item: _Booked) -> bool:
         """Whether a payment can be the next one. The first one after a move can come on another day of the month."""
@@ -889,11 +889,14 @@ class _MovedSeries:
                 and 1 <= (date.fromisoformat(item.day) - self._days[-1]).days <= commitments.LAPSED_AFTER_DAYS)
 
     def prefers(self, item: _Booked) -> bool:
-        """Whether a payment fits better than the last one. The first one after a move has no rhythm to compare with."""
-        if len(self.moved) < 2:
+        """Whether a payment fits better than the last one."""
+        if not self.moved:
             return False
         fit = self._fit(item, self._days[-2])
-        return fit is not None and fit < self._fit(self.moved[-1], self._days[-2])
+        if fit is None:
+            return False
+        current = self._fit(self.moved[-1], self._days[-2])
+        return current is None or fit < current
 
     def add(self, item: _Booked) -> None:
         self.moved.append(item)
@@ -961,11 +964,12 @@ def _with_moved(hint: recurring.RecurringHint, moved: Sequence[_Booked]) -> recu
 
 
 def moved_series(hints: Sequence[recurring.RecurringHint], transactions: Sequence[Mapping],
-                 closed_accounts: frozenset[str]) -> tuple[recurring.RecurringHint, ...]:
+                 closed_accounts: frozenset[str], *,
+                 evaluation_date: str | None = None) -> tuple[recurring.RecurringHint, ...]:
     """The series, updated where an open account has taken over the payments of another one."""
     movable = [index for index, hint in enumerate(hints) if not hint.receipt_label and not hint.matching_only]
     if not movable:
-        return joined_series(hints)
+        return joined_series(hints, evaluation_date=evaluation_date)
     since = min(hints[index].last_date for index in movable)
     candidates = defaultdict(list)
     for row in transactions:
@@ -983,25 +987,33 @@ def moved_series(hints: Sequence[recurring.RecurringHint], transactions: Sequenc
     for index, moved in zip(movable, moved_all):
         if moved:
             result[index] = _with_moved(hints[index], moved)
-    return joined_series(result)
+    return joined_series(result, evaluation_date=evaluation_date)
 
 
-def joined_series(hints: Sequence[recurring.RecurringHint]) -> tuple[recurring.RecurringHint, ...]:
+def joined_series(hints: Sequence[recurring.RecurringHint], *,
+                  evaluation_date: str | None = None) -> tuple[recurring.RecurringHint, ...]:
     """One series instead of two where another account has gone on with the payments of the first one.
 
     The new account gets a series of its own with its third payment, and the old one would stay due for as long as
-    nobody reads its account. Both accounts may have paid in the month of the move.
+    nobody reads its account. At most one month may overlap between the two series. Series named after a receipt
+    and series lying completely after ``evaluation_date`` never join. Fee series only join other fee series.
     """
     result, by_name = dict(enumerate(hints)), defaultdict(list)
     for index in sorted(result, key=lambda index: hints[index].first_date):
-        hint, earlier = hints[index], by_name[hints[index].currency, hints[index].normalized_label]
+        hint = hints[index]
+        if hint.receipt_label or (evaluation_date is not None and hint.first_date > evaluation_date):
+            continue
+        earlier = by_name[hint.currency, hint.normalized_label, hint.remittance_fee]
         first = date.fromisoformat(hint.first_date)
+        months = {item.date[:7] for item in (*hint.match_evidence, *hint.evidence)}
         amount = Fraction(hint.observed_amounts[0] if hint.observed_amounts else hint.amount)
         matching = [
             other for other in earlier
             if result[other].account_ids != hint.account_ids
             and -recurring.MIN_GAP_DAYS < (first - date.fromisoformat(result[other].last_date)).days
             <= commitments.LAPSED_AFTER_DAYS
+            and len(months & {item.date[:7]
+                              for item in (*result[other].match_evidence, *result[other].evidence)}) <= 1
             and recurring._within_bridge_drift(amount, Fraction(result[other].amount))
         ]
         if matching:

@@ -857,9 +857,93 @@ class BudgetForecastTests(unittest.TestCase):
         # Only the account that pays now has to be read.
         self.assertEqual(paid(before, after, source=unread), [4, 5, 6, 8, 9, 10, 11])
         self.assertEqual(paid(before, after, other=unread), [])
-        # Both accounts can have paid in the month of the move. Two months at the same time can be two loans.
-        self.assertEqual(paid(before, observed(second, 6, 7, 8, account="other")), [4, 5, 6, 7, 8])
+        # Two linked instalment series that share a month can be two loans and mark nothing.
+        self.assertEqual(paid(before, observed(second, 6, 7, 8, account="other")), [])
         self.assertEqual(paid(before, observed(second, 5, 6, 7, account="other")), [])
+        # Two linked instalment series overlapping on day 2 vs day 12 (gap -21 > -23) also share months.
+        overlap_schedule = _schedule("mtg", start_date="2026-04-01", due_day=7, amount="900",
+                                     match_references=[_match_reference(first), _match_reference(second)])
+        early_two = replace(
+            _observed_hints(("2026-04-02", "2026-05-02", "2026-06-02"), amount="900",
+                            description=f"RATA KREDYTU NR {first}", entry_prefix="e2-")[0],
+            account_ids=("source",),
+        )
+        later_twelve = replace(
+            _observed_hints(("2026-05-12", "2026-06-12", "2026-07-12"), amount="900",
+                            description=f"RATA KREDYTU NR {second}", entry_prefix="l12-")[0],
+            account_ids=("other",),
+        )
+        later_twelve = replace(later_twelve, evidence=tuple(
+            replace(item, account_id="other") for item in later_twelve.evidence))
+        self.assertEqual(
+            forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date=today, schedules=[overlap_schedule],
+                hints=[early_two, later_twelve],
+                account_timestamps={"source": fresh, "other": fresh}, reference_secret=_REFERENCE_SECRET,
+            ),
+            {},
+        )
+        # A weekend-shifted early June payment on source still shares schedule month 2026-06 with other.
+        due_one = _schedule("mtg", start_date="2026-03-01", due_day=1, amount="900",
+                            match_references=[_match_reference(first), _match_reference(second)])
+        jun_early = _observed_hints(("2026-03-01", "2026-04-01", "2026-05-01", "2026-05-29"), amount="900",
+                                    description=f"RATA KREDYTU NR {first}", entry_prefix="je-")[0]
+        jun_other = _observed_hints(("2026-06-01", "2026-07-01", "2026-08-01"), amount="900",
+                                    description=f"RATA KREDYTU NR {second}", entry_prefix="jo-")[0]
+        jun_other = replace(jun_other, account_ids=("other",), evidence=tuple(
+            replace(item, account_id="other") for item in jun_other.evidence))
+        self.assertEqual(
+            forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date=today, schedules=[due_one],
+                hints=[jun_early, jun_other],
+                account_timestamps={"source": fresh, "other": fresh}, reference_secret=_REFERENCE_SECRET,
+            ),
+            {},
+        )
+
+    def test_joined_series_keeps_each_scheduled_period_and_due_day(self):
+        reference = "TESTLN3333"
+        first_schedule = _schedule("old-loan", start_date="2026-08-01", end_date="2026-10-31", due_day=14,
+                                   amount="900", match_references=[_match_reference(reference)])
+        second_schedule = _schedule("new-loan", start_date="2026-11-01", end_date="2027-01-31", due_day=22,
+                                    amount="900", match_references=[_match_reference(reference)])
+        old_hint, = _observed_hints(("2026-08-14", "2026-09-14", "2026-10-14"), amount="900",
+                                    description=f"RATA KREDYTU NR {reference}", entry_prefix="old-")
+        new_hint, = _observed_hints(("2026-11-22", "2026-12-22", "2027-01-22"), amount="900",
+                                    description=f"RATA KREDYTU NR {reference}", entry_prefix="new-")
+        joined = replace(new_hint, account_ids=("other",), match_evidence=old_hint.evidence,
+                         evidence=tuple(replace(item, account_id="other") for item in new_hint.evidence))
+        fresh = (_stamp("2027-01-25"), None)
+        paid = forecast.schedule_evidence_paid_months(
+            owner="test-owner", evaluation_date="2027-01-25",
+            account_timestamps={"source": fresh, "other": fresh},
+            schedules=[first_schedule, second_schedule], hints=[joined], reference_secret=_REFERENCE_SECRET,
+        )
+        self.assertEqual(paid, {
+            "old-loan": frozenset({"2026-08", "2026-09", "2026-10"}),
+            "new-loan": frozenset({"2026-11", "2026-12", "2027-01"}),
+        })
+        # Two schedules claiming the same observed payment remain blocked.
+        overlap = _schedule("overlap-loan", start_date="2026-10-01", end_date="2026-12-31", due_day=14,
+                            amount="900", match_references=[_match_reference(reference)])
+        self.assertEqual(
+            forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date="2027-01-25",
+                account_timestamps={"source": fresh, "other": fresh},
+                schedules=[first_schedule, overlap], hints=[joined], reference_secret=_REFERENCE_SECRET,
+            ),
+            {},
+        )
+        # Hints without explicit occurrences still fall back to last_date matching.
+        empty_evidence = _hint(f"RATA KREDYTU NR {reference}", last_date="2026-10-14", amount="900", evidence=())
+        self.assertEqual(
+            forecast.schedule_evidence_paid_months(
+                owner="test-owner", evaluation_date="2026-10-20",
+                account_timestamps={"source": (_stamp("2026-10-20"), None)},
+                schedules=[first_schedule], hints=[empty_evidence], reference_secret=_REFERENCE_SECRET,
+            ),
+            {"old-loan": frozenset({"2026-10"})},
+        )
 
     def test_links_keep_same_day_loans_separate_and_also_cover_insurance(self):
         first, second, insurance = "TESTLN1234", "TESTLN5678", "INSURANCE3456"

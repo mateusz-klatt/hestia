@@ -92,7 +92,7 @@ Use qualifying booked credits from the previous income window. For start day `d 
 
 1. First match a unique prior credit and a unique current credit for the same receiving account and nonempty normalized debtor name. Remove both from further matching.
 2. Among unmatched rows, consume a prior credit with a current credit from a different selected account only when there is exactly one unmatched prior and one unmatched current credit for the same nonempty name in the category and currency, and there is no unresolved local ambiguity for the name. Local ambiguity means that after step 1 an account has both prior and current credits for that name in that category and currency, with more than one credit on at least one side. An account with only prior or only current credits can proceed to cross-account matching. A salary paid into account B then appears as actual income in B and consumes the old estimate from A even if the amount changed.
-3. A payer has nothing open once they have paid at least as often as in one of the two income windows before, counted on each account of that window (#768). Their remaining credits leave the partition. If no prior credit is left then, every other current credit is extra income, and the result is complete. So a bonus in one window, or a payment from a new payer next to the usual salary, doesn't make the income look incomplete.
+3. A payer has nothing open once they have paid at least as often as in one of the two income windows before, counted on each account of that window (#768). Some banks begin to add an address to a payer's name. So credits under an old name count too in the older window, if a bank account has paid into the same account in all three windows. The old name must be gone, and nobody else may use the bank accounts of these credits. Names that only begin alike are different payers. Their remaining credits leave the partition. If no prior credit is left then, every other current credit is extra income, and the result is complete. So a bonus in one window, or a payment from a new payer next to the usual salary, doesn't make the income look incomplete.
 4. If several credits could complete a match, suppress the pending estimates for that name and any unnamed prior credits in the partition. If a current credit has no name or no same-name prior candidate after local matching, suppress all remaining estimates in that category and currency because the payer cannot be attributed. Mark the month and its expected-income result `partial` for these ambiguities. Retain independently supported estimates. For indistinguishable or unnamed prior credits, a combined prior subtotal with no expected day is allowed only when there are zero current qualifying credits in that category and currency. Mark this fallback partial. With no prior evidence for a configured category, indicate missing evidence. `unavailable` means there is no prior estimate to evaluate. `none` means evidence shows no pending amount or the configured set is empty. `hestia/budget/analytics_views.py:107–117,175–193,499–501,546–553`, `hestia/budget/analytics_core.py:101–112`
 
 Two things come before these rules:
@@ -100,7 +100,7 @@ Two things come before these rules:
 - A payment in `income_suggestions` may belong to another month, so the month is `partial` while the question is open.
 - A credit with a one-off label is booked income, but no evidence: it matches no estimate, nothing like it is expected in the next window, it doesn't count for the payer's usual day, and `income_suggestions` never lists it.
 
-Two limits are known. A second regular payment that has just begun looks like an extra one, so nobody is warned if it is missing in the next window. A configured category without a prior credit still makes the month `partial`. The cash-flow projection leaves out rule 3.
+Three limits are known. A second regular payment that has just begun looks like an extra one, so nobody is warned if it is missing in the next window. If a payer's name changes between the last window and now, the month is `partial` until the next window. A configured category without a prior credit still makes the month `partial`. The cash-flow projection leaves out rule 3.
 
 For a supported unmatched stream use its prior exact amount. The expected date is the date in the current income window that falls on the prior day of the month, or the last day of that month if it is shorter. With start day 26, a salary of the 28th is expected on 28 December for January. If the expected day passed while that window remains open, leave the credit expected and label it delayed. Once the Warsaw date is past the end of the current month's income window, regular expected income is `none` and contributes zero to pace. Calendar-month rent pass-through is evaluated separately. Expose only category, amount, optional date and source. For `estimated` or `partial`, `expected_income.total` is the exact sum of the returned `items[].amount` when at least one item remains. An empty `partial` result has `total = null`. Closed months have booked income only. `hestia/budget/analytics_core.py:63–73,101–112`, `hestia/budget/analytics_views.py:510–525,546–553`
 
@@ -146,7 +146,7 @@ The window ends yesterday, because today isn't over. Banks book almost all purch
 - When a subscription moves to another account, its payments there are recognised by name and amount (choosing the closest amount when several series share the name), so it doesn't count twice. That also holds when it returns to its first account and pays within five days of the expected day. Another purchase at the same shop doesn't take the place of a payment that comes on time. A payment marked as one-off never continues a series.
 - A series that only closed accounts paid has ended.
 - If the new account pays more than five days off the usual day, only its payments tell the usual day from its second payment on. A single one can also be late or a purchase.
-- The new account's third payment gives it a series of its own. That one replaces the old one, so the old one doesn't stay due while nobody reads its account.
+- The new account's third payment gives it a series of its own. That one replaces the old one (when at most one month overlaps and it starts on or before the evaluation date), so the old one doesn't stay due while nobody reads its account.
 - A series has ended when there was no payment for over 45 days before its account was last read. This also holds for an account whose bank consent has expired.
 
 **Which instalments are still due**
@@ -164,7 +164,7 @@ A payment that the owner leaves out of the budget has `budget_amount` 0. It stil
 
 **Not booked yet.** This is what the current accounts have blocked: the booked balance minus the available one. An account counts only if its balance and its transactions come from the same refresh, because otherwise a purchase could be both blocked and booked. If a fixed payment due by today fits into what its account has blocked, it is taken out of this amount and stays among the fixed payments. `complete` is false when an account can't tell, and a credit card never can.
 
-**What can go to savings.** The current accounts card separates the amount available today from two scenarios through the end of the month. Both monthly endpoints use the same snapshot. The web requests contract `0.141.0` and the assistant's `budget_month` tool uses the same calculation. No transfer is executed.
+**What can go to savings.** The current accounts card separates the amount available today from two scenarios through the end of the month. Both monthly endpoints use the same snapshot. The web requests contract `0.141.0` or later, and the assistant's `budget_month` tool uses the same calculation. No transfer is executed.
 
 - `at_pace = left_now − still_to_pay` is the projected balance without further deposits. It counts everyday spending at the current pace and the full fixed payments still due, including mortgages. A hold already reflected in the available balance is deducted from the matching fixed payment once.
 - `in_budget` is the lowest of the opening amount and the closing balances for each day through month end. `lowest_on` is the first date of that minimum. All deposits and payments on one date are netted together. A payment due before a deposit can result in a shortfall even when the month ends above zero. The calculation does not predict the order within a day.
@@ -252,6 +252,41 @@ The result is `final` once `waiting_for` is empty:
 - A transfer between two currencies has two amounts, so its sides are never paired. Each one is counted only in its own currency.
 - The mark belongs to one currency, like the budget itself.
 
+### How long the savings last
+
+`savings_runway` (contract `0.142.0`, #772) says for how many months the savings pay for the household's spending if no income came in at all. It is a ratio for orientation and no forecast. Both monthly endpoints give it to a client that negotiates this version, and the assistant's tool `budget_month` returns it too. The household view of a member doesn't have it. It is `null` for a past month, without a configured budget, and when no savings account of the budget's currency is known. `hestia/budget/savings_runway.py`
+
+**The calculation.** `months` is `savings` divided by `monthly_spending`, rounded down to one decimal and written like `"3.0"`. With savings of 6000 and spending of 1000, 2000 and 3000 in the three months, `monthly_spending` is `"2000"` and `months` is `"3.0"`.
+
+- `savings` adds up what is available on the savings accounts of the budget's currency, from the same money overview as the forecast. `balance_date` is the day (Europe/Warsaw) of the oldest reading among these balances.
+- `monthly_spending` is the average of the three complete calendar months before the current one, `from` to `to`, rounded to 2 decimals. A month counts what the budget counts as an expense, minus refunds, on the day that the budget uses for each payment.
+- A loan instalment counts in full, also one that rent covers, because rent is income and no income counts here. So the spending can be higher than `summary.spent` of the same months.
+- A transfer between own accounts and the repayment of a card aren't expenses, so nothing counts twice. A payment that may still turn out to be such a transfer counts as the budget classifies it today, and the status is then `partial`, as the month of that payment is provisional.
+
+**The status.** The first row that applies counts.
+
+| `status` | Meaning | Null |
+| --- | --- | --- |
+| `no_balance` | No savings account of the currency has a known balance. An unknown balance is never shown as zero. | `savings`, `balance_date`, `months` |
+| `no_history` | No payment of the currency is older than `from`, so the three months may lack a part of their spending. | `monthly_spending`, `months` |
+| `no_spending` | The average isn't above zero. | `months` |
+| `partial` | The figure is there, but it can be wrong: a savings balance is unknown or out of date, a savings account has no known currency, the transactions of a selected account are out of date, or a payment of the three months may still turn out to be a transfer between own accounts. | |
+| `available` | The figure is there. | |
+
+With `no_balance` the spending is still given if the history allows it.
+
+**The web page** shows a tile next to the money on the accounts: the months with one decimal, the savings with the day of their balance, the average with its period, and a note that no income is counted. `partial` gets the mark for incomplete data. Instead of the number, `no_balance` shows "No balance from the bank" (`budget.money.unavailable`), and `no_history` and `no_spending` show a sentence of their own. The page calculates nothing. The figure is no alarm, so nothing in the tile is red.
+
+**Known limits**
+
+- No income counts, neither a salary nor rent nor a benefit, and no money on the current accounts. If some income stays, the savings last longer than this says.
+- There is no date on which the savings run out, and there are no scenarios with chosen incomes.
+- The figure has one currency, like the budget itself. Savings in another currency aren't converted.
+- Three months are a short time. One large purchase in them lowers the figure, and a yearly payment outside them isn't counted.
+- In the first days of a month the last card purchases of the month before may not be booked yet, so the average can still rise a little.
+- The check for `no_history` is coarse: one older payment of the currency on any selected account is enough, also when the history of another account starts later.
+- A selected account that hasn't been read for a long time makes the figure `partial`, also when nobody uses that account any more.
+
 ### Money flow of the accounts
 
 `GET /api/budget/analytics/money-flow?period=YYYY-MM` (contract `0.119.0`, #563) shows for each selected account what came in, what went out and where it went. Without `period` it is the current month, and a month in the future gives `400`. It reads the stored ledger and makes no bank request. The web page "Money flow" under "More" shows the owner of the budget, and everybody with the permission `budget.view` for it, the lines of each person's current accounts (`holders`), how much their accounts changed since the first of the month and of the year, and every account with its balances and the check. A transfer leads to the card of the other account on the page, so a credit card's repayment leads to what was bought with the card in the same month. No app shows any of it. `hestia/budget/money_flow.py`
@@ -278,7 +313,7 @@ So nothing counts twice: a purchase with a credit card is listed on the card, an
 - A balance contains the payments of its own day or not, depending on the time. Some banks also name an earlier day for it. The balances of the days around it decide which reading is right. If several are still possible and one of them fits the payments, `check` is `matches`.
 - Without a balance close by, `opening` and `closing` are calculated from another balance, as far back as the payments are known. `known_from` is the first day with a payment, if earlier ones of the month can be missing.
 
-**Each holder.** `holders` takes the current accounts of one holder together. A transfer between two of them isn't listed if both sides are in the month. `month` and `year` say by how much the money on the current, savings and other accounts and the debt on the cards changed, in the month and since 1 January. If `complete` is false, payments since then can be missing. A clean synced transaction window (`ledger_coverage` matching `transactions_fetched_at`, with no unresolved rows) that covers the whole range from `since` through `cutoff` also counts as complete and clears `known_from`, so an unused credit card or one whose first payment is later doesn't falsely show as incomplete. A joint account is its own group and is never split.
+**Each holder.** `holders` takes the current accounts of one holder together. A transfer between two of them isn't listed if both sides are in the month. `month` and `year` say by how much the money on the current, savings and other accounts and the debt on the cards changed, in the month and since 1 January. If `complete` is false, payments since then can be missing. A clean synced transaction window (`ledger_coverage` matching `transactions_fetched_at`, with no unresolved rows) that covers the whole range from `since` through `cutoff` also counts as complete and clears `known_from`, so an unused credit card or one whose first payment is later doesn't falsely show as incomplete. For an ended month the read has to be from a later day, because one from the last day can miss what was booked after it. The read proves nothing if the bank's balances of that time changed without a payment that explains it. A joint account is its own group and is never split.
 
 **Known limit.** Hestia has kept the balances of each day only since migration `0060` (late December 2026), and a check needs one from the days before the month. So January 2027 is usually the first month with a check.
 
@@ -381,7 +416,7 @@ Add **Budżet miesiąca / Monthly budget** as the default analytics tab. Keep **
 | Placement | Polski | English |
 | --- | --- | --- |
 | Heading and filters | Budżet miesiąca · Miesiąc · Waluta | Monthly budget · Month · Currency |
-| Month summary | Pozostało teraz · Zostaje po stałych opłatach · Prognoza na koniec miesiąca · Dostępne teraz na kontach · Wynik: listopad 2026 · Przelewy na oszczędności i z oszczędności | Remaining now · Left after fixed payments · Forecast for the month end · Available on accounts now · Result: November 2026 · Transfers to and from savings |
+| Month summary | Pozostało teraz · Zostaje po stałych opłatach · Prognoza na koniec miesiąca · Dostępne teraz na kontach · Oszczędności pokryją tyle miesięcy wydatków · Wynik: listopad 2026 · Przelewy na oszczędności i z oszczędności | Remaining now · Left after fixed payments · Forecast for the month end · Available on accounts now · Savings cover this many months of spending · Result: November 2026 · Transfers to and from savings |
 | Primary figures | Budżet z wpływów · Wydano do dziś · Pozostało | Budget received · Spent to date · Remaining |
 | Estimates and warnings | Oczekiwane wpływy · Według obecnego tempa budżet wyczerpie się około dnia N · Wynik wstępny · Niepełne dane o wpływach | Expected income · At this pace the budget runs out around day N · Provisional totals · Partial income evidence |
 | Month of an income | Miesiąc budżetu · Proponowany miesiąc · Zmień na: grudzień 2026 · Zostaw bez zmian | Budget month · Suggested month · Change to: December 2026 · Leave as it is |
@@ -391,7 +426,7 @@ Add **Budżet miesiąca / Monthly budget** as the default analytics tab. Keep **
 
 When `configuration.income_window` is present, append its localized short day-month range to **Budżet z wpływów / Budget received**, for example **20 paź – 19 lis / 20 Oct – 19 Nov**. Omit the range when the window is absent. `ui/src/budget/analytics/month_budget.tsx`
 
-The current month starts with **Remaining now**, the booked budget minus spending so far. Where available, **Left after fixed payments** shows the daily and weekly allowances. **Forecast for the month end** shows `forecast.month_end.remaining` and explains how the budget projection includes expected income. **Available on accounts now** shows `savings.left_now`, which excludes card debt and income reserved for next month. The headline warns about an actual negative balance. Below it, expected spending (`savings.still_to_pay`) and the signed projection (`savings.at_pace`) show the scenario without further income. A separate message gives the date and amount of any projected gap. Details explain the lowest balance with expected deposits and show estimates by holder when available. The server calculates all amounts. Closed months and servers without `forecast` show only the first of these cards. `ui/src/budget/analytics/month_summary.tsx`
+The current month starts with **Remaining now**, the booked budget minus spending so far. Where available, **Left after fixed payments** shows the daily and weekly allowances. **Forecast for the month end** shows `forecast.month_end.remaining` and explains how the budget projection includes expected income. **Available on accounts now** shows `savings.left_now`, which excludes card debt and income reserved for next month. The headline warns about an actual negative balance. Below it, expected spending (`savings.still_to_pay`) and the signed projection (`savings.at_pace`) show the scenario without further income. A separate message gives the date and amount of any projected gap. Details explain the lowest balance with expected deposits and show estimates by holder when available. **Savings cover this many months of spending** follows from contract `0.142.0`, as described under **How long the savings last**. The server calculates all amounts. Closed months and servers without `forecast` show only the first of these cards. `ui/src/budget/analytics/month_summary.tsx`
 
 Two more tiles follow (#560):
 

@@ -3,13 +3,14 @@
 import { Fragment, useEffect, useRef } from "react";
 import type { ReactNode } from "react";
 import { t } from "../../i18n";
+import type { MessageKey } from "../../i18n/locales/en";
 import { formatAmount, formatEstimate } from "../model";
 import { clampPercentString, compareCanonical, formatShortDate, isPositiveDecimal, isZero, monthLabel,
   ratioPercentFloor } from "./model";
 import type { AnalyticsMonthForecast, AnalyticsMonthForecastAllowance, AnalyticsMonthForecastLeftOut,
   AnalyticsMonthForecastLeftOutItem, AnalyticsMonthForecastPayment, AnalyticsMonthForecastSavings, AnalyticsMonthResult, AnalyticsMonthResultMove,
   AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetIncomeWindow, AnalyticsMonthlyBudgetPassThrough, AnalyticsMonthlyBudgetSummary,
-  AnalyticsSavingsTransfers } from "./model";
+  AnalyticsSavingsRunway, AnalyticsSavingsTransfers } from "./model";
 import { holderName } from "./money";
 
 const isNegative = (amount: string) => amount.startsWith("-");
@@ -309,6 +310,51 @@ function SavingsTile({ savings, rentCovers, end, currency, locale }: {
   );
 }
 
+/** Why there is no number of months. A status that this page doesn't know gets no sentence. */
+const RUNWAY_WITHOUT_NUMBER: Partial<Record<AnalyticsSavingsRunway["status"], MessageKey>> = {
+  no_balance: "budget.money.unavailable",
+  no_history: "budget.monthBudget.runwayNoHistory",
+  no_spending: "budget.monthBudget.runwayNoSpending",
+};
+
+/**
+ * For how many months the savings pay for the recent spending if no income came in (#772). The server divides.
+ * It is a ratio for orientation and no alarm, so nothing here is red.
+ */
+function RunwayTile({ runway, currency, locale }: { runway: AnalyticsSavingsRunway; currency: string; locale: string }) {
+  const money = (amount: string) => formatAmount(amount, currency, locale);
+  const { status, savings, months, balance_date: balanceDate, monthly_spending: spending } = runway;
+  const why = RUNWAY_WITHOUT_NUMBER[status];
+  const period = { from: monthLabel(runway.from, locale, "short"), to: monthLabel(runway.to, locale, "short") };
+  return (
+    <Tile title={t("budget.monthBudget.runwayTitle")} chips={status === "partial" ? [t("budget.money.partial")] : []}>
+      {months === null ? (why === undefined ? null : <p className="budget-muted">{t(why)}</p>) : (
+        <p className="budget-headline" data-alarm={false}>
+          {new Intl.NumberFormat(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(Number(months))}
+        </p>
+      )}
+      <dl>
+        {savings === null ? null : (
+          <>
+            <dt>
+              {t("budget.money.savings")}
+              {balanceDate === null ? null : <small className="budget-muted"> ({formatShortDate(balanceDate, locale)})</small>}
+            </dt>
+            <dd>{money(savings)}</dd>
+          </>
+        )}
+        {spending === null ? null : (
+          <>
+            <dt>{t("budget.monthBudget.runwaySpending", period)}</dt>
+            <dd>{money(spending)}</dd>
+          </>
+        )}
+      </dl>
+      <p className="budget-muted">{t("budget.monthBudget.runwayNote")}</p>
+    </Tile>
+  );
+}
+
 /** Saves that a month is settled with savings. Only for people who may edit the budget. */
 export interface MonthSettling {
   busy: boolean;
@@ -483,6 +529,7 @@ export function MonthSummary({ data, summary, locale, settling }: {
         <SavingsTile savings={forecast.savings} end={data.end} currency={data.currency} locale={locale}
           rentCovers={rentCoversMortgage(forecast, data.pass_through)} />
       ) : null}
+      {data.savings_runway ? <RunwayTile runway={data.savings_runway} currency={data.currency} locale={locale} /> : null}
       {resultProps === null || own !== null ? null : <ResultTile {...resultProps} />}
       {data.savings_transfers === undefined ? null : (
         <TransfersTile transfers={data.savings_transfers} currency={data.currency} locale={locale} />

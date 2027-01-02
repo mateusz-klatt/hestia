@@ -351,6 +351,32 @@ class ForecastLoanInsuranceTests(unittest.TestCase):
             self.assertEqual(sources(linked, *hints), ["mortgage"])
         self.assertIn("recurring", sources(linked, old, new))
 
+    def test_swapping_insurance_labels_preserves_total_with_moved_payer(self):
+        r1, r2 = "91000001", "91000002"
+        ts = {"a": (_stamp("2026-11-22"), None), "b": (_stamp("2026-11-22"), None)}
+
+        def paid_from(label, amount, *accounts):
+            return _hint(label, amount=amount, account_ids=accounts[-1:], evidence=tuple(
+                RecurringOccurrence(account, f"{label}-{index}", f"2026-{index + 8:02d}-15", "f" * 64)
+                for index, account in enumerate(accounts)))
+
+        loan_a = paid_from(f"RATA KREDYTU NR {r1}", "80", "a", "a", "a")
+        loan_b = paid_from(f"RATA KREDYTU NR {r2}", "80", "b", "b", "b")
+        for id_a, id_b in (("l1", "l2"), ("z1", "a2")):
+            s_a = _schedule(id_a, label="Loan A + ubezpieczenie", amount="100",
+                            match_references=[_match_reference(r1)])
+            s_b = _schedule(id_b, label="Loan B + ubezpieczenie", amount="100",
+                            match_references=[_match_reference(r2)])
+            for moved_label, fixed_label in (("SKŁADKA BEZP KREDYT A", "SKŁADKA BEZP KREDYT B"),
+                                             ("SKŁADKA BEZP KREDYT B", "SKŁADKA BEZP KREDYT A")):
+                with self.subTest(ids=(id_a, id_b), labels=(moved_label, fixed_label)):
+                    moved = paid_from(moved_label, "20", "a", "a", "b")
+                    fixed = paid_from(fixed_label, "20", "b", "b", "b")
+                    result = _forecast(schedules=[s_a, s_b], hints=[loan_a, loan_b, moved, fixed], months=1,
+                                       account_timestamps=ts)
+                    self.assertEqual([(item["source"], item["amount"]) for item in result["months"][0]["items"]],
+                                     [("mortgage", "100"), ("mortgage", "100")])
+
     def test_exact_reference_does_not_absorb_multiple_installments(self):
         reference = "91000001"
         linked = _schedule("linked", label="Rata + ubezpieczenie",
