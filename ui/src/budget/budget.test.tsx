@@ -3011,6 +3011,8 @@ describe("receipts tab & capability gate", () => {
     expect(button("Receipts and documents").getAttribute("aria-pressed")).toBe("true");
     expect(button("Recurring").getAttribute("aria-pressed")).toBe("false");
     expect(button("Recurring").getAttribute("aria-busy")).toBe("true");
+    expect(host.querySelector('.budget-status[role="status"]')?.textContent).toBe("Loading budget…");
+    expect(host.querySelector<HTMLElement>("[data-budget-view-body]")?.hidden).toBe(true);
     expect(host.querySelector<HTMLInputElement>('input[name="query"]')?.value).toBe("Tab");
     expect(host.querySelector<HTMLInputElement>('input[name="raw_shop_name"]')?.value).toBe("Edited Unsaved Shop");
 
@@ -3022,6 +3024,7 @@ describe("receipts tab & capability gate", () => {
 
     expect(button("Receipts and documents").getAttribute("aria-pressed")).toBe("true");
     expect(host.querySelector(".budget-nav button[aria-busy=\"true\"]")).toBeNull();
+    expect(host.querySelector<HTMLElement>("[data-budget-view-body]")?.hidden).toBe(false);
     expect(host.querySelector<HTMLInputElement>('input[name="query"]')?.value).toBe("Tab");
     expect(host.querySelector<HTMLInputElement>('input[name="raw_shop_name"]')?.value).toBe("Edited Unsaved Shop");
 
@@ -3566,12 +3569,16 @@ describe("simple everyday navigation", () => {
       await Promise.resolve();
     });
 
-    // While authorization is pending, Paragony i dowody stays active/pressed and Cykliczne is busy (not pressed).
+    // While authorization is pending, Paragony i dowody stays active/pressed, its stale body is hidden behind a loading state,
+    // and Cykliczne is busy (not pressed) without fetching recurring data before capabilities resolve (#750).
     expect(button("Paragony i dowody").getAttribute("aria-pressed")).toBe("true");
     expect(button("Cykliczne").getAttribute("aria-pressed")).toBe("false");
     expect(button("Cykliczne").getAttribute("aria-busy")).toBe("true");
     expect(pressedTabs().map((btn) => btn.textContent)).toEqual(["Paragony i dowody"]);
     expect(busyTabs().map((btn) => btn.textContent)).toEqual(["Cykliczne"]);
+    expect(host.querySelector('.budget-status[role="status"]')?.textContent).toBe("Wczytywanie budżetu…");
+    expect(host.querySelector<HTMLElement>("[data-budget-view-body]")?.hidden).toBe(true);
+    expect(api.recurring).not.toHaveBeenCalled();
 
     await act(async () => {
       capPending.settle({ ok: true, data: authorization });
@@ -3579,10 +3586,12 @@ describe("simple everyday navigation", () => {
     });
     await settle();
 
-    // Once authorized, only Cykliczne is pressed (and no longer busy) while recurring data loads.
+    // Once authorized, only Cykliczne is pressed (and no longer busy), the view body is shown, and recurring data loads.
     expect(button("Paragony i dowody").getAttribute("aria-pressed")).toBe("false");
     expect(pressedTabs().map((btn) => btn.textContent)).toEqual(["Cykliczne"]);
     expect(busyTabs()).toEqual([]);
+    expect(host.querySelector<HTMLElement>("[data-budget-view-body]")?.hidden).toBe(false);
+    expect(api.recurring).toHaveBeenCalledTimes(1);
     expect(host.querySelector('[role="status"]')?.textContent).toBe("Wczytywanie powtarzalnych wydatków…");
 
     await act(async () => {
