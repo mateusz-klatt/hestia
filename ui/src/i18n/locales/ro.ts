@@ -1753,7 +1753,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Cheltuieli lunare medii ({from} – {to})",
   "budget.monthBudget.runwayNote": "Nu se ia în calcul niciun venit, deci nici salariu, nici chirie, nici alocații. Ratele la credite se iau în calcul integral.",
   "budget.monthBudget.runwayNoHistory": "Prea puține date: sunt necesare trei luni complete.",
-  "budget.monthBudget.runwayNoSpending": "Nu s-au înregistrat cheltuieli în aceste luni.",
+  "budget.monthBudget.runwayNoSpending": "Cheltuielile medii după rambursări sunt zero sau mai mici.",
   "budget.monthBudget.incomeMonthTitle": "Este acest venit în luna potrivită?",
   "budget.monthBudget.incomeMonthOther": "Luna sugerată",
   "budget.monthBudget.incomeMonthWhy": "Același plătitor a plătit de două ori pentru o lună și deloc pentru luna vecină.",

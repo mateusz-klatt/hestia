@@ -1754,7 +1754,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "औसत मासिक खर्च ({from} – {to})",
   "budget.monthBudget.runwayNote": "कोई आय नहीं गिनी गई है, यानी न वेतन, न किराया, न सरकारी भत्ता। ऋण की किस्तें पूरी गिनी गई हैं।",
   "budget.monthBudget.runwayNoHistory": "पिछला डेटा कम है: तीन पूरे महीने चाहिए।",
-  "budget.monthBudget.runwayNoSpending": "इन महीनों में कोई खर्च दर्ज नहीं हुआ।",
+  "budget.monthBudget.runwayNoSpending": "धन-वापसी के बाद औसत खर्च शून्य या उससे कम है।",
   "budget.monthBudget.incomeMonthTitle": "क्या यह आय सही महीने में है?",
   "budget.monthBudget.incomeMonthOther": "सुझाया गया महीना",
   "budget.monthBudget.incomeMonthWhy": "एक ही भुगतानकर्ता ने एक महीने के लिए दो बार भुगतान किया और उससे सटे महीने के लिए एक बार भी नहीं।",

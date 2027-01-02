@@ -1753,7 +1753,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "每月平均支出（{from} – {to}）",
   "budget.monthBudget.runwayNote": "不計入任何收入，即不含薪資、租金或政府補助。貸款期款全額計入。",
   "budget.monthBudget.runwayNoHistory": "歷史資料不足：需要三個完整月份。",
-  "budget.monthBudget.runwayNoSpending": "這些月份沒有支出記錄。",
+  "budget.monthBudget.runwayNoSpending": "扣除退款後的平均支出為零或更低。",
   "budget.monthBudget.incomeMonthTitle": "這筆收入歸在正確的月份嗎？",
   "budget.monthBudget.incomeMonthOther": "建議月份",
   "budget.monthBudget.incomeMonthWhy": "同一付款方為某個月付款兩次，卻沒有為相鄰的月份付款。",

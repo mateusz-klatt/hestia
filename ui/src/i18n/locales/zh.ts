@@ -1754,7 +1754,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "月均支出（{from} – {to}）",
   "budget.monthBudget.runwayNote": "不计入任何收入，即不含工资、租金或政府补贴。贷款分期还款全额计入。",
   "budget.monthBudget.runwayNoHistory": "历史数据不足：需要三个完整月份。",
-  "budget.monthBudget.runwayNoSpending": "这些月份没有支出记录。",
+  "budget.monthBudget.runwayNoSpending": "扣除退款后的平均支出为零或更低。",
   "budget.monthBudget.incomeMonthTitle": "这笔收入归在正确的月份吗？",
   "budget.monthBudget.incomeMonthOther": "建议月份",
   "budget.monthBudget.incomeMonthWhy": "同一付款方为某个月付款两次，却没有为相邻的月份付款。",

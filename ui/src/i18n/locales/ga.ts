@@ -1754,7 +1754,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Meánchaiteachas míosúil ({from} – {to})",
   "budget.monthBudget.runwayNote": "Ní áirítear aon ioncam, mar sin níl tuarastal, cíos ná sochar san áireamh. Áirítear tráthchodanna iasachta ina n-iomláine.",
   "budget.monthBudget.runwayNoHistory": "Róbheagán sonraí: tá trí mhí iomlána ag teastáil.",
-  "budget.monthBudget.runwayNoSpending": "Níor taifeadadh aon chaiteachas sna míonna seo.",
+  "budget.monthBudget.runwayNoSpending": "Is nialas nó níos lú an meánchaiteachas tar éis aisíocaíochtaí.",
   "budget.monthBudget.incomeMonthTitle": "An bhfuil an t-ioncam seo sa mhí cheart?",
   "budget.monthBudget.incomeMonthOther": "Mí mholta",
   "budget.monthBudget.incomeMonthWhy": "D’íoc an t-íocóir céanna faoi dhó as mí amháin agus níor íoc sé ar chor ar bith as an mí in aice léi.",

@@ -1752,7 +1752,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Dépenses mensuelles moyennes ({from} – {to})",
   "budget.monthBudget.runwayNote": "Aucun revenu n’est compté : ni salaire, ni loyer, ni allocations. Les mensualités de prêt sont comptées en entier.",
   "budget.monthBudget.runwayNoHistory": "Trop peu de données : il faut trois mois complets.",
-  "budget.monthBudget.runwayNoSpending": "Aucune dépense n’a été enregistrée au cours de ces mois.",
+  "budget.monthBudget.runwayNoSpending": "Les dépenses moyennes après remboursements sont nulles ou inférieures.",
   "budget.monthBudget.incomeMonthTitle": "Ce revenu est-il dans le bon mois ?",
   "budget.monthBudget.incomeMonthOther": "Mois suggéré",
   "budget.monthBudget.incomeMonthWhy": "Le même payeur a payé deux fois pour un mois et pas du tout pour le mois voisin.",

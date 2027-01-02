@@ -1753,7 +1753,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Gennemsnitlige månedlige udgifter ({from} – {to})",
   "budget.monthBudget.runwayNote": "Ingen indtægter er regnet med, altså hverken løn, husleje eller offentlig støtte. Ydelser på lån er regnet med fuldt ud.",
   "budget.monthBudget.runwayNoHistory": "For få data: der skal bruges tre hele måneder.",
-  "budget.monthBudget.runwayNoSpending": "Der er ikke registreret udgifter i disse måneder.",
+  "budget.monthBudget.runwayNoSpending": "Gennemsnitlige udgifter efter tilbagebetalinger er nul eller lavere.",
   "budget.monthBudget.incomeMonthTitle": "Er denne indtægt i den rigtige måned?",
   "budget.monthBudget.incomeMonthOther": "Foreslået måned",
   "budget.monthBudget.incomeMonthWhy": "Den samme betaler har betalt to gange for én måned og slet ikke for nabomåneden.",

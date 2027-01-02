@@ -1754,7 +1754,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "월평균 지출 ({from} – {to})",
   "budget.monthBudget.runwayNote": "급여, 임대료, 정부 지원금 등 수입은 전혀 계산하지 않습니다. 대출 납입금은 전액 계산합니다.",
   "budget.monthBudget.runwayNoHistory": "이전 데이터가 부족합니다. 온전한 3개월이 필요합니다.",
-  "budget.monthBudget.runwayNoSpending": "이 기간에 기록된 지출이 없습니다.",
+  "budget.monthBudget.runwayNoSpending": "환불 반영 후 평균 지출이 0 이하입니다.",
   "budget.monthBudget.incomeMonthTitle": "이 수입이 올바른 월에 있나요?",
   "budget.monthBudget.incomeMonthOther": "제안된 월",
   "budget.monthBudget.incomeMonthWhy": "같은 지급인이 한 달분은 두 번 지급하고 바로 옆 달분은 한 번도 지급하지 않았습니다.",

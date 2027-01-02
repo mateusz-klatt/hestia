@@ -1754,7 +1754,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Chi tiêu trung bình hằng tháng ({from} – {to})",
   "budget.monthBudget.runwayNote": "Không tính bất kỳ thu nhập nào, tức là không có lương, tiền thuê hay trợ cấp. Các khoản trả góp khoản vay được tính đầy đủ.",
   "budget.monthBudget.runwayNoHistory": "Chưa đủ dữ liệu: cần ba tháng đầy đủ.",
-  "budget.monthBudget.runwayNoSpending": "Không có chi tiêu nào được ghi nhận trong những tháng này.",
+  "budget.monthBudget.runwayNoSpending": "Chi tiêu trung bình sau khi hoàn tiền bằng không hoặc thấp hơn.",
   "budget.monthBudget.incomeMonthTitle": "Khoản thu nhập này có đúng tháng không?",
   "budget.monthBudget.incomeMonthOther": "Tháng được đề xuất",
   "budget.monthBudget.incomeMonthWhy": "Cùng một người trả đã trả hai lần cho một tháng và không trả lần nào cho tháng liền kề.",

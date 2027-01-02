@@ -1754,7 +1754,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "รายจ่ายเฉลี่ยต่อเดือน ({from} – {to})",
   "budget.monthBudget.runwayNote": "ไม่นับรายรับใด ๆ จึงไม่รวมเงินเดือน ค่าเช่า หรือเงินช่วยเหลือจากรัฐ ส่วนค่างวดเงินกู้นับเต็มจำนวน",
   "budget.monthBudget.runwayNoHistory": "ข้อมูลย้อนหลังไม่พอ ต้องมีข้อมูลครบสามเดือนเต็ม",
-  "budget.monthBudget.runwayNoSpending": "ไม่มีรายจ่ายที่บันทึกไว้ในเดือนเหล่านี้",
+  "budget.monthBudget.runwayNoSpending": "รายจ่ายเฉลี่ยหลังหักเงินคืนเป็นศูนย์หรือต่ำกว่า",
   "budget.monthBudget.incomeMonthTitle": "รายรับนี้อยู่ในเดือนที่ถูกต้องหรือไม่",
   "budget.monthBudget.incomeMonthOther": "เดือนที่แนะนำ",
   "budget.monthBudget.incomeMonthWhy": "ผู้จ่ายรายเดียวกันจ่ายสองครั้งสำหรับเดือนหนึ่ง แต่ไม่ได้จ่ายเลยสำหรับเดือนที่ติดกัน",

@@ -1791,7 +1791,7 @@ const en = {
   "budget.monthBudget.runwaySpending": "Average monthly spending ({from} – {to})",
   "budget.monthBudget.runwayNote": "No income is counted, so no salary, rent or benefit. Loan instalments count in full.",
   "budget.monthBudget.runwayNoHistory": "Not enough history: three complete months are needed.",
-  "budget.monthBudget.runwayNoSpending": "No spending was recorded in these months.",
+  "budget.monthBudget.runwayNoSpending": "Average spending after refunds is zero or lower.",
   "budget.monthBudget.incomeMonthTitle": "Is this income in the right month?",
   "budget.monthBudget.incomeMonthOther": "Suggested month",
   "budget.monthBudget.incomeMonthWhy": "The same payer paid twice for one month and not at all for the month next to it.",

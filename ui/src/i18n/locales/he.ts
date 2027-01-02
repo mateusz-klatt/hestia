@@ -1753,7 +1753,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "הוצאה חודשית ממוצעת ({from} – {to})",
   "budget.monthBudget.runwayNote": "לא נספרת שום הכנסה, כלומר בלי משכורת, שכירות או קצבאות. תשלומי ההלוואות נספרים במלואם.",
   "budget.monthBudget.runwayNoHistory": "אין מספיק נתונים: נדרשים שלושה חודשים מלאים.",
-  "budget.monthBudget.runwayNoSpending": "לא נרשמו הוצאות בחודשים האלה.",
+  "budget.monthBudget.runwayNoSpending": "הוצאה ממוצעת לאחר החזרים היא אפס או נמוכה יותר.",
   "budget.monthBudget.incomeMonthTitle": "האם הכנסה זו נמצאת בחודש הנכון?",
   "budget.monthBudget.incomeMonthOther": "החודש המוצע",
   "budget.monthBudget.incomeMonthWhy": "אותו משלם שילם פעמיים עבור חודש אחד ולא שילם כלל עבור החודש הסמוך לו.",

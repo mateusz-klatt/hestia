@@ -1753,7 +1753,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Průměrné měsíční výdaje ({from} – {to})",
   "budget.monthBudget.runwayNote": "Nepočítají se žádné příjmy, tedy ani mzda, nájemné nebo sociální dávky. Splátky úvěrů se počítají v plné výši.",
   "budget.monthBudget.runwayNoHistory": "Příliš krátká historie: jsou potřeba tři úplné měsíce.",
-  "budget.monthBudget.runwayNoSpending": "V těchto měsících nebyly zaznamenány žádné výdaje.",
+  "budget.monthBudget.runwayNoSpending": "Průměrné výdaje po započtení vratek jsou nulové nebo nižší.",
   "budget.monthBudget.incomeMonthTitle": "Je tento příjem ve správném měsíci?",
   "budget.monthBudget.incomeMonthOther": "Navrhovaný měsíc",
   "budget.monthBudget.incomeMonthWhy": "Stejný plátce zaplatil za jeden měsíc dvakrát a za sousední ani jednou.",

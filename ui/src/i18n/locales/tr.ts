@@ -1753,7 +1753,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Ortalama aylık harcama ({from} – {to})",
   "budget.monthBudget.runwayNote": "Hiçbir gelir hesaba katılmaz; yani maaş, kira veya devlet yardımı yoktur. Kredi taksitleri tam olarak hesaba katılır.",
   "budget.monthBudget.runwayNoHistory": "Yeterli geçmiş veri yok: üç tam ay gerekir.",
-  "budget.monthBudget.runwayNoSpending": "Bu aylarda hiç harcama kaydedilmedi.",
+  "budget.monthBudget.runwayNoSpending": "İadelerden sonraki ortalama harcama sıfır veya daha düşük.",
   "budget.monthBudget.incomeMonthTitle": "Bu gelir doğru ayda mı?",
   "budget.monthBudget.incomeMonthOther": "Önerilen ay",
   "budget.monthBudget.incomeMonthWhy": "Aynı kişi veya kurum bir ay için iki kez ödeme yaptı, yanındaki ay için ise hiç yapmadı.",

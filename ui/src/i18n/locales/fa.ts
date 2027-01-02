@@ -1753,7 +1753,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "میانگین هزینهٔ ماهانه ({from} – {to})",
   "budget.monthBudget.runwayNote": "هیچ درآمدی حساب نشده است، یعنی نه حقوق، نه اجاره و نه کمک‌هزینهٔ دولتی. اقساط وام به‌طور کامل حساب شده‌اند.",
   "budget.monthBudget.runwayNoHistory": "دادهٔ گذشته کافی نیست: سه ماه کامل لازم است.",
-  "budget.monthBudget.runwayNoSpending": "در این ماه‌ها هیچ هزینه‌ای ثبت نشده است.",
+  "budget.monthBudget.runwayNoSpending": "میانگین هزینه پس از مبالغ برگشتی صفر یا کمتر است.",
   "budget.monthBudget.incomeMonthTitle": "آیا این درآمد در ماه درست قرار دارد؟",
   "budget.monthBudget.incomeMonthOther": "ماه پیشنهادی",
   "budget.monthBudget.incomeMonthWhy": "یک پرداخت‌کننده برای یک ماه دو بار پرداخت کرده و برای ماه کناری آن هیچ پرداختی نداشته است.",

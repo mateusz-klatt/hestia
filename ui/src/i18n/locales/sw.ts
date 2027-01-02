@@ -1753,7 +1753,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Wastani wa matumizi ya kila mwezi ({from} – {to})",
   "budget.monthBudget.runwayNote": "Hakuna mapato yanayohesabiwa, yaani hakuna mshahara, kodi ya nyumba wala ruzuku ya serikali. Awamu za mikopo zinahesabiwa kikamilifu.",
   "budget.monthBudget.runwayNoHistory": "Data haitoshi: inahitajika miezi mitatu kamili.",
-  "budget.monthBudget.runwayNoSpending": "Hakuna matumizi yaliyorekodiwa katika miezi hii.",
+  "budget.monthBudget.runwayNoSpending": "Wastani wa matumizi baada ya marejesho ni sifuri au chini zaidi.",
   "budget.monthBudget.incomeMonthTitle": "Je, mapato haya yako katika mwezi sahihi?",
   "budget.monthBudget.incomeMonthOther": "Mwezi uliopendekezwa",
   "budget.monthBudget.incomeMonthWhy": "Mlipaji yuleyule alilipa mara mbili kwa mwezi mmoja na hakulipa kabisa kwa mwezi ulio karibu nao.",

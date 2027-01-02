@@ -1772,7 +1772,7 @@ const pl: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Średnie miesięczne wydatki ({from} – {to})",
   "budget.monthBudget.runwayNote": "Bez żadnych wpływów, czyli bez pensji, czynszu i świadczeń. Raty kredytów są liczone w całości.",
   "budget.monthBudget.runwayNoHistory": "Za mało historii: potrzebne są trzy pełne miesiące.",
-  "budget.monthBudget.runwayNoSpending": "W tych miesiącach nie zapisano żadnych wydatków.",
+  "budget.monthBudget.runwayNoSpending": "Średnie wydatki po zwrotach wynoszą zero lub mniej.",
   "budget.monthBudget.incomeMonthTitle": "Czy ten wpływ jest we właściwym miesiącu?",
   "budget.monthBudget.incomeMonthOther": "Proponowany miesiąc",
   "budget.monthBudget.incomeMonthWhy": "Ten sam płatnik zapłacił dwa razy za jeden miesiąc i ani razu za sąsiedni.",

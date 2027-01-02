@@ -1753,7 +1753,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Средние расходы в месяц ({from} – {to})",
   "budget.monthBudget.runwayNote": "Доходы не учитываются: ни зарплата, ни арендная плата, ни пособия. Платежи по кредитам учитываются полностью.",
   "budget.monthBudget.runwayNoHistory": "Слишком мало данных: нужны три полных месяца.",
-  "budget.monthBudget.runwayNoSpending": "За эти месяцы расходов не записано.",
+  "budget.monthBudget.runwayNoSpending": "Средние расходы после возвратов равны нулю или меньше.",
   "budget.monthBudget.incomeMonthTitle": "Этот доход отнесён к правильному месяцу?",
   "budget.monthBudget.incomeMonthOther": "Предлагаемый месяц",
   "budget.monthBudget.incomeMonthWhy": "Один и тот же плательщик заплатил за один месяц дважды, а за соседний — ни разу.",

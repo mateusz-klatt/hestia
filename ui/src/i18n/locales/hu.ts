@@ -1753,7 +1753,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Átlagos havi kiadás ({from} – {to})",
   "budget.monthBudget.runwayNote": "Semmilyen bevétel nem számít bele, tehát sem fizetés, sem bérleti díj, sem állami juttatás. A hitelek törlesztőrészletei teljes összegben számítanak.",
   "budget.monthBudget.runwayNoHistory": "Kevés a korábbi adat: három teljes hónap szükséges.",
-  "budget.monthBudget.runwayNoSpending": "Ezekben a hónapokban nem volt rögzített kiadás.",
+  "budget.monthBudget.runwayNoSpending": "A visszatérítések utáni átlagos kiadás nulla vagy kevesebb.",
   "budget.monthBudget.incomeMonthTitle": "A megfelelő hónapban van ez a bevétel?",
   "budget.monthBudget.incomeMonthOther": "Javasolt hónap",
   "budget.monthBudget.incomeMonthWhy": "Ugyanaz a fizető az egyik hónapra kétszer fizetett, a szomszédos hónapra pedig egyszer sem.",

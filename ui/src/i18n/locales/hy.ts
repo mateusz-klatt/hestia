@@ -1754,7 +1754,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Միջին ամսական ծախսեր ({from} – {to})",
   "budget.monthBudget.runwayNote": "Ոչ մի եկամուտ չի հաշվվում՝ ո՛չ աշխատավարձ, ո՛չ վարձավճար, ո՛չ նպաստ։ Վարկերի վճարամասերը հաշվվում են ամբողջությամբ։",
   "budget.monthBudget.runwayNoHistory": "Նախորդ տվյալները քիչ են․ անհրաժեշտ է երեք ամբողջական ամիս։",
-  "budget.monthBudget.runwayNoSpending": "Այս ամիսներին ծախսեր չեն գրանցվել։",
+  "budget.monthBudget.runwayNoSpending": "Վերադարձներից հետո միջին ծախսը զրո է կամ ավելի ցածր։",
   "budget.monthBudget.incomeMonthTitle": "Այս եկամուտը ճի՞շտ ամսում է։",
   "budget.monthBudget.incomeMonthOther": "Առաջարկվող ամիս",
   "budget.monthBudget.incomeMonthWhy": "Նույն վճարողը մեկ ամսվա համար վճարել է երկու անգամ, իսկ հարևան ամսվա համար՝ ոչ մի անգամ։",

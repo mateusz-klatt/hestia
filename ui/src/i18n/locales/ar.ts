@@ -1753,7 +1753,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "متوسط الإنفاق الشهري ({from} – {to})",
   "budget.monthBudget.runwayNote": "لا يُحتسب أي دخل، أي لا راتب ولا إيجار ولا إعانات. وتُحتسب أقساط القروض بالكامل.",
   "budget.monthBudget.runwayNoHistory": "البيانات السابقة غير كافية: يلزم توفر ثلاثة أشهر كاملة.",
-  "budget.monthBudget.runwayNoSpending": "لم يُسجَّل أي إنفاق في هذه الأشهر.",
+  "budget.monthBudget.runwayNoSpending": "متوسط الإنفاق بعد المبالغ المستردة هو صفر أو أقل.",
   "budget.monthBudget.incomeMonthTitle": "هل هذا الدخل في الشهر الصحيح؟",
   "budget.monthBudget.incomeMonthOther": "الشهر المقترح",
   "budget.monthBudget.incomeMonthWhy": "دفعت الجهة نفسها مرتين لشهر واحد، ولم تدفع شيئًا للشهر المجاور له.",

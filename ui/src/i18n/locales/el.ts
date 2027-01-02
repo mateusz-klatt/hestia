@@ -1754,7 +1754,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Μέσα μηνιαία έξοδα ({from} – {to})",
   "budget.monthBudget.runwayNote": "Δεν υπολογίζονται έσοδα, δηλαδή ούτε μισθός, ούτε ενοίκιο, ούτε επιδόματα. Οι δόσεις των δανείων υπολογίζονται ολόκληρες.",
   "budget.monthBudget.runwayNoHistory": "Πολύ λίγα δεδομένα: χρειάζονται τρεις πλήρεις μήνες.",
-  "budget.monthBudget.runwayNoSpending": "Δεν καταγράφηκαν έξοδα αυτούς τους μήνες.",
+  "budget.monthBudget.runwayNoSpending": "Τα μέσα έξοδα μετά τις επιστροφές είναι μηδέν ή χαμηλότερα.",
   "budget.monthBudget.incomeMonthTitle": "Είναι αυτό το έσοδο στον σωστό μήνα;",
   "budget.monthBudget.incomeMonthOther": "Προτεινόμενος μήνας",
   "budget.monthBudget.incomeMonthWhy": "Ο ίδιος πληρωτής πλήρωσε δύο φορές για έναν μήνα και καμία για τον διπλανό.",

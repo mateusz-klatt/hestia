@@ -1753,7 +1753,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Vidējie mēneša izdevumi ({from} – {to})",
   "budget.monthBudget.runwayNote": "Ienākumi netiek skaitīti, tātad ne alga, ne īre, ne pabalsti. Aizdevumu maksājumi tiek skaitīti pilnā apmērā.",
   "budget.monthBudget.runwayNoHistory": "Par maz datu: vajadzīgi trīs pilni mēneši.",
-  "budget.monthBudget.runwayNoSpending": "Šajos mēnešos nav reģistrēti izdevumi.",
+  "budget.monthBudget.runwayNoSpending": "Vidējie izdevumi pēc atmaksām ir nulle vai mazāki.",
   "budget.monthBudget.incomeMonthTitle": "Vai šie ienākumi ir pareizajā mēnesī?",
   "budget.monthBudget.incomeMonthOther": "Ieteiktais mēnesis",
   "budget.monthBudget.incomeMonthWhy": "Tas pats maksātājs par vienu mēnesi samaksāja divreiz, bet par blakus mēnesi – ne reizi.",
