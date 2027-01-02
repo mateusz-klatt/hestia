@@ -2564,9 +2564,9 @@ describe("mountAlarm", () => {
 
     let currentMode: AlarmMode = "auto";
     const fetchStatus = vi.fn(() => Promise.resolve(status({ mode: currentMode })));
-    const setMode = vi.fn((mode: AlarmMode) => {
+    const setMode = vi.fn<AlarmApi["setMode"]>((mode: AlarmMode) => {
       currentMode = mode;
-      return Promise.resolve({ ok: true as const, mode, effective_armed: mode === "armed", household: "occupied" as const });
+      return Promise.resolve({ ok: true, mode, effective_armed: mode === "armed", household: "occupied" });
     });
     const confirm = vi.fn(() => false);
     const els = harness();
@@ -2606,6 +2606,20 @@ describe("mountAlarm", () => {
       await flush();
       expect(confirm).not.toHaveBeenCalled();
       expect(setMode).toHaveBeenLastCalledWith("auto");
+
+      // Re-clicking Armed while a confirmed Disarmed write is still in flight still asks for confirmation.
+      confirm.mockClear().mockReturnValue(true);
+      btn("armed").click();
+      await flush();
+      const pendingDisarm = deferred<AlarmModeResult>();
+      setMode.mockImplementationOnce(() => pendingDisarm.promise);
+      confirm.mockClear().mockReturnValueOnce(true).mockReturnValueOnce(false);
+      btn("disarmed").click();
+      btn("armed").click();
+      expect(confirm.mock.calls).toEqual([["Disarm the alarm?"], ["Arm the alarm?"]]);
+      pendingDisarm.resolve({ ok: true, mode: "disarmed", effective_armed: false, household: "occupied" });
+      await flush();
+      expect(setMode).toHaveBeenLastCalledWith("disarmed");
     } finally {
       styleEl.remove();
     }
