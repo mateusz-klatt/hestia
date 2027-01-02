@@ -92,10 +92,13 @@ class ScopeTests(McpServiceBase):
 class OperationTests(unittest.TestCase):
     """Every state for every kind of device: the ops, or the refusal."""
 
-    def ops(self, kind, *, level=None, switch_state=False, power_w=None, energy_kwh=None, channels=frozenset(), **args):
+    def ops(self, kind, *, level=None, switch_state=False, switch_reported=None, power_w=None, energy_kwh=None,
+            channels=frozenset(), **args):
+        if switch_reported is None:
+            switch_reported = switch_state is not None
         try:
             entry = {"type": kind, "level": level, "switch": switch_state, "power_w": power_w, "energy_kwh": energy_kwh}
-            return mcp_control._device_ops(1, entry, args, set(channels))
+            return mcp_control._device_ops(1, entry, args, set(channels), switch_reported=switch_reported)
         except mcp_control._Refused as refused:
             return refused.code, refused.field
 
@@ -103,6 +106,8 @@ class OperationTests(unittest.TestCase):
         for kind, on in itertools.product(("light", "plug"), (True, False)):
             self.assertEqual(self.ops(kind, switch=on), [{"op": "switch", "node": 1, "on": on}])
             self.assertEqual(self.ops(kind, switch_state=None, switch=on), ("not_supported", "switch"))
+            self.assertEqual(self.ops(kind, switch_state=False, switch_reported=False, switch=on),
+                             ("not_supported", "switch"))
             self.assertEqual(self.ops(kind, channels={1, 2}, switch_state=None, switch=on, channel=2),
                              [{"op": "switch", "node": 1, "endpoint": 2, "on": on}])
             self.assertEqual(self.ops(kind, channels={1, 2}, switch=on), ("invalid_arguments", "channel"))
@@ -179,6 +184,7 @@ class ControlTests(_Rpc, McpHttpBase):
         self.wire_audit()
         self.rt.alarm_engine = None
         self.rt.state.switches[LAMP] = False
+        self.rt.state.reported_switches.add(LAMP)
         self.sent, self.answer = [], {"ok": True}
         self.real = proxy.process_control_op
 
@@ -256,6 +262,7 @@ class ControlTests(_Rpc, McpHttpBase):
         # Even after per-channel config is cleared and a whole-device switch state is present, multi_channel stays latched.
         del self.rt.registry.nodes[str(DOUBLE)]["endpoint_exclude"]
         self.rt.state.switches[DOUBLE] = True
+        self.rt.state.reported_switches.add(DOUBLE)
         await self.refused("invalid_arguments", arguments={"node": DOUBLE, "switch": False})
         await self.refused("invalid_arguments", arguments={"node": DOUBLE, "switch": False, "channel": 3})
         self.assertFalse((await self.call(DEVICE, {"node": DOUBLE, "switch": False, "channel": 1}))["isError"])
@@ -286,6 +293,28 @@ class ControlTests(_Rpc, McpHttpBase):
                 self.assertEqual(self.rt.state.gang[DOUBLE], known)
             for arguments in ({"switch": True}, {"switch": True, "channel": 3}):
                 await self.refused("invalid_arguments", arguments={"node": DOUBLE, **arguments})
+
+    async def test_own_command_echo_does_not_allow_whole_device_switch(self):
+        """A command echo fills state.switches without marking the device as having reported a whole switch."""
+        self.rt.state.switches.pop(LAMP, None)
+        self.rt.state.reported_switches.discard(LAMP)
+        await self.allow(LAMP)
+        await self.refused("not_supported", arguments={"node": LAMP, "switch": True})
+        self.rt.state.apply_command({"op": "switch", "node": LAMP, "on": False})
+        self.assertIs(self.rt.state.switches[LAMP], False)
+        await self.refused("not_supported", arguments={"node": LAMP, "switch": True})
+        # After a genuine [1e 09] switch report (even matching False), whole-device control is allowed.
+        from tests.test_state import event
+        self.rt.state.apply(event(LAMP, bytes.fromhex("250300")))
+        self.assertFalse((await self.call(DEVICE, {"node": LAMP, "switch": True}))["isError"])
+        # An explicit admin single-channel mark allows silent relays without any [1e 09] report (#769).
+        self.rt.state.reported_switches.discard(LAMP)
+        await self.refused("not_supported", arguments={"node": LAMP, "switch": True})
+        self.rt.registry.set_channel_mode(LAMP, "one")
+        self.assertFalse((await self.call(DEVICE, {"node": LAMP, "switch": True}))["isError"])
+        # A real multi-channel latch overrides the single-channel mark and refuses whole-device switching.
+        self.rt.registry.set_multi_channel(LAMP, True)
+        await self.refused("invalid_arguments", arguments={"node": LAMP, "switch": True})
 
     async def test_what_changes_before_the_command_goes_out_cancels_it(self):
         """An administrator marks the switch, its first channel or level reports, or its type changes: all while the
@@ -549,6 +578,7 @@ class CombinedClientHttpTests(_Rpc, McpHttpBase):
         self.wire_audit()
         self.rt.alarm_engine = None
         self.rt.state.switches[LAMP] = False
+        self.rt.state.reported_switches.add(LAMP)
         self.sent = []
         real = proxy.process_control_op
 

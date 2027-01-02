@@ -1312,6 +1312,7 @@ class HouseholdMcpTests(McpHttpBase):
         )
         self.rt = proxy.ProxyRuntime(registry=reg, engine=AutomationEngine(store))
         self.rt.state.switches[14] = False
+        self.rt.state.reported_switches.add(14)
         self.rt.audit_engine = self.engine
         alarm_api.attach_engine(self.rt, recover=True)
         self.addAsyncCleanup(self.rt.alarm_engine.shutdown)

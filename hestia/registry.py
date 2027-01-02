@@ -79,6 +79,18 @@ def is_multi_channel(registry, key) -> bool:
     return nodes.get(_key(key), {}).get("multi_channel") is True
 
 
+def channel_mode(registry, key) -> str:
+    """Stored channel count of a switch-capable node: ``"two"``, ``"one"``, or ``"unknown"``."""
+    if key == KLIMA_KEY:
+        return "unknown"
+    entry = (getattr(registry, "nodes", None) or {}).get(_key(key), {})
+    if entry.get("multi_channel") is True:
+        return "two"
+    if entry.get("channels") == 1:
+        return "one"
+    return "unknown"
+
+
 def _by_channel(channels) -> "tuple[dict, list]":
     """The values of ``channels`` under the plain number of their channel (``"1"``, also if it is stored as ``"+1"``),
     and the values whose channel can't be read. If two keys are the same channel, a value that is set wins over an
@@ -106,6 +118,7 @@ def _usable_entry(key, stored: dict) -> dict:
         if lost:
             log.warning("ignoring %s without a channel number in registry entry %r", field, key)
             entry["multi_channel"] = True
+            entry.pop("channels", None)
         if field == "endpoint_exclude" and any(lost):
             log.warning("excluding the whole device %r from the whole-home scenes, not only one channel", key)
             entry["exclude_from_all"] = True
@@ -326,6 +339,8 @@ class Registry:
                 entry.setdefault("endpoint_names", {})[str(ep)] = name
             if int(ep) >= 1:
                 entry["multi_channel"] = True
+                if entry.get("channels") == 1:
+                    entry.pop("channels", None)
         elif name is not None:
             entry["name"] = name
         if room is not None:
@@ -371,17 +386,38 @@ class Registry:
         key = _key(node)
         if multi_channel:
             entry = self.nodes.setdefault(key, {"first_seen": _now()})
-            if entry.get("multi_channel") is True and (not both or entry.get("channels") == 2):
+            if (entry.get("multi_channel") is True and (not both or entry.get("channels") == 2)
+                    and entry.get("channels") != 1):
                 return False
             entry["multi_channel"] = True
             if both:
                 entry["channels"] = 2
+            elif entry.get("channels") == 1:
+                entry.pop("channels", None)
         else:
             entry = self.nodes.get(key)
-            if entry is None or "multi_channel" not in entry:
+            if entry is None or ("multi_channel" not in entry and "channels" not in entry):
                 return False
             entry.pop("multi_channel", None)
             entry.pop("channels", None)
+        self.dirty = True
+        return True
+
+    def set_channel_mode(self, node, mode: str) -> bool:
+        """Store an explicit channel count (``"one"``, ``"two"``, or ``"unknown"``). Returns True when changed."""
+        if node == KLIMA_KEY:
+            raise ValueError("klima has no channels")
+        if mode == "two":
+            return self.set_multi_channel(node, True, both=True)
+        if mode == "unknown":
+            return self.set_multi_channel(node, False)
+        if mode != "one":
+            raise ValueError(f"invalid channel mode: {mode!r}")
+        entry = self.nodes.setdefault(_key(node), {"first_seen": _now()})
+        if entry.get("multi_channel") is not True and entry.get("channels") == 1:
+            return False
+        entry.pop("multi_channel", None)
+        entry["channels"] = 1
         self.dirty = True
         return True
 

@@ -62,6 +62,23 @@ class OpenApiArtifactTests(unittest.TestCase):
         schemas = document["components"]["schemas"]
         paths = document["paths"]
         self.assertEqual(document["info"]["version"], api_contract.CONTRACT_VERSION)
+        # 0.143.0 (#769): 3-state channel_mode on switch-capable targets of GET/POST /api/assistant-devices.
+        channels_label = api_contract.ASSISTANT_CHANNELS_VERSION_LABEL
+        for model_name in ("AssistantDeviceRequest", "AssistantTarget"):
+            self.assertNotIn("channel_mode", schemas[model_name]["required"])
+            added = schemas[model_name]["properties"].pop("channel_mode")
+            self.assertNotIn("default", added)
+            self.assertIn(channels_label, added["description"])
+            self.assertEqual(added["enum"], ["one", "two", "unknown"])
+        paths["/api/assistant-devices"]["get"]["parameters"][0]["description"] = (
+            f"From {api_contract.ASSISTANT_MULTI_CHANNEL_VERSION_LABEL}, adds multi_channel on "
+            "switch-capable device targets. Earlier versions or an omitted header omit it."
+        )
+        paths["/api/assistant-devices"]["post"]["parameters"][0]["description"] = (
+            f"From {api_contract.ASSISTANT_MULTI_CHANNEL_VERSION_LABEL}, allows setting or clearing "
+            "multi_channel on a switch-capable device target."
+        )
+        document["info"]["version"] = api_contract.SAVINGS_RUNWAY_VERSION_LABEL
         # 0.142.0 (#772): for how many months the savings cover the recent spending.
         budget = schemas["BudgetAnalyticsMonthlyBudget"]
         self.assertNotIn("savings_runway", budget["required"])
@@ -2231,6 +2248,15 @@ class RoleAndBindingContractTests(unittest.TestCase):
             {"target": "klima", "allowed": False},
             {"target": 5, "multi_channel": True},
             {"target": 5, "allowed": False, "multi_channel": False},
+            {"target": 5, "channel_mode": "one"},
+            {"target": 5, "channel_mode": "two"},
+            {"target": 5, "channel_mode": "unknown"},
+            {"target": 5, "allowed": True, "channel_mode": "one"},
+            {"target": 5, "channel_mode": "three"},
+            {"target": 5, "channel_mode": None},
+            {"target": 5, "allowed": None, "channel_mode": "one"},
+            {"target": 5, "multi_channel": True, "channel_mode": "two"},
+            {"target": "klima", "channel_mode": "one"},
             {"target": 5},
             {"target": "klima", "multi_channel": True},
             {"target": "klima", "multi_channel": False},
