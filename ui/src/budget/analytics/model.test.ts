@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LOCALES, loadLocale } from "../../i18n";
+import { incomeWindowLabel } from "./month_summary";
 import { CONSENT_STATUS_KEYS, RULE_FIELD_KEYS, accountName, annotationRequest, canPair, canonicalAmount, clampPercentString, counterparty, currentMonth,
   counterpartyRuleCandidate, daysBetween, formatDate, formatScaledBigInt, formatShortDate, hasAnalytics, incomeMonthRequest, isMonth, isPositiveDecimal, isZero, kindChoice,
   kindChoicesFor, labelOf, legsMatch, limitCurrencies, manualPairRequest, monthLabel, monthlyBudgetCurrencies, mortgageCurrencies,
@@ -72,6 +73,8 @@ describe("analysis month helpers", () => {
     expect(formatDate("2027-01-01", "pl")).toMatch(/1 sty 2027/);
     expect(formatDate("2027-01-01", "fa")).not.toContain("2027-01-01");
     expect(formatDate("bad", "en")).toBe("bad");
+    expect(incomeWindowLabel({ start: "2026-12-26", end: "2027-01-25", start_day: 26 }, "en")).toBe("26 Dec – 25 Jan");
+    expect(incomeWindowLabel({ start: "2026-12-26", end: "2027-01-25", start_day: 26 }, "fa")).toBe("26 دسامبر – 25 ژانویه");
   });
 });
 
