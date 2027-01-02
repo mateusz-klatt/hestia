@@ -45,7 +45,7 @@ def _close_to(day: str, *, later: bool) -> list[str]:
 def _covered_window(row: Mapping) -> tuple[str, str] | None:
     """The ``(date_from, date_to)`` window proven by the last clean transaction read, if any."""
     coverage = row.get("ledger_coverage")
-    if not coverage or row.get("unresolved"):
+    if not coverage or row.get("unresolved") or row.get("coverage_blocked"):
         return None
     if coverage["transactions_at"] != row.get("transactions_fetched_at"):
         return None

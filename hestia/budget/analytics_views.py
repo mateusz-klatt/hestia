@@ -2213,6 +2213,7 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
             coverages = load_ledger_coverages(session, account_ids)
             holders = load_holders(session, account_ids)
             unresolved_by_account = defaultdict(list)
+            coverage_blocked_accounts: set[str] = set()
             if account_ids:
                 for acc_id, payload_raw in session.execute(
                     select(db.BudgetUnresolved.account_id, db.BudgetUnresolved.payload_json)
@@ -2220,6 +2221,18 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     .order_by(db.BudgetUnresolved.account_id, db.BudgetUnresolved.ordinal)
                 ):
                     unresolved_by_account[acc_id].append(json.loads(payload_raw))
+                # Uncertain transactions and offline import quarantines also invalidate clean-read coverage (#714, #769).
+                coverage_blocked_accounts.update(session.scalars(
+                    select(db.BudgetTransaction.account_id)
+                    .where(db.BudgetTransaction.account_id.in_(account_ids), db.BudgetTransaction.uncertain.is_(True))
+                    .distinct()
+                ))
+                coverage_blocked_accounts.update(session.scalars(
+                    select(db.BudgetImportBatch.account_id)
+                    .join(db.BudgetImportUnresolved, db.BudgetImportUnresolved.batch_id == db.BudgetImportBatch.id)
+                    .where(db.BudgetImportBatch.account_id.in_(account_ids))
+                    .distinct()
+                ))
             result = []
             for row in rows:
                 label = account_label_mod.account_label(row[7], row[8])
@@ -2229,7 +2242,8 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     "bank_name": row[4], "product": row[5], "currency": row[6], "masked_suffix": suffix,
                     "fetched_at": row[9], "transactions_fetched_at": row[10], "credit_limit": limits.get(row[0]),
                     "holder": holders.get(row[0]), "ledger_coverage": coverages.get(row[0]),
-                    "unresolved": unresolved_by_account[row[0]], "closed": row[11],
+                    "unresolved": unresolved_by_account[row[0]], "coverage_blocked": row[0] in coverage_blocked_accounts,
+                    "closed": row[11],
                 })
             return result
         except (BudgetStoreError, ValueError, TypeError):
