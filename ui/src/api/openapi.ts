@@ -3928,6 +3928,12 @@ export interface components {
              */
             allowed?: boolean;
             /**
+             * Channel Mode
+             * @description From 0.143.0: explicitly set a switch-capable device node to one channel, two channels, or unknown. Cannot be combined with multi_channel. Needs X-Hestia-Contract-Version.
+             * @enum {string}
+             */
+            channel_mode?: "one" | "two" | "unknown";
+            /**
              * Multi Channel
              * @description From 0.132.0: mark or unmark a switch-capable device node as having multiple channels so whole-device commands are refused. Needs X-Hestia-Contract-Version.
              */
@@ -3951,6 +3957,12 @@ export interface components {
         AssistantTarget: {
             /** Allowed */
             allowed: boolean;
+            /**
+             * Channel Mode
+             * @description Whether this switch-capable device is known to have one channel, two channels, or is unknown. Omitted on non-switch targets and before 0.143.0 in X-Hestia-Contract-Version.
+             * @enum {string}
+             */
+            channel_mode?: "one" | "two" | "unknown";
             /**
              * Multi Channel
              * @description Whether Hestia treats this switch-capable device as having multiple channels. Omitted on non-switch targets and before 0.132.0 in X-Hestia-Contract-Version.
@@ -13431,7 +13443,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description From 0.132.0, adds multi_channel on switch-capable device targets. Earlier versions or an omitted header omit it. */
+                /** @description From 0.132.0, adds multi_channel on switch-capable device targets. From 0.143.0, adds channel_mode (one, two, or unknown). Earlier versions or an omitted header omit them. */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;
@@ -13463,7 +13475,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
-                /** @description From 0.132.0, allows setting or clearing multi_channel on a switch-capable device target. */
+                /** @description From 0.132.0, allows setting or clearing multi_channel on a switch-capable device target. From 0.143.0, allows setting channel_mode (one, two, or unknown). */
                 "X-Hestia-Contract-Version"?: string;
             };
             path?: never;

@@ -345,9 +345,9 @@ def _get(rt, rule_id, *, can_household: bool = True) -> dict:
     return {**_details(rule), "time_zone": time_zone()}
 
 
-def _whole_switch_known(entry: dict, *, switch_reported: bool = False) -> bool:
-    """Whether ``entry`` has reported a whole-device state (or plug meter reading) ruling out an unheard multi-gang."""
-    if (switch_reported and entry["switch"] is not None) or entry["level"] is not None:
+def _whole_switch_known(entry: dict, *, switch_reported: bool = False, single_channel: bool = False) -> bool:
+    """Whether ``entry`` has reported a whole-device state, plug meter reading, or admin single-channel mark."""
+    if single_channel or (switch_reported and entry["switch"] is not None) or entry["level"] is not None:
         return True
     return entry["type"] == "plug" and (entry.get("power_w") is not None or entry.get("energy_kwh") is not None)
 
@@ -380,8 +380,11 @@ class _Known:
         if op in ("cover", "level", "lights", "switch") and part.get("endpoint") is None:
             if any(self._channels(node) for node in nodes):
                 raise _Refused("invalid_arguments", path)
-            if any(not _whole_switch_known(self._devices[str(node)],
-                                           switch_reported=node in self._rt.state.reported_switches)
+            from .registry import channel_mode
+            if any(not _whole_switch_known(
+                    self._devices[str(node)],
+                    switch_reported=node in self._rt.state.reported_switches,
+                    single_channel=channel_mode(self._rt.registry, node) == "one")
                    and not (op == "cover" and self._devices[str(node)]["type"] == "blind")
                    for node in nodes):
                 raise _Refused("invalid_arguments", path)

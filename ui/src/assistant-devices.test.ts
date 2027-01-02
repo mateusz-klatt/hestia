@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  ASSISTANT_CHANNELS_CONTRACT_VERSION,
   ASSISTANT_MULTI_CHANNEL_CONTRACT_VERSION,
   fetchAssistantDevices,
+  setAssistantChannelMode,
   setAssistantDevice,
   setAssistantMultiChannel,
 } from "./api/client";
@@ -114,6 +116,49 @@ describe("renderAssistantDevices", () => {
     expect(lampMulti.checked).toBe(true);
   });
 
+  it("shows and saves the 3-state channel selector with unknown hint and reverts on failure", async () => {
+    const withModes = (lampMode: "one" | "two" | "unknown"): { targets: AssistantTargetItem[] } => ({
+      targets: [
+        { target: 5, allowed: true, multi_channel: lampMode === "two", channel_mode: lampMode },
+        { target: 6, allowed: false, multi_channel: false, channel_mode: "one" },
+        { target: "klima", allowed: false },
+      ],
+    });
+    const setChannelMode = vi.fn<NonNullable<AssistantDevicesDeps["setChannelMode"]>>()
+      .mockResolvedValueOnce("ok")
+      .mockResolvedValueOnce("failed");
+    const fetchAllowed = vi.fn<AssistantDevicesDeps["fetchAllowed"]>()
+      .mockResolvedValueOnce(withModes("unknown"))
+      .mockResolvedValueOnce(withModes("one"))
+      .mockResolvedValueOnce(null);
+    const { root, panel } = mount({ fetchAllowed, setChannelMode });
+    await panel.refresh();
+    const selects = qa<HTMLSelectElement>(root, "label.assistant-channels select");
+    expect(selects).toHaveLength(2);
+    const hints = qa<HTMLElement>(root, ".assistant-channels-hint");
+    expect(hints.filter((el) => !el.hidden)).toHaveLength(1);
+    const lampSelect = selects.find((el) => (el.getAttribute("aria-label") ?? "").includes("Synthetic lamp"));
+    if (lampSelect === undefined) throw new Error("no channel select for Synthetic lamp");
+    lampSelect.focus();
+    lampSelect.value = "one";
+    lampSelect.dispatchEvent(new Event("change"));
+    const plugSelect = selects.find((el) => (el.getAttribute("aria-label") ?? "").includes("plug #6"));
+    if (plugSelect === undefined) throw new Error("no channel select for plug #6");
+    plugSelect.value = "two";
+    plugSelect.dispatchEvent(new Event("change")); // ignored while busy
+    expect(plugSelect.value).toBe("one");
+    await vi.waitFor(() => { expect(status(root)).toContain("Saved"); });
+    expect(setChannelMode).toHaveBeenCalledExactlyOnceWith(5, "one");
+    expect(document.activeElement).toBe(lampSelect);
+    expect(lampSelect.value).toBe("one");
+    expect(hints.filter((el) => !el.hidden)).toHaveLength(0);
+    // Failed save + failed reload reverts back to "one".
+    lampSelect.value = "unknown";
+    lampSelect.dispatchEvent(new Event("change"));
+    await vi.waitFor(() => { expect(q(root, ".status").classList).toContain("err"); });
+    expect(lampSelect.value).toBe("one");
+  });
+
   it.each([
     { outcome: "alarm" as const, text: "The alarm uses this sensor", next: listed() },
     { outcome: "failed" as const, text: "couldn’t save", next: null },
@@ -162,7 +207,7 @@ describe("the assistant devices API", () => {
     vi.stubGlobal("fetch", fetched);
     expect(await fetchAssistantDevices()).toEqual(listed(5));
     expect(fetched.mock.calls[0]?.[1]).toEqual({
-      headers: { "X-Hestia-Contract-Version": ASSISTANT_MULTI_CHANNEL_CONTRACT_VERSION },
+      headers: { "X-Hestia-Contract-Version": ASSISTANT_CHANNELS_CONTRACT_VERSION },
     });
     expect(await setAssistantDevice("klima", true)).toBe("ok");
     expect(fetched.mock.calls[1]?.[1]).toEqual({
@@ -177,6 +222,26 @@ describe("the assistant devices API", () => {
       },
       body: JSON.stringify({ target: 5, multi_channel: true }),
     });
+    expect(await setAssistantChannelMode(5, "one")).toBe("ok");
+    expect(fetched.mock.calls[3]?.[1]).toEqual({
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Hestia-Contract-Version": ASSISTANT_CHANNELS_CONTRACT_VERSION,
+      },
+      body: JSON.stringify({ target: 5, channel_mode: "one" }),
+    });
+  });
+
+  it("falls back to 0.132.0 when an older server rejects 0.143.0", async () => {
+    const fetched = vi.fn()
+      .mockResolvedValueOnce(Response.json({ ok: false, error: "contract_version_invalid" }, { status: 400 }))
+      .mockResolvedValueOnce(Response.json(listed(5)));
+    vi.stubGlobal("fetch", fetched);
+    expect(await fetchAssistantDevices()).toEqual(listed(5));
+    expect(fetched.mock.calls[1]?.[1]).toEqual({
+      headers: { "X-Hestia-Contract-Version": ASSISTANT_MULTI_CHANNEL_CONTRACT_VERSION },
+    });
   });
 
   it("reports what failed", async () => {
@@ -188,6 +253,7 @@ describe("the assistant devices API", () => {
       vi.stubGlobal("fetch", vi.fn(response));
       expect(await setAssistantDevice(5, true)).toBe(outcome);
       expect(await setAssistantMultiChannel(5, true)).toBe("failed");
+      expect(await setAssistantChannelMode(5, "one")).toBe("failed");
       expect(await fetchAssistantDevices()).toBeNull();
     }
   });

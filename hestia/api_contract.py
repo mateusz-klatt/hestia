@@ -425,7 +425,12 @@ LIQUIDITY_VERSION = tuple(int(part) for part in LIQUIDITY_VERSION_LABEL.split(".
 #          No migration.
 SAVINGS_RUNWAY_VERSION_LABEL = "0.142.0"
 SAVINGS_RUNWAY_VERSION = tuple(int(part) for part in SAVINGS_RUNWAY_VERSION_LABEL.split("."))
-CONTRACT_VERSION = SAVINGS_RUNWAY_VERSION_LABEL
+# 0.143.0: ``channel_mode`` (``"one"``, ``"two"``, ``"unknown"``) on switch-capable targets of GET/POST
+#          /api/assistant-devices (#769): lets administrators record an explicit single-channel switch separately from
+#          an unverified one. Negotiated via X-Hestia-Contract-Version. No migration.
+ASSISTANT_CHANNELS_VERSION_LABEL = "0.143.0"
+ASSISTANT_CHANNELS_VERSION = tuple(int(part) for part in ASSISTANT_CHANNELS_VERSION_LABEL.split("."))
+CONTRACT_VERSION = ASSISTANT_CHANNELS_VERSION_LABEL
 _HOUSEHOLD_RULES_NOTE = (
     f" From {HOUSEHOLD_RULES_VERSION_LABEL}, rules that read whole-household presence "
     "(trigger or condition type household) also require alarm.view.")
@@ -783,12 +788,24 @@ class AssistantDeviceRequest(BaseModel):
                         "as having multiple channels so whole-device commands are refused. Needs X-Hestia-Contract-Version.",
         ),
     ] = None
+    channel_mode: Annotated[
+        Literal["one", "two", "unknown"],
+        Field(
+            default=None,
+            json_schema_extra=_OMIT,
+            description=f"From {ASSISTANT_CHANNELS_VERSION_LABEL}: explicitly set a switch-capable device node to "
+                        "one channel, two channels, or unknown. Cannot be combined with multi_channel. "
+                        "Needs X-Hestia-Contract-Version.",
+        ),
+    ] = None
 
     @model_validator(mode="after")
     def _require_change(self) -> "AssistantDeviceRequest":
-        if self.allowed is None and self.multi_channel is None:
-            raise ValueError("allowed and/or multi_channel is required")
-        if self.multi_channel is not None and self.target == "klima":
+        if self.allowed is None and self.multi_channel is None and self.channel_mode is None:
+            raise ValueError("allowed, multi_channel, and/or channel_mode is required")
+        if self.multi_channel is not None and self.channel_mode is not None:
+            raise ValueError("pass multi_channel or channel_mode, not both")
+        if (self.multi_channel is not None or self.channel_mode is not None) and self.target == "klima":
             raise ValueError("klima has no channels")
         return self
 
@@ -1170,6 +1187,16 @@ class AssistantTarget(BaseModel):
                         "X-Hestia-Contract-Version.",
         ),
     ] = False
+    channel_mode: Annotated[
+        Literal["one", "two", "unknown"],
+        Field(
+            default="unknown",
+            json_schema_extra=_OMIT,
+            description="Whether this switch-capable device is known to have one channel, two channels, or is unknown. "
+                        f"Omitted on non-switch targets and before {ASSISTANT_CHANNELS_VERSION_LABEL} in "
+                        "X-Hestia-Contract-Version.",
+        ),
+    ] = "unknown"
 
 
 class AssistantDevices(BaseModel):
@@ -6876,7 +6903,9 @@ def build_openapi() -> dict:
                         "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
                         "schema": contract_version_schema,
                         "description": f"From {ASSISTANT_MULTI_CHANNEL_VERSION_LABEL}, adds multi_channel on "
-                                       "switch-capable device targets. Earlier versions or an omitted header omit it.",
+                                       f"switch-capable device targets. From {ASSISTANT_CHANNELS_VERSION_LABEL}, adds "
+                                       "channel_mode (one, two, or unknown). Earlier versions or an omitted header "
+                                       "omit them.",
                     }],
                     "responses": {
                         "200": {"description": "the devices, each with whether it is allowed",
@@ -6893,7 +6922,9 @@ def build_openapi() -> dict:
                         "name": "X-Hestia-Contract-Version", "in": "header", "required": False,
                         "schema": contract_version_schema,
                         "description": f"From {ASSISTANT_MULTI_CHANNEL_VERSION_LABEL}, allows setting or clearing "
-                                       "multi_channel on a switch-capable device target.",
+                                       f"multi_channel on a switch-capable device target. From "
+                                       f"{ASSISTANT_CHANNELS_VERSION_LABEL}, allows setting channel_mode (one, two, "
+                                       "or unknown).",
                     }],
                     "requestBody": {"required": True,
                                     "content": {_APP_JSON: {"schema": _ref("AssistantDeviceRequest")}}},

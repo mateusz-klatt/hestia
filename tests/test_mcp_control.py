@@ -307,6 +307,14 @@ class ControlTests(_Rpc, McpHttpBase):
         from tests.test_state import event
         self.rt.state.apply(event(LAMP, bytes.fromhex("250300")))
         self.assertFalse((await self.call(DEVICE, {"node": LAMP, "switch": True}))["isError"])
+        # An explicit admin single-channel mark allows silent relays without any [1e 09] report (#769).
+        self.rt.state.reported_switches.discard(LAMP)
+        await self.refused("not_supported", arguments={"node": LAMP, "switch": True})
+        self.rt.registry.set_channel_mode(LAMP, "one")
+        self.assertFalse((await self.call(DEVICE, {"node": LAMP, "switch": True}))["isError"])
+        # A real multi-channel latch overrides the single-channel mark and refuses whole-device switching.
+        self.rt.registry.set_multi_channel(LAMP, True)
+        await self.refused("invalid_arguments", arguments={"node": LAMP, "switch": True})
 
     async def test_what_changes_before_the_command_goes_out_cancels_it(self):
         """An administrator marks the switch, its first channel or level reports, or its type changes: all while the

@@ -69,6 +69,9 @@ const ALARM_CREDENTIAL_CONTRACT_VERSION = "0.107.0";
 export const ALARM_OWN_DEVICES_CONTRACT_VERSION = "0.128.0";
 /** Optional multi_channel flag on GET/POST /api/assistant-devices (#597). */
 export const ASSISTANT_MULTI_CHANNEL_CONTRACT_VERSION = "0.132.0";
+/** Optional 3-state channel_mode on GET/POST /api/assistant-devices (#769). */
+export const ASSISTANT_CHANNELS_CONTRACT_VERSION = "0.143.0";
+export type AssistantChannelMode = "one" | "two" | "unknown";
 /** Optional klima.aliases on GET /api/inactive-devices when HESTIA_KLIMA_IR_ALIASES is configured. */
 const INACTIVE_KLIMA_ALIASES_CONTRACT_VERSION = "0.108.0";
 
@@ -345,9 +348,16 @@ export async function setInactive(target: InactiveTarget, inactive: boolean): Pr
 /** GET `/api/assistant-devices`; what an admin may allow assistants to control, or `null` on failure. */
 export async function fetchAssistantDevices(): Promise<AssistantDevices | null> {
   try {
-    const response = await fetch(apiUrl("assistant-devices"), {
-      headers: { [CONTRACT_HEADER]: ASSISTANT_MULTI_CHANNEL_CONTRACT_VERSION },
+    let response = await fetch(apiUrl("assistant-devices"), {
+      headers: { [CONTRACT_HEADER]: ASSISTANT_CHANNELS_CONTRACT_VERSION },
     });
+    if (response.status === 400) {
+      const body = await readJsonBody(response);
+      if (body.error !== "contract_version_invalid") return null;
+      response = await fetch(apiUrl("assistant-devices"), {
+        headers: { [CONTRACT_HEADER]: ASSISTANT_MULTI_CHANNEL_CONTRACT_VERSION },
+      });
+    }
     return response.ok ? ((await response.json()) as AssistantDevices) : null;
   } catch {
     return null;
@@ -380,6 +390,26 @@ export async function setAssistantMultiChannel(target: number, multi_channel: bo
         [CONTRACT_HEADER]: ASSISTANT_MULTI_CHANNEL_CONTRACT_VERSION,
       },
       body: JSON.stringify({ target, multi_channel }),
+    });
+    return response.ok ? "ok" : "failed";
+  } catch {
+    return "failed";
+  }
+}
+
+/** POST `/api/assistant-devices` (`channel_mode`, contract 0.143.0). */
+export async function setAssistantChannelMode(
+  target: number,
+  channel_mode: AssistantChannelMode,
+): Promise<InactiveOutcome> {
+  try {
+    const response = await fetch(apiUrl("assistant-devices"), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        [CONTRACT_HEADER]: ASSISTANT_CHANNELS_CONTRACT_VERSION,
+      },
+      body: JSON.stringify({ target, channel_mode }),
     });
     return response.ok ? "ok" : "failed";
   } catch {

@@ -43,7 +43,7 @@ from . import commands, resolve
 from .automations import AutomationEngine, AutomationStore, Rule, read_present_macs, spec_version
 from .classifier import Classifier, DeviceType
 from .protocol import FLAG, FRAME_TYPES, Deframer, Frame
-from .registry import (ASSISTANT_TYPES, KLIMA_KEY, Registry, _key, assistant_allowed, is_inactive, is_multi_channel,
+from .registry import (ASSISTANT_TYPES, KLIMA_KEY, Registry, _key, assistant_allowed, channel_mode, is_inactive,
                        with_marked_channels)
 from .rf433 import Rf433Registry
 from .state import State, _bool, _int, tlv_value
@@ -2198,34 +2198,57 @@ def _can_be_multi_channel(info: dict, known_eps: set) -> bool:
     return info["type"] in ("light", "plug") and (info["level"] is None or bool(known_eps))
 
 
-def assistant_multi_channel_targets(rt) -> "dict[int, bool]":
-    """Switch-capable active devices (by node id) and whether Hestia currently treats each as multi-channel."""
-    targets: dict[int, bool] = {}
+_CHANNEL_MODES = ("one", "two", "unknown")
+
+
+def assistant_channel_mode_targets(rt) -> "dict[int, str]":
+    """Switch-capable active devices (by node id) and their channel mode: ``"one"``, ``"two"``, or ``"unknown"``."""
+    modes: dict[int, str] = {}
     for node_s, info in _merged_discovery(rt).items():
         node = int(node_s)
         known = _known_endpoints(rt, node, rt.registry.nodes.get(node_s, {}))
         if _can_be_multi_channel(info, known):
-            targets[node] = bool(known)
-    return targets
+            modes[node] = "two" if known else channel_mode(rt.registry, node)
+    return modes
+
+
+def assistant_multi_channel_targets(rt) -> "dict[int, bool]":
+    """Switch-capable active devices (by node id) and whether Hestia currently treats each as multi-channel."""
+    return {node: mode == "two" for node, mode in assistant_channel_mode_targets(rt).items()}
 
 
 def _validate_assistant_op(op) -> tuple:
-    target, allowed, multi_channel = op.get("target"), op.get("allowed"), op.get("multi_channel")
+    target, allowed = op.get("target"), op.get("allowed")
+    multi_channel, mode = op.get("multi_channel"), op.get("channel_mode")
     if target != KLIMA_KEY and type(target) is not int:
         raise ValueError(f"assistant_set requires a node id or {KLIMA_KEY!r} as 'target'")
-    if allowed is None and multi_channel is None:
-        raise ValueError("assistant_set requires 'allowed' and/or 'multi_channel'")
+    if allowed is None and multi_channel is None and mode is None:
+        raise ValueError("assistant_set requires 'allowed', 'multi_channel', and/or 'channel_mode'")
     if allowed is not None and not isinstance(allowed, bool):
         raise ValueError("assistant_set requires a boolean 'allowed'")
+    if multi_channel is not None and mode is not None:
+        raise ValueError("assistant_set accepts 'multi_channel' or 'channel_mode', not both")
     if multi_channel is not None and (not isinstance(multi_channel, bool) or target == KLIMA_KEY):
         raise ValueError("assistant_set requires a boolean 'multi_channel' on a device node")
-    return target, allowed, multi_channel
+    if mode is not None and (mode not in _CHANNEL_MODES or target == KLIMA_KEY):
+        raise ValueError("assistant_set requires channel_mode in ('one', 'two', 'unknown') on a device node")
+    return target, allowed, multi_channel, mode
 
 
-def _check_multi_channel_change(rt, target, multi_channel: "bool | None") -> None:
-    if multi_channel is True and target not in assistant_multi_channel_targets(rt):
+def _desired_channel_mode(multi_channel: "bool | None", mode: "str | None") -> "str | None":
+    if mode is not None:
+        return mode
+    if multi_channel is None:
+        return None
+    return "two" if multi_channel else "unknown"
+
+
+def _check_multi_channel_change(rt, target, desired_mode: "str | None") -> None:
+    if desired_mode is None:
+        return
+    if desired_mode in ("one", "two") and target not in assistant_channel_mode_targets(rt):
         raise ValueError("multi_channel_not_supported")
-    if multi_channel is False:
+    if desired_mode in ("one", "unknown"):
         entry = rt.registry.nodes.get(str(target), {})
         if (any((entry.get("endpoint_names") or {}).values())
                 or any((entry.get("endpoint_exclude") or {}).values())):
@@ -2243,33 +2266,39 @@ def _clear_channel_fields(registry, target) -> dict:
     return removed
 
 
-def _restore_multi_channel(registry, target, prior_multi: bool, removed: dict) -> None:
-    if prior_multi:
-        registry.set_multi_channel(target, True)
+def _restore_channel_mode(registry, target, prior_mode: str, prior_both: bool, removed: dict) -> None:
+    if prior_mode == "two":
+        registry.set_multi_channel(target, True, both=prior_both)
+    elif prior_mode == "one":
+        registry.set_channel_mode(target, "one")
+    else:
+        registry.set_channel_mode(target, "unknown")
     if removed:
         registry.nodes.setdefault(str(target), {}).update(removed)
         registry.dirty = True
 
 
-def _apply_assistant_marks(rt, target, allowed, multi_channel) -> tuple:
+def _apply_assistant_marks(rt, target, allowed, desired_mode: "str | None") -> tuple:
     prior_allowed = assistant_allowed(rt.registry, target)
-    prior_multi = is_multi_channel(rt.registry, target)
+    prior_mode = channel_mode(rt.registry, target)
+    prior_both = rt.registry.nodes.get(str(target), {}).get("channels") == 2
     removed: dict = {}
     if allowed is not None:
         rt.registry.set_assistant(target, allowed)
-    if multi_channel is True:
-        rt.registry.set_multi_channel(target, True, both=True)
-    elif multi_channel is False:
+    if desired_mode == "two":
+        rt.registry.set_channel_mode(target, "two")
+    elif desired_mode in ("one", "unknown"):
         removed = _clear_channel_fields(rt.registry, target)
-        rt.registry.set_multi_channel(target, False)
-    return prior_allowed, prior_multi, removed
+        rt.registry.set_channel_mode(target, desired_mode)
+    return prior_allowed, prior_mode, prior_both, removed
 
 
 async def _control_assistant_set(rt, op):
-    """Allow assistants to control a device or the air conditioning, or mark a switch as multi-channel.
+    """Allow assistants to control a device or the air conditioning, or set a switch's channel count.
     It never switches the device itself. A sensor that the alarm uses is refused. Taking the allowed mark
     away always works, also for a device that is gone."""
-    target, allowed, multi_channel = _validate_assistant_op(op)
+    target, allowed, multi_channel, mode = _validate_assistant_op(op)
+    desired_mode = _desired_channel_mode(multi_channel, mode)
     async with rt.inactive_lock:                 # the same lock: no device becomes inactive halfway
         if allowed is True:
             if target not in assistant_targets(rt):
@@ -2279,18 +2308,18 @@ async def _control_assistant_set(rt, op):
                 raise ValueError(error)
             if error is not None:
                 return {"ok": False, "error": error}
-        _check_multi_channel_change(rt, target, multi_channel)
-        prior_allowed, prior_multi, removed = _apply_assistant_marks(rt, target, allowed, multi_channel)
+        _check_multi_channel_change(rt, target, desired_mode)
+        prior_allowed, prior_mode, prior_both, removed = _apply_assistant_marks(rt, target, allowed, desired_mode)
         error = await _saved(rt)
         if error is not None:
             if allowed is True and not prior_allowed:
                 rt.registry.set_assistant(target, False)     # not allowed unless it is stored
-            # Keeping multi_channel=True in memory on a failed save is intentionally fail-safe (refuses whole-node
-            # commands while dirty=True lets autosave retry); clearing multi_channel=False rolls back to prior_multi.
-            if multi_channel is False:
-                _restore_multi_channel(rt.registry, target, prior_multi, removed)
+            # Keeping "two" in memory on a failed save is intentionally fail-safe (refuses whole-node
+            # commands while dirty=True lets autosave retry); clearing to "one"/"unknown" rolls back.
+            if desired_mode in ("one", "unknown"):
+                _restore_channel_mode(rt.registry, target, prior_mode, prior_both, removed)
             return {"ok": False, "error": error}
-        if multi_channel is False and rt.state.gang.pop(target, None) is not None:
+        if desired_mode in ("one", "unknown") and rt.state.gang.pop(target, None) is not None:
             rt.state.dirty = True
             rt.event_bus.publish({"type": "discovery_changed"})
     return {"ok": True}

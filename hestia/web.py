@@ -1798,35 +1798,46 @@ async def _assistant_devices(request):  # NOSONAR S7503: aiohttp route handlers 
     multi = (_proxy.assistant_multi_channel_targets(rt)
              if contract >= api_contract.ASSISTANT_MULTI_CHANNEL_VERSION
              else {})
+    modes = (_proxy.assistant_channel_mode_targets(rt)
+             if contract >= api_contract.ASSISTANT_CHANNELS_VERSION
+             else {})
     return _json(HTTPStatus.OK, {"targets": [
         {"target": target, "allowed": allowed,
-         **({"multi_channel": multi[target]} if target in multi else {})}
+         **({"multi_channel": multi[target]} if target in multi else {}),
+         **({"channel_mode": modes[target]} if target in modes else {})}
         for target, allowed in targets.items()
     ]})
 
 
-def _assistant_set_error(body, *, allow_multi_channel: bool = True) -> "str | None":
+def _assistant_set_error(body, *, allow_multi_channel: bool = True, allow_channel_mode: bool = True) -> "str | None":
     if not allow_multi_channel:
         return _mark_error(body, "allowed")
     if not isinstance(body, dict):
         return _BODY_NOT_OBJECT
-    unknown = set(body) - {"target", "allowed", "multi_channel"}
+    allowed_keys = {"target", "allowed", "multi_channel"}
+    if allow_channel_mode:
+        allowed_keys.add("channel_mode")
+    unknown = set(body) - allowed_keys
     if unknown:
         return f"unknown field(s): {sorted(unknown)}"
     target = body.get("target")
     if target != KLIMA_KEY and (type(target) is not int or not 0 <= target <= 255):
         return f"target must be an integer 0..255 or {KLIMA_KEY!r}"
-    if "allowed" not in body and "multi_channel" not in body:
-        return "allowed and/or multi_channel is required"
+    if "allowed" not in body and "multi_channel" not in body and "channel_mode" not in body:
+        return "allowed, multi_channel, and/or channel_mode is required"
     if "allowed" in body and not isinstance(body["allowed"], bool):
         return "allowed must be a boolean"
+    if "multi_channel" in body and "channel_mode" in body:
+        return "pass multi_channel or channel_mode, not both"
     if "multi_channel" in body and (not isinstance(body["multi_channel"], bool) or target == KLIMA_KEY):
         return "multi_channel must be a boolean on a device node"
+    if "channel_mode" in body and (body["channel_mode"] not in _proxy._CHANNEL_MODES or target == KLIMA_KEY):
+        return "channel_mode must be 'one', 'two', or 'unknown' on a device node"
     return None
 
 
 async def _assistant_set(request):
-    """POST /api/assistant-devices — allow assistants to control a device or the air conditioning, or mark multi-channel. Admin."""
+    """POST /api/assistant-devices — allow assistants to control a device or the air conditioning, or set channels. Admin."""
     try:
         contract = _contract_version(request)
     except ValueError as exc:
@@ -1834,8 +1845,11 @@ async def _assistant_set(request):
     body, err = await _read_json_body(request)
     if err:
         return body
-    allow_multi = contract >= api_contract.ASSISTANT_MULTI_CHANNEL_VERSION
-    error = _assistant_set_error(body, allow_multi_channel=allow_multi)
+    error = _assistant_set_error(
+        body,
+        allow_multi_channel=contract >= api_contract.ASSISTANT_MULTI_CHANNEL_VERSION,
+        allow_channel_mode=contract >= api_contract.ASSISTANT_CHANNELS_VERSION,
+    )
     if error is not None:
         return _json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": error})
     return await _dispatch_op(_rt(request), {"op": "assistant_set", **body}, actor=_actor(request))
