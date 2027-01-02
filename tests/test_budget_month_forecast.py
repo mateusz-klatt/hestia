@@ -226,6 +226,9 @@ class EverydayTests(ForecastCase):
         # Money that comes back today is no reason to spend more.
         result = self.forecast(*BASE, *EVERYDAY, tx("back", "30", "2026-11-10", kind="refund"))
         self.assertEqual((result["everyday"]["expected"], result["month_end"]["remaining"]), ("2100", "3430"))
+        # A booked purchase whose effective date is after today is not today's spending (#767).
+        future = self.forecast(*BASE, *EVERYDAY, tx("future-dated", "100", "2026-11-11", booked="2026-11-10"))
+        self.assertEqual(future["everyday"]["expected"], "2100")
 
     def test_an_instalment_outside_the_mortgage_category_is_not_everyday(self):
         def everyday(*schedules, settings=SETTINGS, category=None, name=None):
@@ -345,6 +348,24 @@ class LargePurchaseTests(ForecastCase):
         everyday = self.forecast(*[row for row in rows if row["payload"]["booking_date"] >= "2026-10-24"])["everyday"]
         self.assertEqual((everyday["start"], everyday["days"], everyday["left_out"]["limit"]),
                          ("2026-10-24", 17, None))
+
+    def test_a_sparse_ledger_has_no_large_purchase_limit(self):
+        # Twelve purchases of 400 and one of 20 over 180 days: 13 purchases cannot have 12 above the limit (#767).
+        first = date(2026, 5, 14)
+        purchases = [tx(f"p-{index}", "400", (first + timedelta(days=13 * index)).isoformat(), name="Synthetic store")
+                     for index in range(11)]
+        purchases.append(tx("p-11", "400", "2026-10-25", name="Synthetic store"))
+        purchases.append(tx("small", "20", "2026-09-01", name="Synthetic kiosk"))
+        salary = tx("salary", "8000", "2026-11-01", category="cat-salary", kind="income")
+        everyday = self.forecast(salary, *purchases, today="2026-11-10")["everyday"]
+        self.assertEqual((everyday["left_out"]["limit"], everyday["spent"], everyday["daily"]),
+                         (None, "400", "13.33"))
+        extra = [tx(f"s-{index}", "20", (first + timedelta(days=5 * index + 1)).isoformat(), name="Synthetic kiosk")
+                 for index in range(11)]
+        self.assertIsNone(self.forecast(salary, *purchases, *extra, today="2026-11-10")["everyday"]["left_out"]["limit"])
+        extra.append(tx("s-11", "20", "2026-08-15", name="Synthetic kiosk"))
+        self.assertEqual(self.forecast(salary, *purchases, *extra, today="2026-11-10")["everyday"]["left_out"]["limit"],
+                         "20")
 
     def test_a_payment_without_any_name_has_no_label(self):
         nameless = tx("nameless", "900", "2026-11-02", label="Synthetic one-off")

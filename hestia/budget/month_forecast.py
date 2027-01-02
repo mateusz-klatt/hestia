@@ -617,10 +617,11 @@ class MonthForecast:
         if days < MIN_PACE_DAYS:
             return None
         limit = self._large_limit(fixed_rows)
+        start_day, end_day, today_day = start.isoformat(), end.isoformat(), self._today.isoformat()
         amounts, today = defaultdict(list), []
         for item in self._booked:
-            if item.day >= start.isoformat() and self._is_everyday(item, fixed_rows):
-                (amounts[item.key[0]] if item.day <= end.isoformat() else today).append(_counted(item.amount, limit))
+            if start_day <= item.day <= today_day and self._is_everyday(item, fixed_rows):
+                (amounts[item.key[0]] if item.day <= end_day else today).append(_counted(item.amount, limit))
         per_account = {account_id: month._sum_money_checked(values) for account_id, values in amounts.items()}
         return _Pace(start.isoformat(), end.isoformat(), days, month._sum_money_checked(per_account.values()),
                      per_account, month._sum_money_checked(today), limit)
@@ -638,7 +639,7 @@ class MonthForecast:
                           if item.kind == "expense" and item.day < today and self._is_everyday(item, fixed_rows)),
                          reverse=True)
         index = LARGE_PER_MONTH * history // _MONTH_DAYS
-        return ordered[index] if index < len(ordered) else None
+        return ordered[index] if 2 * index < len(ordered) else None
 
     def _is_spending(self, item, fixed_rows) -> bool:
         return (item.kind in ("expense", "refund") and item.key not in fixed_rows
