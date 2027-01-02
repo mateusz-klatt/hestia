@@ -682,12 +682,22 @@ class PushAlarmNotifier:
         own = (PushToken.username == warning.username,)
         has_managers = bool(await self._run(_destinations, tuple(providers), managers_only=True))
         if warning.force_managers and has_managers:
+            manager_key = f"{warning.device_id}.managers"
             manager_warning = replace(warning, to_managers=True)
-            await self._try_notice(
+            delivered = await self._try_notice(
                 manager_warning, push_providers.MEMBER_CREDENTIAL_ENDING, providers,
-                manager_warning.notice, key=f"{warning.device_id}.managers",
+                manager_warning.notice, key=manager_key,
             )
-            return
+            manager_state = self._notice_tries[manager_key]
+            # Mirror member_unreached: fall back to the member's own phones after a day without reaching a manager (#720).
+            managers_unreached = (
+                not delivered
+                and not manager_state.reached
+                and manager_state.since is not None
+                and self._clock() - manager_state.since >= _NOTICE_RETRY_S
+            )
+            if not managers_unreached:
+                return
         own_destinations = await self._run(_destinations, tuple(providers), *own)
         if own_destinations:
             own_keys = frozenset(_phone_key(destination) for destination in own_destinations)
@@ -701,13 +711,14 @@ class PushAlarmNotifier:
                 and not self._notice_tries[warning.device_id].reached
                 and (warning.member_unreached or warning.managers_started)
                 and has_managers
+                and not warning.force_managers
             ):
                 manager_warning = replace(warning, to_managers=True)
                 await self._try_notice(
                     manager_warning, push_providers.MEMBER_CREDENTIAL_ENDING, providers,
                     manager_warning.notice, key=f"{warning.device_id}.managers",
                 )
-        elif has_managers and not warning.managers_told:
+        elif has_managers and not warning.managers_told and not warning.force_managers:
             manager_warning = replace(warning, to_managers=True)
             await self._try_notice(
                 manager_warning, push_providers.MEMBER_CREDENTIAL_ENDING, providers,
