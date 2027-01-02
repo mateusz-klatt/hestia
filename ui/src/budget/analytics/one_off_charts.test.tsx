@@ -124,5 +124,18 @@ describe("one-off chart entries", () => {
     expect(tableRow?.textContent).toContain("jednorazowe");
     expect(host.textContent).toContain("Pozostałe");
     expect(legend?.textContent).not.toContain("Pozostałe");
+
+    await loadLocale("fa");
+    await act(async () => {
+      root.render(<MonthBudgetCharts budget={monthlyBudgetOf({ period: "2027-01" })} series={monthlyBudgetSeriesOf({
+        months: [{
+          period: "2027-01", has_activity: true, is_current_month: true, income_estimate_partial: false,
+          provisional: false, start_budget: "100", spent: "61", categories: [category("c1", "61")],
+        }],
+      })} locale="fa" />);
+      await Promise.resolve();
+    });
+    expect(host.textContent).toContain("ژانویه");
+    expect(host.textContent).not.toContain("دی");
   });
 });

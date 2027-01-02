@@ -353,7 +353,7 @@ export function formatPeriod(period: string | null, locale: string): string | nu
   const match = /^(\d{4})-(\d{2})$/.exec(period);
   if (match === null) return period;
   const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, 1));
-  return new Intl.DateTimeFormat(locale, { month: "long", year: "numeric", timeZone: "UTC" }).format(date);
+  return new Intl.DateTimeFormat(locale, { calendar: "gregory", month: "long", year: "numeric", timeZone: "UTC" }).format(date);
 }
 
 /** "2026-11-28" → a medium locale date; anything else is shown as stored. */

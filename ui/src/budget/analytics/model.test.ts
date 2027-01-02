@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { loadLocale } from "../../i18n";
+import { LOCALES, loadLocale } from "../../i18n";
 import { CONSENT_STATUS_KEYS, RULE_FIELD_KEYS, accountName, annotationRequest, canPair, canonicalAmount, clampPercentString, counterparty, currentMonth,
-  counterpartyRuleCandidate, daysBetween, formatScaledBigInt, hasAnalytics, incomeMonthRequest, isMonth, isPositiveDecimal, isZero, kindChoice,
+  counterpartyRuleCandidate, daysBetween, formatDate, formatScaledBigInt, formatShortDate, hasAnalytics, incomeMonthRequest, isMonth, isPositiveDecimal, isZero, kindChoice,
   kindChoicesFor, labelOf, legsMatch, limitCurrencies, manualPairRequest, monthLabel, monthlyBudgetCurrencies, mortgageCurrencies,
   pairCandidates, pairDate, pairPeriods, parseIntInRange, parseScaledInt, parseWarningPercent, pluralPl, ratioPercentFloor,
   recurringCurrencies, ruleCandidate, shiftMonth, transactionRowKey, transferActions, transferDecision, validCandidate,
@@ -45,12 +45,33 @@ describe("analysis month helpers", () => {
     expect(shiftMonth("nope", 1)).toBe("nope");
   });
 
-  it("names the month in the page locale", () => {
+  it("names the Gregorian budget month in the page locale, including Persian", () => {
     expect(monthLabel("2026-11", "en")).toBe("November 2026");
     expect(monthLabel("2026-11", "pl")).toMatch(/listopad 2026/);
+    expect(monthLabel("2027-01", "fa")).toBe(
+      new Intl.DateTimeFormat("fa", { calendar: "gregory", month: "long", year: "numeric", timeZone: "UTC" })
+        .format(new Date(Date.UTC(2027, 0, 15))),
+    );
+    expect(monthLabel("2027-01", "fa")).toContain("ژانویه");
+    expect(monthLabel("2027-01", "fa")).not.toContain("دی");
     expect(monthLabel("bad", "en")).toBe("bad");
     expect([monthLabel("2026-11", "en", "short"), monthLabel("2026-11", "pl", "short"), monthLabel("bad", "en", "short")])
       .toEqual(["Nov 2026", "lis 2026", "bad"]);
+    for (const locale of LOCALES) {
+      expect(monthLabel("2027-01", locale)).toBe(
+        new Intl.DateTimeFormat(locale, { calendar: "gregory", month: "long", year: "numeric", timeZone: "UTC" })
+          .format(new Date(Date.UTC(2027, 0, 15))),
+      );
+    }
+  });
+
+  it("formats dates with and without the year and leaves other text unchanged", () => {
+    expect(formatShortDate("2027-01-01", "en")).toBe("Jan 1");
+    expect(formatShortDate("bad", "en")).toBe("bad");
+    expect(formatDate("2027-01-01", "en")).toBe("Jan 1, 2027");
+    expect(formatDate("2027-01-01", "pl")).toMatch(/1 sty 2027/);
+    expect(formatDate("2027-01-01", "fa")).not.toContain("2027-01-01");
+    expect(formatDate("bad", "en")).toBe("bad");
   });
 });
 

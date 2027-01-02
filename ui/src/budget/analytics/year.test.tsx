@@ -36,14 +36,14 @@ afterEach(async () => {
 async function settle(): Promise<void> {
   await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 }
-async function show(overview: BudgetApi["overview"], onOrganiseUncategorised?: () => void) {
+async function show(overview: BudgetApi["overview"], onOrganiseUncategorised?: () => void, locale = "en") {
   const onOpenMonth = vi.fn();
   await act(async () => {
     root.render(<YearView api={{
       overview,
       analyticsTransactions: vi.fn<BudgetApi["analyticsTransactions"]>(() => Promise.resolve({ ok: true, data: entriesOf("2026", []) })),
       categories: vi.fn<BudgetApi["categories"]>(() => Promise.resolve({ ok: true, data: { categories: [] } })),
-    }} accounts={[]} locale="en" revision={0} onAccessLoss={() => false}
+    }} accounts={[]} locale={locale} revision={0} onAccessLoss={() => false}
       onOpenMonth={onOpenMonth} onOrganiseUncategorised={onOrganiseUncategorised} today={() => new Date(2026, 10, 21, 12)} />);
     await Promise.resolve();
   });
@@ -143,5 +143,12 @@ describe("year view", () => {
   it("draws no month table for a year without months", async () => {
     await show((period) => Promise.resolve({ ok: true, data: overviewOf(period) }));
     expect(host.querySelector(".budget-year")).toBeNull();
+  });
+
+  it("names Gregorian months in Persian", async () => {
+    await loadLocale("fa");
+    await show((period) => Promise.resolve({ ok: true, data: yearOf(period) }), undefined, "fa");
+    const buttons = [...host.querySelectorAll("table.budget-year tbody button")].map((item) => item.textContent);
+    expect(buttons.slice(0, 2)).toEqual(["ژانویه", "فوریه"]);
   });
 });

@@ -42,7 +42,7 @@ const LOOKUP_KEY = /^[a-z_$][\w$]*$/;
 const LOCALE_TAG = /^[a-z]{2,3}(?:-[A-Z][a-z]{3})?(?:-(?:[A-Z]{2}|\d{3}))?$/;
 const FORMAT_LOCALE_ARGUMENTS = new Map([
   ["toLocaleString", 0], ["toLocaleDateString", 0], ["toLocaleTimeString", 0],
-  ["formatAmount", 2], ["formatAxisLabel", 3], ["formatShortDate", 1], ["formatExpiry", 2],
+  ["formatAmount", 2], ["formatAxisLabel", 3], ["formatDate", 1], ["formatShortDate", 1], ["formatExpiry", 2],
 ]);
 const ENTITY_PATTERN = /&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|([a-zA-Z][a-zA-Z0-9]*));/g;
 const BUDGET_ROOT = path.dirname(url.fileURLToPath(import.meta.url));

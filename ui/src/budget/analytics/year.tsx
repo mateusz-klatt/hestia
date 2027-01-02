@@ -27,7 +27,7 @@ export interface YearViewProps {
 function monthName(month: string, locale: string): string {
   const [year, index] = month.split("-").map(Number);
   if (year === undefined || index === undefined || Number.isNaN(year) || Number.isNaN(index)) return month;
-  return new Intl.DateTimeFormat(locale, { month: "long", timeZone: "UTC" }).format(new Date(Date.UTC(year, index - 1, 15)));
+  return new Intl.DateTimeFormat(locale, { calendar: "gregory", month: "long", timeZone: "UTC" }).format(new Date(Date.UTC(year, index - 1, 15)));
 }
 
 export function YearView({ api, accounts, connections = [], locale, revision, onAccessLoss, onOpenMonth, onOrganiseUncategorised,

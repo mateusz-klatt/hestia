@@ -732,6 +732,10 @@ describe("ForecastView", () => {
     expect(host.querySelector(".budget-facts, .budget-warn, .budget-notice")).toBeNull();
     const chart = requireElement(host.querySelector('svg[role="img"]'), "chart");
     expect(chart.querySelector("text")?.textContent).toBe("Nov");
+
+    await show(api, "fa");
+    const faChart = requireElement(host.querySelector('svg[role="img"]'), "chart");
+    expect(faChart.querySelector("text")?.textContent).toContain("نوامبر");
   });
 
   it("shows an empty state for both all-currency and filtered responses", async () => {
