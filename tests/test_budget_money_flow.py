@@ -177,6 +177,24 @@ class BalanceTests(FlowCase):
         # It wasn't empty, so earlier payments can be missing, and nobody knows the balance at the start.
         account = self.daily(*rows, balances=[told("2026-12-31", "5400")])
         self.assert_part(account, opening=None, closing="5400", check="not_possible", known_from="2026-12-10")
+        # Clean coverage lets a told boundary fill the missing one when payments exist (#714 finding 7).
+        covered = self.flow(spend("200", "2026-12-10"), balances=[told("2026-12-31", "1500")],
+                            coverages={"daily": cover("2026-12-01", "2027-01-01")}, fetched={"daily": 10.0})
+        self.assert_part(self.account(covered), opening="1700", closing="1500", check="not_possible", known_from=None)
+        jan_only = self.flow(spend("50", "2027-01-02"), balances=[told("2026-11-30", "1000")],
+                             coverages={"daily": cover("2026-12-01", "2027-01-01")}, fetched={"daily": 10.0})
+        self.assert_part(self.account(jan_only), opening="1000", closing="1000", check="not_possible", known_from=None)
+        # Fail closed when coverage misses the start, balances disagree, or neither boundary is told.
+        partial = self.flow(spend("200", "2026-12-10"), balances=[told("2026-12-31", "1500")],
+                            coverages={"daily": cover("2026-12-05", "2027-01-01")}, fetched={"daily": 10.0})
+        self.assert_part(self.account(partial), opening=None, closing="1500", known_from="2026-12-10")
+        disagree = self.flow(spend("200", "2026-12-10"),
+                             balances=[told("2026-12-15", "1200"), told("2026-12-31", "1500")],
+                             coverages={"daily": cover("2026-12-01", "2027-01-01")}, fetched={"daily": 10.0})
+        self.assert_part(self.account(disagree), opening=None, closing="1500", known_from="2026-12-10")
+        stale_read = self.flow(spend("200", "2026-12-10"), balances=[told("2026-12-15", "1500")],
+                               coverages={"daily": cover("2026-12-01", "2027-01-01")}, fetched={"daily": 10.0})
+        self.assert_part(self.account(stale_read), opening=None, closing="1500", known_from=None)
         # The bank's balance from before the month shows that nothing is missing.
         account = self.daily(*rows, balances=[told("2026-11-30", "500"), told("2026-12-31", "5400")])
         self.assert_part(account, opening="500", closing="5400", check="matches", known_from=None)
