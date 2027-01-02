@@ -283,13 +283,13 @@ export function MonthBudgetView({ api, accounts, connections = [], locale, revis
       // Run the access barrier before dropping superseded answers so a 401/403/disabled always clears the view.
       if (onAccessLoss(result) || token !== generation.current) return;
       setSaving((current) => {
-        const sameAmount = result.ok && current.conflictAmount !== null
-          && result.data.budget.month_result?.amount === current.conflictAmount;
+        const amountChanged = result.ok && current.conflictAmount !== null
+          && result.data.budget.month_result?.amount !== current.conflictAmount;
         return {
           ...current,
           busy: false,
           conflictAmount: null,
-          notice: sameAmount ? t("budget.main.conflict") : current.notice,
+          notice: amountChanged ? t("budget.monthBudget.resultConflict") : current.notice,
         };
       });
       if (!result.ok) {
@@ -349,9 +349,7 @@ export function MonthBudgetView({ api, accounts, connections = [], locale, revis
       (error) => {
         if (error === null) return { notice: null };
         if (!RELOAD_ERRORS.has(error)) return { notice: t("budget.main.saveError") };
-        return amount === null
-          ? { notice: t("budget.main.conflict") }
-          : { notice: t("budget.monthBudget.resultConflict"), conflictAmount: result.amount };
+        return { notice: t("budget.main.conflict"), conflictAmount: amount };
       },
     );
   };

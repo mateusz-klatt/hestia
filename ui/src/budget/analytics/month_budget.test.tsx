@@ -1856,9 +1856,10 @@ describe("MonthBudgetView", () => {
 
     it("reloads and reports an external change when another tab changed the settled mark", async () => {
       const api = fakeApi();
+      const reload = deferred<AnalyticsMonthlyBudgetCharts>();
       api.monthlyBudgetCharts
         .mockResolvedValueOnce(october())
-        .mockResolvedValueOnce(october({ move: null, settled: mark }))
+        .mockReturnValueOnce(reload.promise)
         .mockResolvedValueOnce(october());
       api.settleMonth
         .mockResolvedValueOnce(fail(409, ANALYTICS_ERROR.conflict))
@@ -1868,6 +1869,12 @@ describe("MonthBudgetView", () => {
       await click(textButton("Mark as settled"));
       expect(api.settleMonth).toHaveBeenNthCalledWith(1, {
         period: "2026-10", currency: "PLN", amount: "-350", expected_settled: null,
+      });
+      // Do not flash resultConflict while the reload is still in flight (#724).
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe(en["budget.main.conflict"]);
+      await act(async () => {
+        reload.resolve(october({ move: null, settled: mark }));
+        await reload.promise;
       });
       expect(host.querySelector('[role="alert"]')?.textContent).toBe(en["budget.main.conflict"]);
       expect(result()).toContain("Settled on Nov 22.");
