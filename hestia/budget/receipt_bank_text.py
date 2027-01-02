@@ -15,6 +15,7 @@ _MASK = "••••"
 _MAX_LEN = 240
 _DASHES = "‐‑‒–—―"
 _GROUP_SEPARATORS = frozenset(" -.,:" + _DASHES)
+_MASK_CHARS = frozenset("*•∗●×")
 _IBAN_SEPARATORS = _JOIN_SEPARATORS - {"\n"}
 _DATE_SUFFIX = r"(?: ?r\.(?![0-9A-Za-z_])|r(?![0-9A-Za-z_]))?"
 _DATE_ISO = re.compile(r"(20[0-9]{2})-([0-9]{2})-([0-9]{2})" + _DATE_SUFFIX, re.ASCII)
@@ -48,11 +49,20 @@ def _x_mask_positions(text: str) -> bytearray:
     index = 0
     length = len(text)
     while index < length:
-        if not text[index].isalpha():
+        ch = text[index]
+        if ch in "#_":
+            end = index + 1
+            while end < length and text[end] == ch:
+                end += 1
+            if end - index >= 2:
+                flags[index:end] = b"\x01" * (end - index)
+            index = end
+            continue
+        if not ch.isalpha():
             index += 1
             continue
         end = index + 1
-        only_x = text[index] in "xX"
+        only_x = ch in "xX"
         while end < length and text[end].isalpha():
             only_x = only_x and (text[end] in "xX")
             end += 1
@@ -143,7 +153,7 @@ def _line_candidate_spans(line: str, offset: int) -> list[tuple[int, int, str]]:
 
 def _side_has_number_or_mask(text: str, index: int, step: int, x_flags: bytearray) -> bool:
     while 0 <= index < len(text) and not text[index].isalpha() and not _is_nd(text[index]):
-        if text[index] in "*•":
+        if text[index] in _MASK_CHARS:
             return True
         index += step
     return 0 <= index < len(text) and (_is_nd(text[index]) or bool(x_flags[index]))
@@ -201,12 +211,18 @@ def _is_core(segment: str, index: int, x_flags: bytearray) -> tuple[bool, bool]:
     ch = segment[index]
     if _is_nd(ch):
         return True, True
-    if ch in "*•" or bool(x_flags[index]):
+    if ch in _MASK_CHARS or bool(x_flags[index]):
         return True, False
     return False, False
 
 
-def _scan_run(segment: str, start: int, x_flags: bytearray) -> tuple[int, int, int, str]:
+def _should_mask_run(digits: int, masks: int, joined: str) -> bool:
+    return digits >= 8 or (digits >= 4 and digits + masks >= 12) or _pesel(joined)
+
+
+def _scan_run(
+    segment: str, start: int, x_flags: bytearray, *, any_separator: bool = False
+) -> tuple[int, int, int, str]:
     core, is_digit = _is_core(segment, start, x_flags)
     digits = int(is_digit)
     masks = int(core and not is_digit)
@@ -222,7 +238,7 @@ def _scan_run(segment: str, start: int, x_flags: bytearray) -> tuple[int, int, i
                 ascii_digits.append(unicodedata.normalize("NFKC", segment[cursor]))
             cursor += 1
             run_end = cursor
-        elif segment[cursor] in _GROUP_SEPARATORS:
+        elif segment[cursor] in _GROUP_SEPARATORS or (any_separator and not segment[cursor].isalpha()):
             cursor += 1
         else:
             break
@@ -234,6 +250,7 @@ def _mask_segment_runs(segment: str) -> tuple[str, int]:
     display_out = []
     remaining_digits = 0
     index = 0
+    no_mask_until = 0
     while index < len(segment):
         core, _is_digit = _is_core(segment, index, x_flags)
         if not core:
@@ -241,7 +258,14 @@ def _mask_segment_runs(segment: str) -> tuple[str, int]:
             index += 1
             continue
         run_end, digits, masks, joined = _scan_run(segment, index, x_flags)
-        if digits >= 8 or (digits >= 4 and digits + masks >= 12) or _pesel(joined):
+        should_mask = _should_mask_run(digits, masks, joined)
+        if index >= no_mask_until:
+            ext_end, ext_digits, ext_masks, ext_joined = _scan_run(segment, index, x_flags, any_separator=True)
+            if ext_masks > 0 and _should_mask_run(ext_digits, ext_masks, ext_joined):
+                run_end, should_mask = ext_end, True
+            else:
+                no_mask_until = ext_end
+        if should_mask:
             display_out.append(_MASK)
         else:
             display_out.append(segment[index:run_end])
@@ -277,25 +301,34 @@ def _mask_line_with_exempt(raw_line: str, exempt: list[tuple[int, int]]) -> tupl
 
 def _secret_line_failures(non_exempt_lines: list[str], remaining_by_line: list[int]) -> tuple[set[int], set[int]]:
     iban_lines, digit_scan_text = _mark_ibans("\n".join(non_exempt_lines))
+    x_flags = _x_mask_positions(digit_scan_text)
     bad = {idx for idx in iban_lines if remaining_by_line[idx] > 0}
     digits: list[str] = []
+    masks = 0
     touched: set[int] = set()
     line = 0
 
     def flush() -> None:
+        nonlocal masks
         joined = "".join(digits)
-        if (len(joined) >= _SECRET_DIGITS or _pesel(joined)) and (
+        cross_line_masked = len(touched) > 1 and masks > 0 and _should_mask_run(len(joined), masks, joined)
+        unmasked_secret = (len(joined) >= _SECRET_DIGITS or _pesel(joined)) and (
             len(touched) > 1 or any(remaining_by_line[idx] > 0 for idx in touched)
-        ):
+        )
+        if cross_line_masked or unmasked_secret:
             bad.update(touched)
         digits.clear()
+        masks = 0
         touched.clear()
 
-    for char in digit_scan_text:
+    for index, char in enumerate(digit_scan_text):
         if char == "\n":
             line += 1
         elif _is_nd(char):
             digits.append(unicodedata.normalize("NFKC", char))
+            touched.add(line)
+        elif char in _MASK_CHARS or bool(x_flags[index]):
+            masks += 1
             touched.add(line)
         elif char.isalpha():
             flush()
