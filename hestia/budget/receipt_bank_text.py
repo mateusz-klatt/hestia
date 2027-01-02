@@ -49,11 +49,20 @@ def _x_mask_positions(text: str) -> bytearray:
     index = 0
     length = len(text)
     while index < length:
-        if not text[index].isalpha():
+        ch = text[index]
+        if ch in "#_":
+            end = index + 1
+            while end < length and text[end] == ch:
+                end += 1
+            if end - index >= 2:
+                flags[index:end] = b"\x01" * (end - index)
+            index = end
+            continue
+        if not ch.isalpha():
             index += 1
             continue
         end = index + 1
-        only_x = text[index] in "xX"
+        only_x = ch in "xX"
         while end < length and text[end].isalpha():
             only_x = only_x and (text[end] in "xX")
             end += 1
