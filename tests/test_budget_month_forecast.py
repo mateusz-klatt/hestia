@@ -733,6 +733,34 @@ class RecurringTests(ForecastCase):
                 projected, = moved_series([hint], [*gym, moved, tx("back", "300", day, name="Gym")], frozenset())
                 self.assertEqual(projected.last_date, last)
 
+    def test_same_name_moved_series_break_ties_by_gap_and_ignore_same_day_order(self):
+        # Equal amounts (#723 finding 6): 5 Nov belongs to the 5th-of-month plan, not the 20th-of-month one.
+        rows_20, hint_20 = series("Plan", "50", "2026-07-20", "2026-08-20", "2026-09-20", "2026-10-20")
+        rows_5, hint_5 = series("Plan", "50", "2026-08-05", "2026-09-05", "2026-10-05")
+        moved = [tx("b-5", "50", "2026-11-05", account="acc-b", name="Plan"),
+                 tx("b-20", "50", "2026-11-20", account="acc-b", name="Plan")]
+        first, second = moved_series([hint_20, hint_5], [*rows_20, *rows_5, *moved], frozenset())
+        self.assertEqual((first.last_date, first.account_ids), ("2026-11-20", ("acc-b",)))
+        self.assertEqual((second.last_date, second.account_ids), ("2026-11-05", ("acc-b",)))
+
+        # Same-day payments pick the closer amount regardless of entry reference order.
+        low_rows, low = series("Plan", "50", "2026-08-20", "2026-09-20", "2026-10-20")
+        high_rows, high = series("Plan", "55.50", "2026-08-20", "2026-09-20", "2026-10-20")
+        for refs in (("a-first", "z-second"), ("z-first", "a-second")):
+            with self.subTest(refs=refs):
+                same_day = [tx(refs[0], "53", "2026-11-20", account="acc-b", name="Plan"),
+                            tx(refs[1], "55.50", "2026-11-20", account="acc-b", name="Plan")]
+                got_low, got_high = moved_series([low, high], [*low_rows, *high_rows, *same_day], frozenset())
+                self.assertEqual((got_low.amount, got_high.amount), ("53", "55.5"))
+
+        # An evicted payment is re-offered to another matching series instead of being dropped.
+        evict_rows_a, evict_a = series("Plan", "50", "2026-08-20", "2026-09-20", "2026-10-20")
+        evict_rows_b, evict_b = series("Plan", "50.50", "2026-08-05", "2026-09-05", "2026-10-05")
+        evict_moved = [tx("b-5", "50", "2026-11-05", account="acc-b", name="Plan"),
+                       tx("b-20", "50", "2026-11-20", account="acc-b", name="Plan")]
+        got_a, got_b = moved_series([evict_a, evict_b], [*evict_rows_a, *evict_rows_b, *evict_moved], frozenset())
+        self.assertEqual((got_a.last_date, got_b.last_date), ("2026-11-20", "2026-11-05"))
+
     def test_a_moved_series_ends_like_any_other(self):
         gym, hint = series("Gym", "300", "2026-07-28", "2026-08-28", "2026-09-28")
         first = tx("first-moved", "300", "2026-10-28", account="acc-b", name="Gym")

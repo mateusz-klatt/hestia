@@ -899,13 +899,19 @@ class _MovedSeries:
         current = self._fit(self.moved[-1], self._days[-2])
         return current is None or fit < current
 
+    def gap_miss(self, item: _Booked) -> tuple[int, int]:
+        """How far the day of month (then a 30-day gap) is from the previous payment, to break equal-amount ties."""
+        day = date.fromisoformat(item.day)
+        miss, = _misses(self._days[-1].day, [day])
+        return miss, abs((day - self._days[-1]).days - 30)
+
     def add(self, item: _Booked) -> None:
         self.moved.append(item)
         self._days.append(date.fromisoformat(item.day))
 
-    def drop_last(self) -> tuple[str, str]:
+    def drop_last(self) -> _Booked:
         self._days.pop()
-        return self.moved.pop().key
+        return self.moved.pop()
 
 
 def _moved_by_series(entries: Sequence[tuple[recurring.RecurringHint, str]],
@@ -913,27 +919,43 @@ def _moved_by_series(entries: Sequence[tuple[recurring.RecurringHint, str]],
                      taken: set[tuple[str, str]]) -> list[list[_Booked]]:
     """Payments of each series that now come from another account, matched to the closest amount first.
 
-    Until three payments are on the new account, the old account's series still looks due, and the payment would
-    count twice. ``taken`` belongs to a series already and grows with every matched payment.
+    Equal amounts break ties by the gap closest to a month, and same-day payments are tried from the best amount fit
+    so row order never steals a closer match. ``taken`` belongs to a series already and grows with every matched
+    payment.
     """
     every, groups = [_MovedSeries(hint, last_day) for hint, last_day in entries], defaultdict(list)
     for (hint, _), series in zip(entries, every):
         groups[hint.currency, hint.normalized_label].append(series)
     for (currency, name), group in groups.items():
-        for item in by_name.get(currency, {}).get(name, ()):
-            if item.key in taken or item.is_one_off:
-                continue
-            similar = sorted((series for series in group if series.is_like(item)),
-                             key=lambda series: series.drift(item))
+        items = [
+            (item, similar)
+            for item in by_name.get(currency, {}).get(name, ())
+            if item.key not in taken and not item.is_one_off
+            and (similar := [series for series in group if series.is_like(item)])
+        ]
+        items.sort(key=lambda pair: (pair[0].day, min(series.drift(pair[0]) for series in pair[1]), pair[0].key))
+        for item, similar in items:
+            similar.sort(key=lambda series: (series.drift(item), series.gap_miss(item)))
             chosen = next((series for series in similar if series.goes_on_with(item)), None)
+            dropped = None
             if chosen is None:
                 # No series can go on with this payment, but it can fit better than the last one of a series.
                 chosen = next((series for series in similar if series.prefers(item)), None)
                 if chosen is None:
                     continue
-                taken.remove(chosen.drop_last())
+                dropped = chosen.drop_last()
+                taken.remove(dropped.key)
             chosen.add(item)
             taken.add(item.key)
+            if dropped is not None:
+                fallback = sorted(
+                    (series for series in group if series is not chosen and series.is_like(dropped)),
+                    key=lambda series: (series.drift(dropped), series.gap_miss(dropped)),
+                )
+                other = next((series for series in fallback if series.goes_on_with(dropped)), None)
+                if other is not None:
+                    other.add(dropped)
+                    taken.add(dropped.key)
     return [series.moved for series in every]
 
 
