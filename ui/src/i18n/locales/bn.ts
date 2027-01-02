@@ -238,6 +238,8 @@ const messages: Partial<Messages> = {
   "alarm.mode.auto": "Auto",
   "alarm.mode.armed": "Armed",
   "alarm.mode.disarmed": "Disarmed",
+  "alarm.mode.armConfirm": "অ্যালার্ম সক্রিয় করবেন?",
+  "alarm.mode.disarmConfirm": "অ্যালার্ম নিষ্ক্রিয় করবেন?",
   "alarm.settings.title": "Alarm",
   "alarm.settings.entryDelay": "Entry delay (seconds)",
   "alarm.settings.quietStart": "Quiet hours start",

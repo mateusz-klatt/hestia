@@ -243,6 +243,8 @@ const en = {
   "alarm.mode.auto": "Auto",
   "alarm.mode.armed": "Armed",
   "alarm.mode.disarmed": "Disarmed",
+  "alarm.mode.armConfirm": "Arm the alarm?",
+  "alarm.mode.disarmConfirm": "Disarm the alarm?",
   "alarm.settings.title": "Alarm",
   "alarm.settings.entryDelay": "Entry delay (seconds)",
   "alarm.settings.quietStart": "Quiet hours start",

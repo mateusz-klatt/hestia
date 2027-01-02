@@ -350,6 +350,12 @@ td.sub-label {
   gap: 0.3rem;
 }
 
+.alarm-mode-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  font-weight: bold;
+}
+
 .alarm-settings {
   display: flex;
   flex-direction: column;

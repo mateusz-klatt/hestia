@@ -540,6 +540,8 @@ export function mountAlarm(
   let resetEventsGen = 0;
   let replaceHistory = false;
   let modeQueue: Promise<void> = Promise.resolve();
+  let modeTarget: AlarmMode | null = null;
+  let modeWrites = 0;
   let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let bannerPaintKey: string | null = null;
   let bannerEventId: string | null = null;
@@ -570,6 +572,7 @@ export function mountAlarm(
   let nobodyCounted = false;
   let leavingOut = false;
   const leaveMemberOut = canManage ? api.leaveMemberOut : undefined;
+  const confirm = api.confirm ?? ((message: string): boolean => window.confirm(message));
   const modeGroup = el("div", "alarm-mode");
   modeGroup.setAttribute("role", "group");
   modeGroup.setAttribute("aria-label", t("alarm.mode.label"));
@@ -582,6 +585,10 @@ export function mountAlarm(
     btn.textContent = t(MODE_KEYS[mode]);
     btn.setAttribute("aria-pressed", "false");
     btn.addEventListener("click", () => {
+      if (mode !== "auto" && (modeTarget ?? activity.mode) !== mode) {
+        const prompt = mode === "armed" ? "alarm.mode.armConfirm" : "alarm.mode.disarmConfirm";
+        if (!confirm(t(prompt))) return;
+      }
       queueMode(mode);
     });
     modeBtns.set(mode, btn);
@@ -680,7 +687,6 @@ export function mountAlarm(
     : canViewOwnDevices && api.fetchDevices !== undefined
       ? { fetch: api.fetchDevices, unenroll: undefined }
       : null;
-  const confirm = api.confirm ?? ((message: string): boolean => window.confirm(message));
   const devicesSection = el("section", "alarm-devices");
   const devicesTitle = el("h3");
   devicesTitle.textContent = t("alarm.devices.title");
@@ -1412,7 +1418,13 @@ export function mountAlarm(
   }
 
   function queueMode(mode: AlarmMode): void {
-    modeQueue = modeQueue.then(() => writeMode(mode), () => writeMode(mode));
+    modeTarget = mode;
+    modeWrites += 1;
+    const run = (): Promise<void> => writeMode(mode).finally(() => {
+      modeWrites -= 1;
+      if (modeWrites === 0) modeTarget = null;
+    });
+    modeQueue = modeQueue.then(run, run);
   }
 
   form.addEventListener("submit", (event) => {
