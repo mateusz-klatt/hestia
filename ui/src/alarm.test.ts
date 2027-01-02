@@ -100,6 +100,7 @@ function api(overrides: Partial<AlarmApi> = {}): AlarmApi {
     fetchEvents: () => Promise.resolve({ events: [], next_cursor: null }),
     ackEvent: (id) => Promise.resolve({ ok: true, event: record({ id, acked_by: "owner", acked_at: 1_800_000_100 }) }),
     ackAllEvents: () => Promise.resolve({ ok: true, acknowledged: 0 }),
+    confirm: () => true,
     ...overrides,
   };
 }
@@ -2548,5 +2549,65 @@ describe("mountAlarm", () => {
     });
     await flush();
     expect(els.panel.querySelectorAll(".alarm-event")).toHaveLength(2);
+  });
+
+  it("styles the active alarm mode distinctly in style.css and asks before manual arm or disarm (#750)", async () => {
+    const fsModule = "node:fs";
+    const { readFileSync } = (await import(/* @vite-ignore */ fsModule)) as {
+      readFileSync: (path: string, encoding: "utf8") => string;
+    };
+    const css = readFileSync("src/style.css", "utf8");
+    const styleEl = document.createElement("style");
+    styleEl.textContent = `${css.slice(css.indexOf("button {"), css.indexOf("#logo"))}\n`
+      + css.slice(css.indexOf(".alarm-mode {"), css.indexOf(".alarm-settings"));
+    document.head.append(styleEl);
+
+    let currentMode: AlarmMode = "auto";
+    const fetchStatus = vi.fn(() => Promise.resolve(status({ mode: currentMode })));
+    const setMode = vi.fn((mode: AlarmMode) => {
+      currentMode = mode;
+      return Promise.resolve({ ok: true as const, mode, effective_armed: mode === "armed", household: "occupied" as const });
+    });
+    const confirm = vi.fn(() => false);
+    const els = harness();
+    try {
+      mounted(els, api({ fetchStatus, setMode, confirm }), true);
+      await flush();
+
+      const btn = (mode: AlarmMode): HTMLButtonElement => {
+        const found = els.home.querySelector<HTMLButtonElement>(`.alarm-mode-btn[data-mode="${mode}"]`);
+        if (found === null) throw new Error(`Missing ${mode} mode button`);
+        return found;
+      };
+      expect(getComputedStyle(btn("auto")).fontWeight).toMatch(/^(?:bold|700)$/);
+      expect(getComputedStyle(btn("armed")).fontWeight).not.toMatch(/^(?:bold|700)$/);
+
+      // Declining manual Armed or Disarmed sends no mode write.
+      btn("armed").click();
+      expect(confirm).toHaveBeenCalledExactlyOnceWith("Arm the alarm?");
+      expect(setMode).not.toHaveBeenCalled();
+
+      confirm.mockClear();
+      btn("disarmed").click();
+      expect(confirm).toHaveBeenCalledExactlyOnceWith("Disarm the alarm?");
+      expect(setMode).not.toHaveBeenCalled();
+
+      // Confirming manual Armed updates the active button; returning to Auto applies at once without asking.
+      confirm.mockClear().mockReturnValue(true);
+      btn("armed").click();
+      await flush();
+      expect(confirm).toHaveBeenCalledExactlyOnceWith("Arm the alarm?");
+      expect(setMode).toHaveBeenLastCalledWith("armed");
+      expect(getComputedStyle(btn("armed")).fontWeight).toMatch(/^(?:bold|700)$/);
+      expect(getComputedStyle(btn("auto")).fontWeight).not.toMatch(/^(?:bold|700)$/);
+
+      confirm.mockClear();
+      btn("auto").click();
+      await flush();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(setMode).toHaveBeenLastCalledWith("auto");
+    } finally {
+      styleEl.remove();
+    }
   });
 });

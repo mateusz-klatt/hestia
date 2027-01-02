@@ -238,6 +238,8 @@ const messages: Partial<Messages> = {
   "alarm.mode.auto": "Auto",
   "alarm.mode.armed": "Armed",
   "alarm.mode.disarmed": "Disarmed",
+  "alarm.mode.armConfirm": "경보를 경계로 설정할까요?",
+  "alarm.mode.disarmConfirm": "경보를 해제할까요?",
   "alarm.settings.title": "Alarm",
   "alarm.settings.entryDelay": "Entry delay (seconds)",
   "alarm.settings.quietStart": "Quiet hours start",

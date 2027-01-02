@@ -240,6 +240,8 @@ const pl: Partial<Messages> = {
   "alarm.mode.auto": "Auto",
   "alarm.mode.armed": "Uzbrojony",
   "alarm.mode.disarmed": "Rozbrojony",
+  "alarm.mode.armConfirm": "Uzbroić alarm?",
+  "alarm.mode.disarmConfirm": "Rozbroić alarm?",
   "alarm.settings.title": "Ustawienia alarmu",
   "alarm.settings.entryDelay": "Opóźnienie wejścia (s)",
   "alarm.settings.quietStart": "Początek ciszy nocnej",
