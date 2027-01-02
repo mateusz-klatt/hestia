@@ -8,7 +8,8 @@ from unittest.mock import patch
 from hestia.budget.analytics_core import (AnalyticsError, CLASSIFICATION_VERSION, bank_card_transfer_allowed,
     canonical_money, compare_money, compatible_kind, compile_rules, default_effective_kind, effective_date,
     financial_fingerprint, first_matching_rule, identity_pair_set, is_bank_card_repayment, match_rule, match_texts,
-    negate_money, owned_identities, pair_fingerprint, parse_period, projection_digest, rule_matches, sum_money)
+    negate_money, owned_identities, pair_fingerprint, parse_period, projection_digest, rule_matches, rules_are_safe,
+    sum_money)
 
 
 def payload(**changes):
@@ -171,6 +172,9 @@ class PeriodAndRuleTests(unittest.TestCase):
         self.assertFalse(rule_matches(ordered[0], payload()))
         broken, broken_safe = compile_rules([ordered[1] | {"field": "execute"}])
         self.assertFalse(broken_safe)
+        self.assertFalse(rules_are_safe([ordered[1] | {"field": "execute"}]))
+        self.assertTrue(rules_are_safe([ordered[1] | {"enabled": False, "field": "execute"}]))
+        self.assertTrue(rules_are_safe(ordered))
         with self.assertRaises(AnalyticsError):
             first_matching_rule(broken, payload(), texts)
 

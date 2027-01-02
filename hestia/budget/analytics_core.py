@@ -609,6 +609,17 @@ def _compile_match(field, operator, rule):
     return "account", None
 
 
+def rules_are_safe(rules):
+    """Whether every enabled rule has a valid matcher, without building regex guards."""
+    safe = True
+    for rule in rules:
+        if not _value(rule, "enabled"):
+            continue
+        _, needle = _compile_match(_value(rule, "field"), _value(rule, "operator"), rule)
+        safe = safe and needle is not None
+    return safe
+
+
 def compile_rules(rules):
     """Prepare the ordered rule pass for each transaction direction. ``safe`` is false for
     malformed enabled matchers, which still raise only if the scan reaches them."""
