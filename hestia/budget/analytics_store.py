@@ -911,10 +911,10 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
                 and _valid_transfer_pair(debit_row.account_id, debit_payload, tx_row.account_id, payload))
 
     def _effective_income_category(self, session, owner, tx_row, payload, fingerprint, *, mode, category_id, kind):
-        """The category id when the entry counts as an income under this annotation, else ``None``."""
-        if (payload["credit_debit_indicator"] != "CRDT"
-                or self._accepted_transfer_credit(session, owner, tx_row, payload, fingerprint)):
-            return None
+        """The category id when the entry counts as an income under this annotation, else ``None``.
+
+        Returns ``_KEEP`` if an earlier enabled account-number rule could match and the rule key is unavailable.
+        """
         if mode == "manual":
             return category_id if kind == "income" else None
         rules = [_dict(rule, _RULE_OUTPUT) for rule in session.scalars(
@@ -927,6 +927,17 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
         texts = match_texts(payload, evidence, account_secret=secret, account_key_id=key_id, owner=owner)
         compiled, _ = compile_rules(rules)
         rule, effective_kind = match_rule(compiled, payload, texts, default_kind="unclassified_credit")
+        if context is None and evidence and evidence.get("debtor_accounts"):
+            candidates, _exact, _contains, first_invalid = compiled["CRDT"]
+            account_positions = [
+                pos for pos, item in enumerate(candidates[:first_invalid])
+                if item[0] == "counterparty_account"
+            ]
+            hit = first_invalid if rule is None else next(
+                pos for pos, item in enumerate(candidates[:first_invalid]) if item[3] is rule
+            )
+            if account_positions and account_positions[0] < hit:
+                return _KEEP
         return rule["category_id"] if rule is not None and effective_kind == "income" else None
 
     def _next_budget_period(self, session, owner, tx_row, payload, fingerprint, row, requested, *,
@@ -937,11 +948,21 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
         value = stored if requested is _KEEP else requested
         if value is None:
             return None
+        # When an unchanged entry omits budget_period, missing/broken config or an unreadable rule key must not wipe it (#726).
+        keep_if_unavailable = requested is _KEEP and row.ledger_fingerprint == fingerprint
         try:
+            # Config-independent non-income checks run before consulting month settings or rule keys (#726).
+            if (payload["credit_debit_indicator"] != "CRDT"
+                    or self._accepted_transfer_credit(session, owner, tx_row, payload, fingerprint)
+                    or (mode == "manual" and (kind != "income" or category_id is None))):
+                raise AnalyticsError()
             settings = owner_month_settings(owner)
+            if settings is None:
+                if keep_if_unavailable:
+                    return stored
+                raise AnalyticsError()
             income_categories = (
-                frozenset() if settings is None
-                else frozenset(settings.income_category_ids)
+                frozenset(settings.income_category_ids)
                 & set(session.scalars(select(Category.id).where(Category.owner == owner)))
             )
             effective_category = (
@@ -949,6 +970,10 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
                 else self._effective_income_category(
                     session, owner, tx_row, payload, fingerprint, mode=mode, category_id=category_id, kind=kind)
             )
+            if effective_category is _KEEP:
+                if keep_if_unavailable:
+                    return stored
+                raise AnalyticsError()
             if effective_category not in income_categories:
                 raise AnalyticsError()
             if value == stored and row.ledger_fingerprint == fingerprint:
@@ -956,7 +981,13 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
             posted = effective_date(payload)
             if value not in income_period_choices(posted, settings.income_window_start_day):
                 raise AnalyticsError()
-        except (AnalyticsError, BudgetConfigError):
+        except BudgetConfigError:
+            if keep_if_unavailable:
+                return stored
+            if requested is not _KEEP:
+                raise
+            return None
+        except AnalyticsError:
             if requested is not _KEEP:
                 raise
             return None
