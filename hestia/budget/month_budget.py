@@ -751,9 +751,16 @@ def _expected_income_for_category(
 
     # Step 3: resolve ambiguities and retain independently supported estimates.
     rem_prior_names = {row.norm_name for row in rem_prior if row.norm_name}
+    rem_curr_names = {row.norm_name for row in rem_curr if row.norm_name}
     # A payer who has paid as often as in one of the two windows before has nothing open.
-    complete = {name for name in rem_prior_names & {row.norm_name for row in rem_curr}
-                if _paid_as_often(name, earlier_rows, prior_rows, current_rows)}
+    # A payer whose last-window credits were all matched in Step 1 also has nothing open (#785): Step 2 cannot match
+    # when an extra current credit remains, so every prior credit was matched on its own account.
+    prior_names = {row.norm_name for row in prior_rows if row.norm_name}
+    complete = (
+        {name for name in rem_prior_names & rem_curr_names
+         if _paid_as_often(name, earlier_rows, prior_rows, current_rows)}
+        | ((rem_curr_names - rem_prior_names) & prior_names)
+    )
     rem_prior = [row for row in rem_prior if row.norm_name not in complete]
     rem_curr = [row for row in rem_curr if row.norm_name not in complete]
     if not rem_prior:
