@@ -261,6 +261,18 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent, [("first", OWN)])
         self.assertEqual(self._stored()[PHONE]["told"], [21])
         self.assertEqual(self._stored()[PHONE]["managers_progress"][2], [])
+        self.assertEqual(self.notifier._notice_errors, set())
+
+    async def test_force_managers_delivery_succeeds_without_dispatch_error(self):
+        self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
+        self._pair()
+        self._register("member", "first")
+        self._register("manager", "mgr-1", THIRD)
+        await self._left(20 * DAY, report=False)
+        self.assertEqual(self.sent, [("mgr-1", MANAGERS)])
+        self.assertNotIn(f"{PHONE}.managers", self.notifier._notice_tries)
+        self.assertEqual(self.notifier._notice_errors, set())
+        self.assertFalse(any(call.kwargs.get("dispatch_errors") for call in self.audit.call_args_list))
 
     async def test_unreached_final_stage_escalates_to_managers_after_one_day(self):
         self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))

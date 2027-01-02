@@ -688,11 +688,12 @@ class PushAlarmNotifier:
                 manager_warning, push_providers.MEMBER_CREDENTIAL_ENDING, providers,
                 manager_warning.notice, key=manager_key,
             )
+            if delivered:
+                return
             manager_state = self._notice_tries[manager_key]
             # Mirror member_unreached: fall back to the member's own phones after a day without reaching a manager (#720).
             managers_unreached = (
-                not delivered
-                and not manager_state.reached
+                not manager_state.reached
                 and manager_state.since is not None
                 and self._clock() - manager_state.since >= _NOTICE_RETRY_S
             )
