@@ -71,6 +71,21 @@ describe("renderAutomations", () => {
     expect(tds[4]?.textContent).toBe("Lamp: On");
   });
 
+  it("shows debounce and restricted modes in the row when they limit the rule (#750)", () => {
+    const tbody = document.createElement("tbody");
+    renderAutomations(
+      tbody,
+      [
+        rule({ id: "quiet", debounce: 30, modes: ["standalone"] }),
+        rule({ id: "none", debounce: 0, modes: [] }),
+        rule({ id: "full", debounce: 0, modes: ["proxy", "standalone"] }),
+      ],
+      deps(),
+    );
+    const metas = [...tbody.querySelectorAll("tr")].map((tr) => tr.querySelector(".auto-meta")?.textContent ?? null);
+    expect(metas).toEqual(["debounce s: 30 · standalone", "—", null]);
+  });
+
   it("shows the names of devices that arrive later, and keeps the rows", () => {
     const tbody = document.createElement("tbody");
     let devices = {};

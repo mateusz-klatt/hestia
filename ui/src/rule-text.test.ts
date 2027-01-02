@@ -107,7 +107,10 @@ describe("actionsText", () => {
     [{ op: "level", node: 5, value: 99 }, "Lamp: On"],
     [{ op: "ir", file: "/x.ir", button: "off" }, "IR signal: off"],
     [{ op: "raw", hex: "00" }, "raw"],
-    [{ op: "lights", channels: [[1, 0]] }, "lights"],
+    [{ op: "lights", channels: [[5, 0], [7, 40], [9, 99]] }, "Lamp: Off · Bedroom: 40% · node 9: On"],
+    [{ op: "lights", channels: [] }, "lights"],
+    [{ op: "lights", channels: [[256, 0]] }, "lights"],
+    [{ op: "lights", channels: [[5]] }, "lights"],
     [{ op: "switch", node: 5 }, "switch"], // incomplete: shown raw, never guessed
     [{ op: "thermostat", node: 5 }, "thermostat"],
     // Saved unchecked: the command reads these in another way, or refuses them.

@@ -205,8 +205,21 @@ function actionValue(action: RuleAction): string | null {
   }
 }
 
+function lightsText(channels: unknown, devices: Devices): string | null {
+  if (!Array.isArray(channels) || channels.length === 0) return null;
+  const parts: string[] = [];
+  for (const pair of channels) {
+    if (!Array.isArray(pair) || pair.length !== 2) return null;
+    const [node, value] = pair as [unknown, unknown];
+    if (!fits(node, 0xff) || !fits(value, 99)) return null;
+    parts.push(`${deviceText(node, undefined, devices)}: ${levelText(value)}`);
+  }
+  return parts.join(" · ");
+}
+
 function actionText(action: RuleAction, devices: Devices): string {
   if (action.op === "ir" && typeof action.button === "string") return `${t("audit.action.ir")}: ${action.button}`;
+  if (action.op === "lights") return lightsText(action.channels, devices) ?? action.op;
   const value = actionValue(action);
   // Only a switch has channels, the other commands ignore this field. No channel means the whole device.
   const endpoint = action.op === "switch" ? action.endpoint ?? null : null;
