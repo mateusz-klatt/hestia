@@ -1381,7 +1381,56 @@ class KeptBudgetPeriodTests(AnalyticsCase):
             self.annotation(account="b", reference="credit", mode="auto",
                             expected_version=version, budget_period="2026-12")
 
+        # Higher-priority text rule outranks an unreadable counterparty_account rule (income and non-income).
+        other_cat = self.store.create_category("owner", "Synthetic other")["id"]
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: config}), \
+                mock.patch.object(self.store, "_rule_key_context", return_value=None):
+            with self.sessions.begin() as session:
+                session.add(db.BudgetRule(
+                    id="rule-text-income", owner="owner", field="description", operator="contains",
+                    value="shop", category_id=salary, kind="income", priority=0, enabled=True, version=1,
+                    created_at=self.now, updated_at=self.now,
+                ))
+            moved = self.annotation(account="b", reference="credit", mode="auto",
+                                    expected_version=version, budget_period="2026-12")
+            self.assertEqual(moved["budget_period"], "2026-12")
+            version = moved["version"]
+
+            with self.sessions.begin() as session:
+                text_rule = session.get(db.BudgetRule, "rule-text-income")
+                text_rule.category_id = other_cat
+                text_rule.kind = "refund"
+            cleared_by_text = self.annotation(account="b", reference="credit", mode="auto",
+                                              expected_version=version, label="Synthetic refund note")
+            self.assertIsNone(cleared_by_text["budget_period"])
+            version = cleared_by_text["version"]
+
+        # Reclassifying to manual non-income clears budget_period even when month config is missing or broken.
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: config}):
+            re_moved = self.annotation(account="b", reference="credit", mode="manual", category_id=salary,
+                                       kind="income", expected_version=version, budget_period="2027-01")
+            self.assertEqual(re_moved["budget_period"], "2027-01")
+            version = re_moved["version"]
+        for bad_config, next_kind in (("", "refund"), ("{", "excluded")):
+            with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: bad_config}):
+                cleared_non_income = self.annotation(account="b", reference="credit", mode="manual",
+                                                     category_id=None if next_kind == "excluded" else salary,
+                                                     kind=next_kind, expected_version=version)
+                self.assertIsNone(cleared_non_income["budget_period"])
+                version = cleared_non_income["version"]
+            if bad_config == "":
+                with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: config}):
+                    restored = self.annotation(account="b", reference="credit", mode="manual", category_id=salary,
+                                               kind="income", expected_version=version, budget_period="2027-01")
+                    version = restored["version"]
+
         # Bank-changed entry + omitted budget_period with missing config still clears to None.
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: config}):
+            with self.sessions.begin() as session:
+                session.get(db.BudgetRule, "rule-text-income").enabled = False
+            restored = self.annotation(account="b", reference="credit", mode="auto",
+                                       expected_version=version, budget_period="2027-01")
+            version = restored["version"]
         self.change_transaction("b", "credit", amount="99.99")
         with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: ""}):
             cleared = self.annotation(account="b", reference="credit", mode="auto", expected_version=version)

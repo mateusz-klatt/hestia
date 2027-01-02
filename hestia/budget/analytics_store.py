@@ -913,11 +913,8 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
     def _effective_income_category(self, session, owner, tx_row, payload, fingerprint, *, mode, category_id, kind):
         """The category id when the entry counts as an income under this annotation, else ``None``.
 
-        Returns ``_KEEP`` if an enabled account-number rule exists and the rule key is unavailable.
+        Returns ``_KEEP`` if an earlier enabled account-number rule could match and the rule key is unavailable.
         """
-        if (payload["credit_debit_indicator"] != "CRDT"
-                or self._accepted_transfer_credit(session, owner, tx_row, payload, fingerprint)):
-            return None
         if mode == "manual":
             return category_id if kind == "income" else None
         rules = [_dict(rule, _RULE_OUTPUT) for rule in session.scalars(
@@ -926,12 +923,21 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
         evidence = (json.loads(metadata.payload_json) if metadata is not None and metadata.owner == owner
                     and metadata.ledger_fingerprint == fingerprint else None)
         context = self._rule_key_context(required=False)
-        if context is None and any(rule["enabled"] and rule["field"] == "counterparty_account" for rule in rules):
-            return _KEEP
         secret, key_id = context if context is not None else (None, None)
         texts = match_texts(payload, evidence, account_secret=secret, account_key_id=key_id, owner=owner)
         compiled, _ = compile_rules(rules)
         rule, effective_kind = match_rule(compiled, payload, texts, default_kind="unclassified_credit")
+        if context is None and evidence and evidence.get("debtor_accounts"):
+            candidates, _exact, _contains, first_invalid = compiled["CRDT"]
+            account_positions = [
+                pos for pos, item in enumerate(candidates[:first_invalid])
+                if item[0] == "counterparty_account"
+            ]
+            hit = first_invalid if rule is None else next(
+                pos for pos, item in enumerate(candidates[:first_invalid]) if item[3] is rule
+            )
+            if account_positions and account_positions[0] < hit:
+                return _KEEP
         return rule["category_id"] if rule is not None and effective_kind == "income" else None
 
     def _next_budget_period(self, session, owner, tx_row, payload, fingerprint, row, requested, *,
@@ -945,6 +951,11 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
         # When an unchanged entry omits budget_period, missing/broken config or an unreadable rule key must not wipe it (#726).
         keep_if_unavailable = requested is _KEEP and row.ledger_fingerprint == fingerprint
         try:
+            # Config-independent non-income checks run before consulting month settings or rule keys (#726).
+            if (payload["credit_debit_indicator"] != "CRDT"
+                    or self._accepted_transfer_credit(session, owner, tx_row, payload, fingerprint)
+                    or (mode == "manual" and (kind != "income" or category_id is None))):
+                raise AnalyticsError()
             settings = owner_month_settings(owner)
             if settings is None:
                 if keep_if_unavailable:
