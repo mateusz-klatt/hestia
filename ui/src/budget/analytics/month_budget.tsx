@@ -14,7 +14,7 @@ import type { CategoryColorResolver } from "./category_colors";
 import { groupCategoryTotals, hasCategoryParents, visibleCategoryRows } from "./category_tree";
 import { IncomeSuggestions } from "./income_month";
 import type { IncomeAnswer } from "./income_month";
-import { MONTH_BUDGET_CARD_STATUS_KEYS, MONTH_BUDGET_LIMIT_STATUS_KEYS, RELOAD_ERRORS, clampPercentString, formatShortDate,
+import { ANALYTICS_ERROR, MONTH_BUDGET_CARD_STATUS_KEYS, MONTH_BUDGET_LIMIT_STATUS_KEYS, RELOAD_ERRORS, clampPercentString, formatShortDate,
   incomeMonthRequest, isPositiveDecimal, isZero, labelOf, monthLabel, monthlyBudgetCurrencies, oneOffRowKey, shiftMonth,
   validCurrency } from "./model";
 import type { AnalyticsCategory, AnalyticsIncomeSuggestion, AnalyticsMonthResult, AnalyticsMonthlyBudget, AnalyticsMonthlyBudgetCardDebt,
@@ -329,13 +329,14 @@ export function MonthBudgetView({ api, accounts, connections = [], locale, revis
   // until then. What to say about a save belongs to the month where it was made. Only a failure is told in another month,
   // too, with the name of what it is about.
   const save = (request: Promise<BudgetResult<unknown>>, about: string, report: (error: string | null) => Partial<Saving>,
-    onSaved?: () => void) => {
+    onSaved?: () => void, reloadOnInvalid = false) => {
     const token = generation.current;
     setSaving({ ...NOT_SAVING, busy: true });
     setMissed(null);
     void request.then((result) => {
       if (onAccessLoss(result) || !mounted.current) return;
-      const readAgain = result.ok || RELOAD_ERRORS.has(result.error);
+      const readAgain = result.ok || RELOAD_ERRORS.has(result.error)
+        || (reloadOnInvalid && result.error === ANALYTICS_ERROR.invalidRequest);
       if (token === generation.current) setSaving({ ...NOT_SAVING, busy: readAgain, ...report(result.ok ? null : result.error) });
       else if (!result.ok) setMissed(about);
       if (readAgain) setChanges((count) => count + 1);
@@ -355,7 +356,7 @@ export function MonthBudgetView({ api, accounts, connections = [], locale, revis
   };
   const saveIncomeMonth = (income: AnalyticsIncomeSuggestion, month: string) => {
     const about = `${formatShortDate(income.posted_on, locale)} · ${formatAmount(income.amount, currency, locale)}`;
-    save(api.annotate(incomeMonthRequest(income, month)), about, (error) => ({ answer: { income, month, error } }), onChanged);
+    save(api.annotate(incomeMonthRequest(income, month)), about, (error) => ({ answer: { income, month, error } }), onChanged, true);
   };
 
   const readyPayload = shown.state === "ready" ? shown.data : null;

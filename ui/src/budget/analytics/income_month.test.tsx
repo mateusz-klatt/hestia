@@ -178,11 +178,12 @@ describe("asking about the month of an income", () => {
   });
 
   it.each([
-    [ANALYTICS_ERROR.conflict, "budget.transactions.conflict"],
-    [ANALYTICS_ERROR.sourceChanged, "budget.transactions.changed"],
-  ] as const)("reads the budget again after %s and asks with the newest state", async (error, text) => {
+    [409, ANALYTICS_ERROR.conflict, "budget.transactions.conflict"],
+    [409, ANALYTICS_ERROR.sourceChanged, "budget.transactions.changed"],
+    [400, ANALYTICS_ERROR.invalidRequest, "budget.transactions.conflict"],
+  ] as const)("reads the budget again after %i %s and asks with the newest state", async (status, error, text) => {
     const api = fakeApi();
-    api.annotate.mockResolvedValueOnce(fail(409, error));
+    api.annotate.mockResolvedValueOnce(fail(status, error));
     api.monthlyBudgetCharts.mockResolvedValueOnce(month([incomeSuggestionOf({
       fingerprint: "fp-new", annotation: entryAnnotation({ version: 2 }) })]));
     const { onChanged } = await show(api);

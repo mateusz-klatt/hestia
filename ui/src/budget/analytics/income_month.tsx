@@ -16,7 +16,8 @@ function answerText({ income, month, error }: IncomeAnswer, currency: string, lo
       t("budget.transactions.budgetMonthValue", { month: monthLabel(month, locale) })].join(" · ");
   }
   if (error === ANALYTICS_ERROR.sourceChanged) return t("budget.transactions.changed");
-  return t(RELOAD_ERRORS.has(error) ? "budget.transactions.conflict" : "budget.transactions.saveError");
+  return t(RELOAD_ERRORS.has(error) || error === ANALYTICS_ERROR.invalidRequest
+    ? "budget.transactions.conflict" : "budget.transactions.saveError");
 }
 
 type AnswerIncome = (income: AnalyticsIncomeSuggestion, month: string) => void;

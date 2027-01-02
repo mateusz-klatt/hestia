@@ -1121,6 +1121,16 @@ describe("budget month of an income", () => {
     expect(api.annotate).toHaveBeenLastCalledWith(expect.objectContaining({ expected_version: 1, budget_period: null }));
   });
 
+  it("reloads and shows conflict when saving a budget month fails with invalid_request (#726)", async () => {
+    const api = await edit(incomeEntry("salary"));
+    const loadsBefore = api.analyticsTransactions.mock.calls.length;
+    api.annotate.mockImplementationOnce(() => fail(400, "budget_analytics_invalid_request"));
+    await choose(select("Budget month", editor()), "2026-12");
+    await submit(editor());
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(t("budget.transactions.conflict"));
+    expect(api.analyticsTransactions.mock.calls.length).toBe(loadsBefore + 1);
+  });
+
   it("sends the shown month with every save after the bank has changed the entry", async () => {
     // The earlier choice, December, has stopped counting, but it's still stored.
     const api = await edit(incomeEntry("salary", {

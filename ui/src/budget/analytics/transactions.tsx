@@ -459,9 +459,12 @@ export function TransactionsPanel({ api, receiptsList, payslips, period, currenc
     setBusy(null);
     if (accessLost) return;
     if (!result.ok) {
+      // A stale row may no longer be income when a budget month is sent, which the server refuses with invalid_request (#726).
+      const shouldReload = RELOAD_ERRORS.has(result.error)
+        || (month !== undefined && result.error === ANALYTICS_ERROR.invalidRequest);
       setNotice(result.error === ANALYTICS_ERROR.sourceChanged ? t("budget.transactions.changed")
-        : RELOAD_ERRORS.has(result.error) ? t("budget.transactions.conflict") : t("budget.transactions.saveError"));
-      if (RELOAD_ERRORS.has(result.error)) {
+        : shouldReload ? t("budget.transactions.conflict") : t("budget.transactions.saveError"));
+      if (shouldReload) {
         staleReloads.current = 0;
         setReloads((current) => current + 1);
       }
