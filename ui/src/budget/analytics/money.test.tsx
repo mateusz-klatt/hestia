@@ -74,7 +74,8 @@ describe("MoneyPanel", () => {
     expect(text[5]).toContain("Out of date");
     expect(text[5]).not.toMatch(/blocked|owed|without/);
     expect(text[7]).toContain("No balance from the bank——");
-    expect(host.textContent).toContain("Current balances as of 2026-12-19 · income shown for December 2026");
+    expect(host.textContent).toContain("Current balances as of Dec 19, 2026 · income shown for December 2026");
+    expect(host.textContent).not.toContain("2026-12-19");
     expect(host.querySelector("dl")?.textContent).toBe("Left, not counting next month's income−10.00 PLN"
       + "Current accounts90.00 PLNCard debt40.00 PLNIncome for the next month60.00 PLNSavings90.00 PLNOther accounts5.00 PLN");
   });
@@ -302,6 +303,21 @@ describe("MoneyPanel", () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Account balances could not be loaded.");
     await show(ok({} as AnalyticsMoney), () => false, 2);
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("Account balances could not be loaded.");
+  });
+
+  it("formats the period note date and names the Gregorian month in Persian", async () => {
+    await loadLocale("fa");
+    await show(ok({
+      ...moneyOf([account({
+        incomes: [{ category_id: "salary", name: "Salary", source: "income", budget_period: "2027-02", currency: "PLN", amount: "60" }],
+      })]),
+      evaluation_date: "2027-01-01",
+      period: "2027-01",
+    }));
+    const note = host.querySelector("p.budget-muted")?.textContent ?? "";
+    expect(note).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+    expect(note).toContain("ژانویه");
+    expect(host.textContent).toContain("فوریه");
   });
 
   it("never replaces a newer answer with an older one", async () => {

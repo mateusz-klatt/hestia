@@ -3,7 +3,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import type { BudgetApi } from "../api";
 import { formatAmount, when } from "../model";
-import { compareCurrencies, formatShortDate, isZero, monthLabel } from "./model";
+import { compareCurrencies, formatDate, formatShortDate, isZero, monthLabel } from "./model";
 import type { AnalyticsMoney, AnalyticsMoneyAccount, AnalyticsMoneyHolder, AnalyticsMoneyTotal } from "./model";
 
 type Shown = { state: "loading" | "error" | "unavailable" } | { state: "ready"; data: AnalyticsMoney };
@@ -80,7 +80,9 @@ export function MoneyPanel({ api, locale, revision, onAccessLoss }: MoneyPanelPr
       {shown.state === "ready" ? (
         <>
           <p className="budget-muted">
-            {t("budget.money.periodNote", { date: shown.data.evaluation_date, month: monthLabel(shown.data.period, locale) })}
+            {t("budget.money.periodNote", {
+              date: formatDate(shown.data.evaluation_date, locale), month: monthLabel(shown.data.period, locale),
+            })}
           </p>
           <div className="budget-totals">
             {mainCurrencyFirst(shown.data.totals).map((total) => (

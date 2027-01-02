@@ -93,7 +93,7 @@ function shortMonthTick(period: string, locale: string, compact: boolean): strin
   const month = Number(parts[1]);
   if (!Number.isInteger(year) || !Number.isInteger(month)) return period;
   if (compact) return String(month).padStart(2, "0");
-  return new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" }).format(new Date(Date.UTC(year, month - 1, 15)));
+  return new Intl.DateTimeFormat(locale, { calendar: "gregory", month: "short", timeZone: "UTC" }).format(new Date(Date.UTC(year, month - 1, 15)));
 }
 
 function fullMonthLabel(period: string, locale: string): string {
@@ -101,7 +101,7 @@ function fullMonthLabel(period: string, locale: string): string {
   const year = Number(parts[0]);
   const month = Number(parts[1]);
   if (!Number.isInteger(year) || !Number.isInteger(month)) return period;
-  return new Intl.DateTimeFormat(locale, { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(year, month - 1, 15)));
+  return new Intl.DateTimeFormat(locale, { calendar: "gregory", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(Date.UTC(year, month - 1, 15)));
 }
 
 function formatAxisLabel(value: bigint, scale: number, locale: string): string {

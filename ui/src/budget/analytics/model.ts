@@ -776,6 +776,15 @@ export function formatShortDate(isoDate: string, locale: string): string {
   return new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", timeZone: "UTC" }).format(parsed);
 }
 
+/** A YYYY-MM-DD date with its year, such as "5 Dec 2026" or "Dec 5, 2026". Other text is returned unchanged. */
+export function formatDate(isoDate: string, locale: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
+  if (match === null) return isoDate;
+  const parsed = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  if (Number.isNaN(parsed.getTime())) return isoDate;
+  return new Intl.DateTimeFormat(locale, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(parsed);
+}
+
 /** The owner's current calendar month. */
 export function currentMonth(now: Date = new Date()): string {
   return `${String(now.getFullYear()).padStart(4, "0")}-${String(now.getMonth() + 1).padStart(2, "0")}`;
@@ -797,7 +806,7 @@ export function monthLabel(month: string, locale: string, width: "long" | "short
   const match = MONTH.exec(month);
   if (match === null) return month;
   const date = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, 15));
-  return new Intl.DateTimeFormat(locale, { month: width, year: "numeric", timeZone: "UTC" }).format(date);
+  return new Intl.DateTimeFormat(locale, { calendar: "gregory", month: width, year: "numeric", timeZone: "UTC" }).format(date);
 }
 
 /** For sorting by currency. The household's budget is in PLN, so PLN comes first. */

@@ -197,6 +197,8 @@ describe("helpers", () => {
 
   it("formats periods and days, passing other text through", () => {
     expect(formatPeriod("2026-10", "en")).toBe("October 2026");
+    expect(formatPeriod("2027-01", "fa")).toContain("ژانویه");
+    expect(formatPeriod("2027-01", "fa")).not.toContain("دی");
     expect(formatPeriod(null, "en")).toBeNull();
     expect(formatPeriod("bad", "en")).toBe("bad");
     expect(formatDay("2026-10-28", "en")).toBe("Oct 28, 2026");

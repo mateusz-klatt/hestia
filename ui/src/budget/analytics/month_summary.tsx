@@ -16,8 +16,8 @@ import { holderName } from "./money";
 const isNegative = (amount: string) => amount.startsWith("-");
 const opposite = (amount: string) => isNegative(amount) ? amount.slice(1) : `-${amount}`;
 
-function incomeWindowLabel(incomeWindow: AnalyticsMonthlyBudgetIncomeWindow, locale: string): string {
-  const monthFormatter = new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" });
+export function incomeWindowLabel(incomeWindow: AnalyticsMonthlyBudgetIncomeWindow, locale: string): string {
+  const monthFormatter = new Intl.DateTimeFormat(locale, { calendar: "gregory", month: "short", timeZone: "UTC" });
   const formatDay = (value: string) => {
     const parsed = new Date(`${value}T00:00:00Z`);
     return `${String(parsed.getUTCDate())} ${monthFormatter.format(parsed)}`;

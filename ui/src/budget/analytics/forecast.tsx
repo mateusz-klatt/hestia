@@ -151,7 +151,7 @@ function ForecastChart({ months, currency, locale }: {
   const rowHeight = 22;
   const monthlyTotalsTitle = t("budget.forecast.monthlyTotals");
   // At most twelve months are shown, so the name alone tells them apart. The table below has the year.
-  const shortMonth = new Intl.DateTimeFormat(locale, { month: "short", timeZone: "UTC" });
+  const shortMonth = new Intl.DateTimeFormat(locale, { calendar: "gregory", month: "short", timeZone: "UTC" });
 
   return (
     <div className="budget-total">
