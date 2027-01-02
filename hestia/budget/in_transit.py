@@ -95,7 +95,7 @@ def find(*, owner: str, today: str, accounts: Sequence[Mapping], known_accounts:
             continue
         sender, receiver = side.entry.account_id, receivers[0]
         result.append({"from_account_id": sender, "to_account_id": receiver, "currency": side.entry.currency,
-                       "amount": side.entry.amount, "date": side.day,
+                       "amount": side.entry.amount, "date": side.day, "entry_reference": side.entry.entry_reference,
                        "countable": _countable(selected[sender], selected[receiver], side.day, today)})
     result.sort(key=lambda item: (item["date"], item["from_account_id"], item["to_account_id"], item["amount"]))
     return result

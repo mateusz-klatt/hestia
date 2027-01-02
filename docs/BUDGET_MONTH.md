@@ -182,6 +182,7 @@ Before `0.141.0`, `spare` is the projection without deposits, holder rows remain
 - It counts for five days and only towards a current account. It belongs to the holder of the account that it is going to. Money for savings is already put aside, and a repayment may already show in what a card has available.
 - Both accounts need a balance and transactions from the same refresh. If the receiver has at least the amount more available than booked, or a quarantined payment, the money may already be there, and it isn't counted.
 - The money overview lists every transfer without its second side for 14 days in `in_transit`, also those that aren't counted (`counted` is false).
+- While a debit is listed in `in_transit`, the monthly budget and forecast treat it as a transfer rather than spending, unless a rule, annotation, or rejected transfer decision overrides it (#767).
 
 Only everyday spending is rounded, to two decimals, half-even. All other figures are exact, and the published parts always add up to the published totals.
 
