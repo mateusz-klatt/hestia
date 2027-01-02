@@ -233,14 +233,23 @@ class BudgetStoreTests(unittest.TestCase):
     def test_conflicting_references_quarantine_without_freezing_other_records(self):
         prepare_selected(self.store, configuration())
         self.store.commit_snapshot("bank", snapshot(transaction()))
-        self.store.commit_snapshot("bank", snapshot(transaction(), transaction(amount="99"),
-                                                     transaction("fresh"), transaction("new-conflict"),
-                                                     transaction("new-conflict", amount="98")))
+        self.now = 1060
+        conflicting = snapshot(transaction(), transaction(amount="99"),
+                               transaction("fresh"), transaction("new-conflict"),
+                               transaction("new-conflict", amount="98"))
+        self.store.commit_snapshot("bank", conflicting)
         state = self.store.status()[0]
         self.assertEqual(state["transactions"], 1)
         self.assertEqual(state["unresolved"], 4)
         self.assertEqual(state["uncertain_transactions"], 2)
-        self.assertTrue(next(row for row in self.rows(db.BudgetTransaction) if row.entry_reference == "ref-1").uncertain)
+        by_ref = {row.entry_reference: row for row in self.rows(db.BudgetTransaction)}
+        self.assertTrue(by_ref["ref-1"].uncertain)
+        self.assertEqual((by_ref["ref-1"].api_observed_at, by_ref["new-conflict"].api_observed_at), (1060, 1060))
+        # Repeating an unchanged conflict keeps api_observed_at stable instead of rewriting the row (#711, #769).
+        self.now = 1120
+        self.store.commit_snapshot("bank", conflicting)
+        by_ref = {row.entry_reference: row for row in self.rows(db.BudgetTransaction)}
+        self.assertEqual((by_ref["ref-1"].api_observed_at, by_ref["new-conflict"].api_observed_at), (1060, 1060))
         self.store.commit_snapshot("bank", snapshot())
         self.assertEqual(self.store.status()[0]["unresolved"], 0)
         self.assertEqual(self.store.status()[0]["uncertain_transactions"], 2)

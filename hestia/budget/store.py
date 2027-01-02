@@ -407,7 +407,8 @@ def _plan_transactions(session, account_id: str, prepared_txs: tuple[_PreparedTx
             if current is None:
                 state_by_ref[ref] = (ptx.payload_json, True, "api", now, now, None)
             else:
-                state_by_ref[ref] = (current[0], True, current[2], now, current[4], None)
+                api_obs = current[3] if current[1] and current[3] is not None else now
+                state_by_ref[ref] = (current[0], True, current[2], api_obs, current[4], None)
         if conflict or ptx.ledger_ref is None:
             new_unresolved.append((ordinal, ptx.payload_json))
             ordinal += 1
