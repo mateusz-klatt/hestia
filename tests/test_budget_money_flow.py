@@ -521,6 +521,46 @@ class StoredFlowTests(StoredCase):
         total = next(item for item in self.read()["holders"][0]["totals"] if item["currency"] == "PLN")
         self.assertEqual((total["month"]["card_debt"], total["month"]["complete"]), (None, False))
 
+    def test_unused_card_fails_closed_on_uncertain_tx_and_import_unresolved(self):
+        b = self.accounts["b"]
+        self.balance("a", "2026-11-30", "3000")
+        self.balance("a", "2026-12-31", "650")
+        self.account("b", kind="credit_card", kind_confirmed_at=1.0)
+        for unused in ("c", "d"):
+            self.account(unused, enabled=False)
+        coverage = {"balances_at": 10.0, "transactions_at": 10.0, "date_from": "2025-12-26", "date_to": "2027-01-01"}
+        with self.sessions.begin() as session:
+            session.merge(db.BudgetAccountDisplay(
+                account_id=b, product="Synthetic Card", currency="PLN", masked_suffix="0009",
+                source="api", observed_at=10.0, imported_at=10.0, digest="d" * 64))
+            session.merge(db.BudgetComponent(account_id=b, operation="transactions", last_success=10.0))
+            session.merge(db.AppMeta(key=budget_store.ledger_coverage_meta_key(b), value=json.dumps(coverage)))
+            session.add(db.BudgetTransaction(
+                account_id=b, entry_reference="uncertain-ref", observed_at=10.0, uncertain=True,
+                payload_json=json.dumps({"status": "BOOK", "amount": "12.00", "currency": "PLN",
+                                         "credit_debit_indicator": "DBIT", "booking_date": "2026-12-10",
+                                         "remittance_information": ["Synthetic"]}),
+            ))
+        views.clear_projection_cache()
+        total = next(item for item in self.read()["holders"][0]["totals"] if item["currency"] == "PLN")
+        self.assertEqual((total["month"]["card_debt"], total["month"]["complete"]), (None, False))
+
+        with self.sessions.begin() as session:
+            session.delete(session.get(db.BudgetTransaction, (b, "uncertain-ref")))
+        views.clear_projection_cache()
+        total = next(item for item in self.read()["holders"][0]["totals"] if item["currency"] == "PLN")
+        self.assertEqual((total["month"]["card_debt"], total["month"]["complete"]), (None, True))
+
+        with self.sessions.begin() as session:
+            session.add(db.BudgetImportBatch(
+                id="batch-1", fingerprint="f" * 64, account_id=b, fetched_at=10.0, imported_at=10.0, report_json="{}"))
+            session.flush()
+            session.add(db.BudgetImportUnresolved(
+                batch_id="batch-1", ordinal=0, reason="invalid", payload_json=json.dumps({"amount": "12.00"})))
+        views.clear_projection_cache()
+        total = next(item for item in self.read()["holders"][0]["totals"] if item["currency"] == "PLN")
+        self.assertEqual((total["month"]["card_debt"], total["month"]["complete"]), (None, False))
+
 
 if __name__ == "__main__":
     unittest.main()
