@@ -104,4 +104,24 @@ describe("mountAdvancedNav", () => {
     ]);
     handle.dispose();
   });
+
+  it("keeps #admin-sections.view-switch display:none in style.css when hidden is true", async () => {
+    const fsModule = "node:fs";
+    const { readFileSync } = (await import(/* @vite-ignore */ fsModule)) as {
+      readFileSync: (path: string, encoding: "utf8") => string;
+    };
+    const css = readFileSync("src/style.css", "utf8");
+    const styleEl = document.createElement("style");
+    styleEl.textContent = `[hidden] { display: none; }\n${css.slice(css.indexOf(".view-switch"), css.indexOf(".room-grid"))}`;
+    document.head.append(styleEl);
+    nav.className = "view-switch";
+    try {
+      nav.hidden = true;
+      expect(getComputedStyle(nav).display).toBe("none");
+      nav.hidden = false;
+      expect(getComputedStyle(nav).display).toBe("flex");
+    } finally {
+      styleEl.remove();
+    }
+  });
 });
