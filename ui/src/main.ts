@@ -50,6 +50,7 @@ import {
   whoami,
 } from "./api/client";
 import type { DeviceInfo, Rule } from "./api/types";
+import { mountAdvancedNav } from "./advanced-nav";
 import { canControlAlarmUi, canShowAlarmUi, mountAlarm, mountOwnAlarmDevices, type AlarmHandle } from "./alarm";
 import { mountPresenceHistory } from "./presence-history";
 import { renderAssistantDevices, type AssistantDevicesPanel } from "./assistant-devices";
@@ -299,6 +300,7 @@ function startApp(canEditCalendar: boolean, onLogout: () => void): void {
     roomsIrBox.hidden = true;
     roomsKlimaBox.hidden = true;
   }
+  mountAdvancedNav(el("admin-view"), el("admin-sections"), { showDevices: canViewIoc });
 
   // View switcher: 🏠 Rooms (default) · 📜 Activity (the event log) · 🔧 Advanced. Applies the persisted
   // choice immediately; switching into the rooms view returns to the room list.

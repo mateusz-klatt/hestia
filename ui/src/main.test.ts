@@ -268,6 +268,10 @@ it.each([
     });
   });
   const refresh = document.querySelector<HTMLButtonElement>("#admin-view #refresh");
+  const sectionLinks = [...document.querySelectorAll<HTMLAnchorElement>("#admin-sections a")]
+    .map((link) => link.getAttribute("href"));
+  expect(sectionLinks).toContain("#auto-hdr");
+  expect(sectionLinks.includes("#admin-devices")).toBe(showRefresh);
   if (showRefresh) {
     expect(refresh?.textContent).toBe("Refresh");
     expect(refresh?.hidden).toBe(false);

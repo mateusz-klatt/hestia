@@ -926,19 +926,25 @@ td.seen.fresh {
 }
 
 /* ---- View switcher + room-grouped view -------------------------------- */
-.view-switch {
+.view-switch:not([hidden]) {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
   margin: 0 0 1rem;
 }
 
-.view-tab {
+.view-tab,
+.view-tab:visited {
   padding: 0.4rem 0.7rem; /* a touch tighter so three tabs (Rooms · Activity · Advanced) fit more locales on one row */
   border: 1px solid var(--border-strong);
   border-radius: 0.5rem;
   background: var(--surface);
   color: var(--fg);
+  text-decoration: none;
+}
+
+.view-tab:hover {
+  border-color: var(--accent);
 }
 
 .view-tab.active {
