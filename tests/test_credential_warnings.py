@@ -862,6 +862,45 @@ class CredentialWarningTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sent, [("second", OWN)])
         self.assertEqual(self._stored()[PHONE]["told"], [3])
 
+    async def test_vanishing_only_manager_with_member_phone_in_shared_reached_does_not_mark_managers_told(self):
+        self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
+        self._pair()
+        self._register("member", "first", PHONE)
+        self._register("member", "second", SECOND)
+        self.replies["second"] = 503
+        await self._left(20 * DAY)
+        self.assertEqual(self.sent, [("first", OWN)])
+        self.assertEqual(len(self._stored()[PHONE]["reached"][1]), 1)
+        self.sent.clear()
+
+        # Member removes own push tokens; only manager is registered when _send_warning checks has_managers,
+        # then disappears right before _try_notice queries manager destinations (#736).
+        with self.sessions.begin() as session:
+            session.query(db.PushToken).filter_by(username="member").delete()
+        self._register("manager", "mgr-1", THIRD)
+        real_destinations = alarm_push._destinations
+        calls = 0
+
+        def vanish_after_check(*args, **kwargs):
+            nonlocal calls
+            if kwargs.get("managers_only"):
+                calls += 1
+                if calls == 2:
+                    with self.sessions.begin() as session:
+                        session.query(db.PushToken).filter_by(username="manager").delete()
+            return real_destinations(*args, **kwargs)
+
+        with mock.patch.object(alarm_push, "_destinations", side_effect=vanish_after_check):
+            await self._pass()
+        self.assertEqual(self.sent, [])
+        self.assertNotIn(21, self._stored()[PHONE].get("managers_told", ()))
+
+        # When a manager registers again on a later pass, the manager warning is actually delivered and marked told.
+        self._register("manager", "mgr-2", THIRD)
+        await self._pass()
+        self.assertEqual(self.sent, [("mgr-2", MANAGERS)])
+        self.assertEqual(self._stored()[PHONE]["managers_told"], [21])
+
     async def test_silent_phone_without_manager_push_keeps_daily_retry_limit_and_in_memory_receipt(self):
         self.enterContext(mock.patch.object(alarm_push, "_monotonic", self.clock))
         attempts = []

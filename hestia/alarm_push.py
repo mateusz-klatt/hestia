@@ -740,6 +740,14 @@ class PushAlarmNotifier:
             stored = await asyncio.to_thread(engine.notice_progress, key)
             if stored is not None and alarm.notice_base(stored[0]) == alarm.notice_base(notice):
                 state.reached.update(stored[2])
+        if destinations is None:
+            everyone = await self._run(_destinations, tuple(providers), *recipients,
+                                       managers_only=alert in push_providers.FOR_MANAGERS)
+            destinations = [destination for destination in everyone if _phone_key(destination) not in state.reached]
+            target_reached = (key == alert.kind and bool(state.reached)) or len(destinations) < len(everyone)
+        else:
+            target_reached = False
+        before_reached = len(state.reached)
         if state.since is None:
             state.since = now
         if state.tried is None:
@@ -758,7 +766,7 @@ class PushAlarmNotifier:
             if not delivered:
                 await self._store_notice_progress(engine, key, state)
         if delivered:
-            if state.reached:
+            if target_reached or len(state.reached) > before_reached:
                 await asyncio.to_thread(engine.idle_notice_sent, notice, key)
             del self._notice_tries[key]
         return delivered
