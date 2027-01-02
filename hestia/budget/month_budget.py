@@ -670,7 +670,7 @@ def _expected_income_for_category(
     income_end: str,
     prior_rows: list[_IncomeCredit],
     current_rows: list[_IncomeCredit],
-    earlier_rows: Sequence[_IncomeCredit] | None = None,
+    earlier_rows: Sequence[_IncomeCredit] = (),
 ) -> tuple[list[dict], bool]:
     if not current_rows:
         counts = Counter((row.account_id, row.norm_name) for row in prior_rows if row.norm_name)
@@ -751,14 +751,13 @@ def _expected_income_for_category(
 
     # Step 3: resolve ambiguities and retain independently supported estimates.
     rem_prior_names = {row.norm_name for row in rem_prior if row.norm_name}
-    if earlier_rows is not None:
-        # A payer who has paid as often as in one of the two windows before has nothing open.
-        complete = {name for name in rem_prior_names & {row.norm_name for row in rem_curr}
-                    if _paid_as_often(name, earlier_rows, prior_rows, current_rows)}
-        rem_prior = [row for row in rem_prior if row.norm_name not in complete]
-        rem_curr = [row for row in rem_curr if row.norm_name not in complete]
-        if not rem_prior:
-            return [], False
+    # A payer who has paid as often as in one of the two windows before has nothing open.
+    complete = {name for name in rem_prior_names & {row.norm_name for row in rem_curr}
+                if _paid_as_often(name, earlier_rows, prior_rows, current_rows)}
+    rem_prior = [row for row in rem_prior if row.norm_name not in complete]
+    rem_curr = [row for row in rem_curr if row.norm_name not in complete]
+    if not rem_prior:
+        return [], False
     if any(not row.norm_name or row.norm_name not in rem_prior_names for row in rem_curr):
         return [], True
 
