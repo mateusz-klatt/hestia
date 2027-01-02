@@ -959,6 +959,10 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
           payslipsAllowed={payslipsAllowed} inboxAllowed={ownerPanels}
           moreOpen={moreOpen} onOpenChange={setMoreOpen} onSelectView={selectNavView} />
       ) : null}
+      {pendingTarget === null ? null : (
+        <p className="budget-status" role="status">{t("budget.main.loading")}</p>
+      )}
+      <div data-budget-view-body hidden={pendingTarget !== null}>
       <ViewBoundary attempt={`${shownView}:${focusMonth ?? ""}:${String(revision)}`}>
       {shownView === "monthly_budget" ? (
         <MonthBudgetView key={focusMonth ?? "current"} initialMonth={focusMonth} api={api} accounts={accounts} connections={connections}
@@ -1127,6 +1131,7 @@ export function Budget({ active, api: providedApi, receiptsApi: providedReceipts
         </>
       )}
       </ViewBoundary>
+      </div>
     </section>
   );
 }
