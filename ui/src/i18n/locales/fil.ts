@@ -1754,7 +1754,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Karaniwang buwanang gastos ({from} – {to})",
   "budget.monthBudget.runwayNote": "Walang ibinibilang na kita, kaya walang suweldo, upa o ayuda. Buong ibinibilang ang mga hulog sa utang.",
   "budget.monthBudget.runwayNoHistory": "Kulang ang datos: kailangan ng tatlong kumpletong buwan.",
-  "budget.monthBudget.runwayNoSpending": "Walang naitalang gastos sa mga buwang ito.",
+  "budget.monthBudget.runwayNoSpending": "Ang karaniwang gastos pagkatapos ng mga refund ay zero o mas mababa.",
   "budget.monthBudget.incomeMonthTitle": "Nasa tamang buwan ba ang kitang ito?",
   "budget.monthBudget.incomeMonthOther": "Iminungkahing buwan",
   "budget.monthBudget.incomeMonthWhy": "Dalawang beses nagbayad ang iisang nagbabayad para sa isang buwan at wala para sa katabing buwan.",

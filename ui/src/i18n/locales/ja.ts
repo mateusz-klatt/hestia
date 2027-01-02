@@ -1754,7 +1754,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "月平均支出（{from} – {to}）",
   "budget.monthBudget.runwayNote": "給与、家賃収入、公的給付などの収入は一切含めません。ローンの返済は全額を含めます。",
   "budget.monthBudget.runwayNoHistory": "過去のデータが不足しています。完全な3か月分が必要です。",
-  "budget.monthBudget.runwayNoSpending": "これらの月に記録された支出はありません。",
+  "budget.monthBudget.runwayNoSpending": "返金後の平均支出は0以下です。",
   "budget.monthBudget.incomeMonthTitle": "この収入は正しい月に入っていますか？",
   "budget.monthBudget.incomeMonthOther": "提案された月",
   "budget.monthBudget.incomeMonthWhy": "同じ支払元から、ある月の分は2回入金があり、隣の月の分は一度も入金がありません。",

@@ -1753,7 +1753,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Keskimääräiset kuukausimenot ({from} – {to})",
   "budget.monthBudget.runwayNote": "Tuloja ei lasketa mukaan, eli ei palkkaa, vuokraa eikä tukia. Lainojen maksuerät lasketaan täysimääräisinä.",
   "budget.monthBudget.runwayNoHistory": "Liian vähän tietoja: tarvitaan kolme täyttä kuukautta.",
-  "budget.monthBudget.runwayNoSpending": "Näiltä kuukausilta ei ole kirjattu menoja.",
+  "budget.monthBudget.runwayNoSpending": "Keskimääräiset menot palautusten jälkeen ovat nolla tai vähemmän.",
   "budget.monthBudget.incomeMonthTitle": "Onko tämä tulo oikeassa kuukaudessa?",
   "budget.monthBudget.incomeMonthOther": "Ehdotettu kuukausi",
   "budget.monthBudget.incomeMonthWhy": "Sama maksaja maksoi yhdestä kuukaudesta kahdesti eikä viereisestä kuukaudesta lainkaan.",

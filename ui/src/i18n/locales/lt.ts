@@ -1753,7 +1753,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Vidutinės mėnesio išlaidos ({from} – {to})",
   "budget.monthBudget.runwayNote": "Neskaičiuojamos jokios pajamos, tad nei atlyginimas, nei nuoma, nei išmokos. Paskolų įmokos skaičiuojamos visos.",
   "budget.monthBudget.runwayNoHistory": "Per mažai duomenų: reikia trijų pilnų mėnesių.",
-  "budget.monthBudget.runwayNoSpending": "Šiais mėnesiais išlaidų neužregistruota.",
+  "budget.monthBudget.runwayNoSpending": "Vidutinės išlaidos po grąžinimų yra lygios nuliui arba mažesnės.",
   "budget.monthBudget.incomeMonthTitle": "Ar šios pajamos priskirtos tinkamam mėnesiui?",
   "budget.monthBudget.incomeMonthOther": "Siūlomas mėnuo",
   "budget.monthBudget.incomeMonthWhy": "Tas pats mokėtojas už vieną mėnesį sumokėjo du kartus, o už gretimą – nė karto.",

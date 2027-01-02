@@ -1754,7 +1754,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "গড় মাসিক খরচ ({from} – {to})",
   "budget.monthBudget.runwayNote": "কোনো আয় ধরা হয়নি, অর্থাৎ বেতন, ভাড়া বা সরকারি ভাতা নেই। ঋণের কিস্তি পুরোপুরি ধরা হয়েছে।",
   "budget.monthBudget.runwayNoHistory": "আগের তথ্য যথেষ্ট নয়: তিনটি সম্পূর্ণ মাস প্রয়োজন।",
-  "budget.monthBudget.runwayNoSpending": "এই মাসগুলোতে কোনো খরচ নথিভুক্ত হয়নি।",
+  "budget.monthBudget.runwayNoSpending": "ফেরতের পর গড় খরচ শূন্য বা তার কম।",
   "budget.monthBudget.incomeMonthTitle": "এই আয় কি সঠিক মাসে আছে?",
   "budget.monthBudget.incomeMonthOther": "প্রস্তাবিত মাস",
   "budget.monthBudget.incomeMonthWhy": "একই পক্ষ এক মাসের জন্য দুবার টাকা দিয়েছে, আর পাশের মাসের জন্য একবারও দেয়নি।",

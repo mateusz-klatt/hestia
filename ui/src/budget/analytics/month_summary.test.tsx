@@ -486,9 +486,17 @@ describe("MonthSummary", () => {
 
     await showRunway({ status: "no_spending", monthly_spending: "0", months: null });
     expect(tile(RUNWAY).querySelector(".budget-headline")).toBeNull();
-    expect(sentences(RUNWAY)).toEqual(["No spending was recorded in these months.", note]);
+    expect(sentences(RUNWAY)).toEqual(["Average spending after refunds is zero or lower.", note]);
     expect(lines(RUNWAY)).toEqual([
       ["Savings (Nov 21)", "6,000.00 PLN"], ["Average monthly spending (Aug 2026 – Oct 2026)", "0.00 PLN"],
+    ]);
+    expect(chips(RUNWAY)).toEqual([]);
+
+    await showRunway({ status: "no_spending", monthly_spending: "-100", months: null });
+    expect(tile(RUNWAY).querySelector(".budget-headline")).toBeNull();
+    expect(sentences(RUNWAY)).toEqual(["Average spending after refunds is zero or lower.", note]);
+    expect(lines(RUNWAY)).toEqual([
+      ["Savings (Nov 21)", "6,000.00 PLN"], ["Average monthly spending (Aug 2026 – Oct 2026)", "−100.00 PLN"],
     ]);
     expect(chips(RUNWAY)).toEqual([]);
 

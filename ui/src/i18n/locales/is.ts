@@ -1753,7 +1753,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Meðalútgjöld á mánuði ({from} – {to})",
   "budget.monthBudget.runwayNote": "Engar tekjur eru taldar með, hvorki laun, leiga né bætur. Afborganir lána eru taldar að fullu.",
   "budget.monthBudget.runwayNoHistory": "Of lítil gögn: þrjá heila mánuði þarf.",
-  "budget.monthBudget.runwayNoSpending": "Engin útgjöld voru skráð í þessum mánuðum.",
+  "budget.monthBudget.runwayNoSpending": "Meðalútgjöld eftir endurgreiðslur eru núll eða lægri.",
   "budget.monthBudget.incomeMonthTitle": "Eru þessar tekjur í réttum mánuði?",
   "budget.monthBudget.incomeMonthOther": "Tillaga að mánuði",
   "budget.monthBudget.incomeMonthWhy": "Sami greiðandi greiddi tvisvar fyrir einn mánuð og ekkert fyrir mánuðinn við hliðina.",

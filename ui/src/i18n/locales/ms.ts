@@ -1754,7 +1754,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Purata perbelanjaan bulanan ({from} – {to})",
   "budget.monthBudget.runwayNote": "Tiada pendapatan dikira, jadi tiada gaji, sewa atau bantuan kerajaan. Ansuran pinjaman dikira sepenuhnya.",
   "budget.monthBudget.runwayNoHistory": "Data tidak cukup: tiga bulan lengkap diperlukan.",
-  "budget.monthBudget.runwayNoSpending": "Tiada perbelanjaan direkodkan pada bulan-bulan ini.",
+  "budget.monthBudget.runwayNoSpending": "Purata perbelanjaan selepas bayaran balik ialah sifar atau lebih rendah.",
   "budget.monthBudget.incomeMonthTitle": "Adakah pendapatan ini dalam bulan yang betul?",
   "budget.monthBudget.incomeMonthOther": "Bulan dicadangkan",
   "budget.monthBudget.incomeMonthWhy": "Pembayar yang sama membayar dua kali untuk satu bulan dan langsung tidak membayar untuk bulan di sebelahnya.",

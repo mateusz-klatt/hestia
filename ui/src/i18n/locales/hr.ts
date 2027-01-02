@@ -1756,7 +1756,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Prosječni mjesečni troškovi ({from} – {to})",
   "budget.monthBudget.runwayNote": "Ne računaju se nikakvi prihodi, dakle ni plaća, ni najamnina, ni socijalne naknade. Rate kredita računaju se u cijelosti.",
   "budget.monthBudget.runwayNoHistory": "Premalo podataka: potrebna su tri potpuna mjeseca.",
-  "budget.monthBudget.runwayNoSpending": "U ovim mjesecima nisu zabilježeni troškovi.",
+  "budget.monthBudget.runwayNoSpending": "Prosječna potrošnja nakon povrata je nula ili manja.",
   "budget.monthBudget.incomeMonthTitle": "Je li ovaj prihod u pravom mjesecu?",
   "budget.monthBudget.incomeMonthOther": "Predloženi mjesec",
   "budget.monthBudget.incomeMonthWhy": "Isti je platitelj za jedan mjesec uplatio dvaput, a za susjedni nijednom.",

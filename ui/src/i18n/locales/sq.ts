@@ -1754,7 +1754,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Shpenzimet mesatare mujore ({from} – {to})",
   "budget.monthBudget.runwayNote": "Nuk llogaritet asnjë e ardhur, pra as paga, as qiraja, as ndihmat shtetërore. Këstet e kredive llogariten të plota.",
   "budget.monthBudget.runwayNoHistory": "Shumë pak të dhëna: nevojiten tre muaj të plotë.",
-  "budget.monthBudget.runwayNoSpending": "Nuk është regjistruar asnjë shpenzim në këta muaj.",
+  "budget.monthBudget.runwayNoSpending": "Shpenzimet mesatare pas rimbursimeve janë zero ose më të ulëta.",
   "budget.monthBudget.incomeMonthTitle": "A janë këto të ardhura në muajin e duhur?",
   "budget.monthBudget.incomeMonthOther": "Muaji i sugjeruar",
   "budget.monthBudget.incomeMonthWhy": "I njëjti pagues pagoi dy herë për një muaj dhe asnjë herë për muajin fqinj.",

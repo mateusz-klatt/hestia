@@ -1752,7 +1752,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Gemiddelde maandelijkse uitgaven ({from} – {to})",
   "budget.monthBudget.runwayNote": "Er worden geen inkomsten meegeteld, dus geen salaris, huur of toeslagen. Leningtermijnen tellen volledig mee.",
   "budget.monthBudget.runwayNoHistory": "Te weinig gegevens: er zijn drie volledige maanden nodig.",
-  "budget.monthBudget.runwayNoSpending": "In deze maanden zijn geen uitgaven geregistreerd.",
+  "budget.monthBudget.runwayNoSpending": "De gemiddelde uitgaven na terugbetalingen zijn nul of lager.",
   "budget.monthBudget.incomeMonthTitle": "Staan deze inkomsten in de juiste maand?",
   "budget.monthBudget.incomeMonthOther": "Voorgestelde maand",
   "budget.monthBudget.incomeMonthWhy": "Dezelfde betaler heeft voor één maand twee keer betaald en voor de maand ernaast helemaal niet.",

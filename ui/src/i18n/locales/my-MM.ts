@@ -1754,7 +1754,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "ပျမ်းမျှ လစဉ်အသုံးစရိတ် ({from} – {to})",
   "budget.monthBudget.runwayNote": "မည်သည့်ဝင်ငွေကိုမျှ မထည့်တွက်ပါ၊ ထို့ကြောင့် လစာ၊ အိမ်ငှားခနှင့် အစိုးရထောက်ပံ့ကြေး မပါပါ။ ချေးငွေအရစ်ကျငွေများကို အပြည့်အဝ ထည့်တွက်ထားသည်။",
   "budget.monthBudget.runwayNoHistory": "ယခင်အချက်အလက် မလုံလောက်ပါ။ ပြည့်စုံသော သုံးလ လိုအပ်သည်။",
-  "budget.monthBudget.runwayNoSpending": "ဤလများတွင် အသုံးစရိတ် မှတ်တမ်းတင်ထားခြင်း မရှိပါ။",
+  "budget.monthBudget.runwayNoSpending": "ပြန်အမ်းငွေများ နုတ်ပြီးနောက် ပျမ်းမျှအသုံးစရိတ်သည် သုည သို့မဟုတ် ထို့ထက်နည်းပါသည်။",
   "budget.monthBudget.incomeMonthTitle": "ဤဝင်ငွေသည် မှန်ကန်သောလတွင် ရှိပါသလား။",
   "budget.monthBudget.incomeMonthOther": "အကြံပြုထားသောလ",
   "budget.monthBudget.incomeMonthWhy": "ငွေပေးသူတစ်ဦးတည်းက လတစ်လအတွက် နှစ်ကြိမ် ပေးချေပြီး ၎င်းနှင့်ကပ်လျက်လအတွက် တစ်ကြိမ်မျှ မပေးချေခဲ့ပါ။",

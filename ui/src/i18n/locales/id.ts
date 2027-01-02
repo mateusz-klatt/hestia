@@ -1754,7 +1754,7 @@ const messages: Partial<Messages> = {
   "budget.monthBudget.runwaySpending": "Rata-rata pengeluaran bulanan ({from} – {to})",
   "budget.monthBudget.runwayNote": "Tidak ada pendapatan yang dihitung, jadi tanpa gaji, sewa, atau tunjangan pemerintah. Angsuran pinjaman dihitung penuh.",
   "budget.monthBudget.runwayNoHistory": "Data belum cukup: diperlukan tiga bulan lengkap.",
-  "budget.monthBudget.runwayNoSpending": "Tidak ada pengeluaran yang tercatat pada bulan-bulan ini.",
+  "budget.monthBudget.runwayNoSpending": "Rata-rata pengeluaran setelah pengembalian dana adalah nol atau lebih rendah.",
   "budget.monthBudget.incomeMonthTitle": "Apakah pendapatan ini berada di bulan yang benar?",
   "budget.monthBudget.incomeMonthOther": "Bulan yang disarankan",
   "budget.monthBudget.incomeMonthWhy": "Pembayar yang sama membayar dua kali untuk satu bulan dan tidak sama sekali untuk bulan di sebelahnya.",
