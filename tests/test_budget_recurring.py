@@ -1323,6 +1323,43 @@ class RecurringChargeDetectionTests(unittest.TestCase):
                 self.assertEqual((hint.label, hint.amount, hint.occurrence_count, hint.last_date),
                                  (new_label, "105", 6, "2026-06-10"))
 
+    def test_single_late_payment_does_not_permanently_suppress_resumed_monthly_series(self):
+        # Regression test for #767 finding 1: one payment delayed by 10 days splits the cluster,
+        # and the 21-day gap to the next on-time payment must not hide the resumed monthly run forever.
+        dates = ("2026-07-10", "2026-08-10", "2026-09-10", "2026-10-20",
+                 "2026-11-10", "2026-12-10", "2027-01-10", "2027-02-10")
+        entries = [_entry(f"bill-{day}", day, amount="2500", counterparty_name="Synthetic Bill") for day in dates]
+        hints = detect_recurring_charges("owner", entries, {"acc-1"})
+        self.assertEqual(
+            [(hint.first_date, hint.last_date, hint.occurrence_count) for hint in hints],
+            [("2026-07-10", "2026-09-10", 3), ("2026-11-10", "2027-02-10", 4)],
+        )
+        shuffled = list(entries)
+        random.Random(20270102).shuffle(shuffled)
+        self.assertEqual(detect_recurring_charges("owner", shuffled, {"acc-1"}), hints)
+        # Before the third resumed on-time payment, the second cluster is not yet a monthly run.
+        early = detect_recurring_charges("owner", entries[:6], {"acc-1"})
+        self.assertEqual([(hint.first_date, hint.last_date, hint.occurrence_count) for hint in early],
+                         [("2026-07-10", "2026-09-10", 3)])
+        # A recovered resumed run stays non-bridgeable and never merges into a following title with the same reference.
+        late_ref = [
+            _entry(f"ref-{day}", day, amount="2500", counterparty_name=None,
+                   description="Synthetic Bill POL-999111")
+            for day in dates
+        ]
+        next_title = [
+            _entry(f"next-{month}", f"2027-0{month}-10", amount="2500", counterparty_name=None,
+                   description="Renamed Bill POL-999111")
+            for month in (3, 4, 5)
+        ]
+        ref_hints = detect_recurring_charges("owner", late_ref + next_title, {"acc-1"})
+        self.assertEqual(
+            [(hint.label, hint.first_date, hint.last_date, hint.occurrence_count) for hint in ref_hints],
+            [("Renamed Bill POL-999111", "2027-03-10", "2027-05-10", 3),
+             ("Synthetic Bill POL-999111", "2026-07-10", "2026-09-10", 3),
+             ("Synthetic Bill POL-999111", "2026-11-10", "2027-02-10", 4)],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

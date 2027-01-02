@@ -534,23 +534,34 @@ def _fixed_fallback_lanes(cluster, raw_gaps):
     return merged
 
 
-def _monthly_lanes(items):
+def _cluster_monthly_lanes(cluster):
+    if len(cluster) < MIN_OCCURRENCES:
+        return (), ()
+    raw_gaps = [right.day - left.day for left, right in zip(cluster, cluster[1:])]
+    if min(raw_gaps) >= MIN_GAP_DAYS:
+        return ((cluster,) if len({item.year_month for item in cluster}) >= MIN_OCCURRENCES else ()), ()
+    if len(cluster) == MIN_OCCURRENCES or max(raw_gaps) <= 8:
+        return (), ()
+    found = _cadence_lanes(cluster, raw_gaps)
+    if found is None:
+        found = _fixed_fallback_lanes(cluster, raw_gaps)
+    return (found, ()) if found else ((), _cadence_regime_segments(cluster))
+
+
+def _split_monthly_lanes(items):
+    lanes, recovered = [], []
     if len(items) < MIN_OCCURRENCES:
-        return
+        return lanes, recovered
     for cluster in _clusters(items):
-        if len(cluster) < MIN_OCCURRENCES:
-            continue
-        raw_gaps = [right.day - left.day for left, right in zip(cluster, cluster[1:])]
-        if min(raw_gaps) >= MIN_GAP_DAYS:
-            if len({item.year_month for item in cluster}) >= MIN_OCCURRENCES:
-                yield cluster
-            continue
-        if len(cluster) == MIN_OCCURRENCES or max(raw_gaps) <= 8:
-            continue
-        lanes = _cadence_lanes(cluster, raw_gaps)
-        if lanes is None:
-            lanes = _fixed_fallback_lanes(cluster, raw_gaps)
-        yield from lanes
+        found, regime = _cluster_monthly_lanes(cluster)
+        lanes.extend(found)
+        recovered.extend(regime)
+    return lanes, recovered
+
+
+def _monthly_lanes(items):
+    lanes, _ = _split_monthly_lanes(items)
+    yield from lanes
 
 
 def _cadence_regime_segments(items):
@@ -577,9 +588,12 @@ def _lane_contract_ids(lane):
 
 
 def _label_lanes(items):
-    lanes = list(_monthly_lanes(items))
+    lanes, recovered_clusters = _split_monthly_lanes(items)
     if lanes:
-        return [(lane, (), True) for lane in lanes]
+        return [
+            *((lane, (), True) for lane in lanes),
+            *((lane, (), False) for lane in recovered_clusters),
+        ]
 
     # References can distinguish parallel contracts with identical label,
     # dates and amounts when the label alone offers no cadence lane.
