@@ -58,10 +58,28 @@ function rowButton(label: string, cls: string): HTMLButtonElement {
   return b;
 }
 
+const ALL_MODES = ["proxy", "standalone"] as const;
+
+function ruleNotes(rule: Rule): string[] {
+  const notes: string[] = [];
+  if (rule.debounce > 0) notes.push(`${msg("rule.debounce")}: ${String(rule.debounce)}`);
+  const limited = !ALL_MODES.every((mode) => rule.modes.includes(mode));
+  if (limited) notes.push(rule.modes.length === 0 ? "—" : rule.modes.join(", "));
+  return notes;
+}
+
 function automationRow(rule: Rule, deps: AutomationsDeps): { row: HTMLTableRowElement; refreshNames: () => void } {
   const tr = document.createElement("tr");
   tr.dataset.id = rule.id;
-  tr.appendChild(cell(rule.id, msg("auto.id")));
+  const idTd = cell(rule.id, msg("auto.id"));
+  const notes = ruleNotes(rule);
+  if (notes.length > 0) {
+    const meta = document.createElement("span");
+    meta.className = "auto-meta";
+    meta.textContent = notes.join(" · ");
+    idTd.appendChild(meta);
+  }
+  tr.appendChild(idTd);
 
   const enTd = document.createElement("td");
   enTd.dataset.label = msg("auto.enabled");

@@ -827,6 +827,19 @@ td.sub-label {
   max-width: 100%;
 }
 
+/* Keep checkboxes level with their text labels in the rule form and automations list (#750). */
+#rule-form input[type="checkbox"],
+input.auto-en {
+  vertical-align: middle;
+  margin-top: 0;
+}
+
+.auto-meta {
+  display: block;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
 #rule-json {
   font: inherit;
   width: 44rem;
@@ -1127,6 +1140,10 @@ td.seen.fresh {
     gap: 0.3rem 0.6rem;
     padding: 0.3rem 0;
     white-space: normal; /* allow long values to wrap inside a card */
+  }
+
+  tbody td:has(> input[type="checkbox"]) {
+    align-items: center;
   }
 
   /* the cell's heading, taken from data-label (a fixed column so values align) */
