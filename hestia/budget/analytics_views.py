@@ -1974,19 +1974,18 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
         return balances, credit_limits, balance_timestamps
 
     def _month_forecast(self, session, owner, snapshot, *, settings, evaluated_at, currency, key_context,
-                        include_liquidity, include_savings_runway=False):
+                        include_liquidity, include_savings_runway=False, accounts, in_transit):
         """The month-end forecast with everything it needs besides the ledger, from the same snapshot.
 
         With ``include_savings_runway`` also how long the savings last, from the same money overview.
         """
-        accounts = self._money_accounts(session, owner)
         # The money overview uses income only. The month evaluation checks every row itself.
         income = [row for row in snapshot["transactions"] if row["effective"]["kind"] == "income"]
         evaluation_date = month_budget_mod.warsaw_date(evaluated_at)[0]
         currency = month_budget_mod.validate_monthly_budget_query(None, currency)[1]
         money = money_mod.evaluate_money(evaluated_at=evaluated_at, accounts=accounts, transactions=income,
                                          categories=snapshot["categories"], settings=settings,
-                                         in_transit=_in_transit(owner, snapshot, accounts, evaluated_at))
+                                         in_transit=in_transit)
         forecast = month_forecast_mod.MonthForecast(
             include_liquidity=include_liquidity,
             owner=owner, evaluation_date=evaluation_date, currency=currency,
@@ -2054,12 +2053,16 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                 account_kinds = {row["id"]: row["kind"] for row in snapshot["accounts"]
                                  if row["enabled"] and row["kind_confirmed_at"] is not None}
                 card_balances, card_limits, card_balance_ts = self._selected_card_exposure_inputs(session, owner)
+                in_transit = ()
                 forecast = runway = None
-                if include_forecast and settings is not None and period in (None, current_month):
-                    forecast, runway = self._month_forecast(
-                        session, owner, snapshot, settings=settings, evaluated_at=evaluated_at, currency=currency,
-                        key_context=key_context, include_liquidity=include_liquidity,
-                        include_savings_runway=include_savings_runway)
+                if settings is not None:
+                    accounts = self._money_accounts(session, owner)
+                    in_transit = _in_transit(owner, snapshot, accounts, evaluated_at)
+                    if include_forecast and period in (None, current_month):
+                        forecast, runway = self._month_forecast(
+                            session, owner, snapshot, settings=settings, evaluated_at=evaluated_at, currency=currency,
+                            key_context=key_context, include_liquidity=include_liquidity,
+                            include_savings_runway=include_savings_runway, accounts=accounts, in_transit=in_transit)
                 month_result = None if not include_month_result else self._month_result(
                     session, owner, snapshot, period=period, currency=currency, evaluated_at=evaluated_at,
                     settings=settings)
@@ -2076,6 +2079,9 @@ class BudgetAnalyticsViews(BudgetAnalyticsStore):
                     closed_accounts=self._closed_accounts(session, owner), forecast=forecast,
                     month_result=month_result, include_income_suggestions=include_income_suggestions,
                     savings_runway=runway,
+                    in_transit_keys=frozenset(
+                        (item["from_account_id"], item["entry_reference"]) for item in in_transit
+                    ),
                 )
                 if include_savings_runway:
                     # Like the forecast: null for a past month and without a configured budget.

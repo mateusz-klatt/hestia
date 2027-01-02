@@ -1291,6 +1291,7 @@ def _evaluate_monthly_budget_core(
     month_result=None,
     include_income_suggestions: bool = False,
     savings_runway=None,
+    in_transit_keys: frozenset[tuple[str, str]] = frozenset(),
 ) -> tuple[dict, dict | None]:
     requested_period, target_currency = validate_monthly_budget_query(period, currency)
     evaluation_date, current_month = warsaw_date(evaluated_at)
@@ -1397,6 +1398,14 @@ def _evaluate_monthly_budget_core(
                 kind = "transfer"
             else:
                 unresolved_bank_repayment = True
+        if (
+            eff["source"] == "default"
+            and kind == "expense"
+            and direction == "DBIT"
+            and key in in_transit_keys
+            and row["transfer"]["status"] != "rejected"
+        ):
+            kind = "transfer"
         for observer in observers:
             observer.observe(row, direction=direction, kind=kind, category_id=cat_id, amount=amount,
                              report_date=report_date)
@@ -1720,6 +1729,7 @@ def evaluate_monthly_budget(
     month_result=None,
     include_income_suggestions: bool = False,
     savings_runway=None,
+    in_transit_keys: frozenset[tuple[str, str]] = frozenset(),
 ) -> dict:
     """Pure single-snapshot evaluation for ``GET /api/budget/analytics/monthly-budget``.
 
@@ -1728,6 +1738,7 @@ def evaluate_monthly_budget(
     ``forecast`` is a :class:`month_forecast.MonthForecast`. It adds the month-end forecast of the current month.
     ``month_result`` is a :class:`month_result.MonthResult`. It adds the ended month's result and the savings transfers.
     ``savings_runway`` is a :class:`savings_runway.SavingsRunway`. It adds how many months the savings cover.
+    ``in_transit_keys`` are ``(account_id, entry_reference)`` debits on the way to another selected own account.
     """
     budget, _ = _evaluate_monthly_budget_core(
         period=period, currency=currency, evaluated_at=evaluated_at, transactions=transactions,
@@ -1741,6 +1752,7 @@ def evaluate_monthly_budget(
         include_expected_rent_pass_through=include_expected_rent_pass_through,
         closed_accounts=closed_accounts, forecast=forecast, month_result=month_result,
         include_income_suggestions=include_income_suggestions, savings_runway=savings_runway,
+        in_transit_keys=in_transit_keys,
     )
     return budget
 
@@ -1773,6 +1785,7 @@ def evaluate_monthly_budget_charts(
     month_result=None,
     include_income_suggestions: bool = False,
     savings_runway=None,
+    in_transit_keys: frozenset[tuple[str, str]] = frozenset(),
 ) -> dict:
     """Pure single-snapshot evaluation for ``GET /api/budget/analytics/monthly-budget/charts``."""
     if type(history) is not int or history not in ALLOWED_HISTORY_MONTHS:
@@ -1788,5 +1801,6 @@ def evaluate_monthly_budget_charts(
         include_expected_rent_pass_through=include_expected_rent_pass_through,
         closed_accounts=closed_accounts, forecast=forecast, month_result=month_result,
         include_income_suggestions=include_income_suggestions, savings_runway=savings_runway,
+        in_transit_keys=in_transit_keys,
     )
     return {"budget": budget, "series": series}

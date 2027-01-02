@@ -6,11 +6,14 @@ import unittest
 from unittest import mock
 
 from hestia import api_contract, db
-from hestia.budget import cashflow, in_transit, money, own_transfers
+from hestia.budget import cashflow, in_transit, money, month_budget, own_transfers
 from hestia.budget.transfer_match import MAX_IDENTIFIERS, TransferMatchLimitError
 from tests.test_budget_cashflow import CATEGORIES as CASHFLOW_CATEGORIES
 from tests.test_budget_money import account as stored_account
 from tests.test_budget_money import balance
+from tests.test_budget_month import _cat as month_cat
+from tests.test_budget_month import _tx as month_tx
+from tests.test_budget_month import _utc_ts as month_ts
 from tests.test_budget_month_result import StoredCase, at, came, left, number, pair
 
 TODAY = "2026-12-31"
@@ -68,7 +71,7 @@ class FindTests(TransitCase):
     def test_a_transfer_is_on_the_way_until_the_other_account_shows_it(self):
         self.assertEqual(self.found(sent()), [
             {"from_account_id": "mine", "to_account_id": "joint", "currency": "PLN", "amount": "600", "date": TODAY,
-             "countable": True}])
+             "entry_reference": "left-mine-2026-12-31-600", "countable": True}])
         self.assertEqual(self.found(sent(), came("600", TODAY, "joint")), [])
         # Banks can book the second side a day later, or with a date to come.
         self.assertEqual(self.found(sent(day="2026-12-30"), came("600", TODAY, "joint")), [])
@@ -246,6 +249,102 @@ class StoredTests(StoredCase):
         old = self.read(include_forecast=True)["forecast"]["savings"]
         self.assertEqual(new, {**old, "in_transit": "600"})
         self.assertNotIn("in_transit", old)
+
+    def test_unannotated_transfer_on_the_way_is_not_spending(self):
+        # Leave a clear everyday pace in December and January income so forecast is active.
+        self.pay("salary", "10000", "2027-01-01", kind="income")
+
+        def snapshot():
+            with_forecast = self.read(include_forecast=True, include_in_transit=True, include_allowance=True)
+            without_forecast = self.read(include_forecast=False)
+            self.assertEqual(without_forecast["summary"]["spent"], with_forecast["summary"]["spent"])
+            fc = with_forecast["forecast"]
+            return (
+                with_forecast["summary"]["spent"],
+                fc["everyday"]["spent"],
+                fc["month_end"]["remaining"],
+                fc["allowance"]["daily"],
+                fc["savings"]["in_transit"],
+            )
+
+        before = snapshot()
+        # Unannotated transfer of 600 leaves account a toward b; b has not booked it yet (#767).
+        self.add_transaction("a", "in-flight", amount="600", booking_date="2027-01-02")
+        self.metadata("a", "in-flight", {"creditor_accounts": [number("savings")]})
+        self.account("a", balances_json=json.dumps([balance("ITAV", "4400")]))
+        in_flight = snapshot()
+        self.assertEqual(in_flight[:4], before[:4])
+        self.assertEqual(in_flight[4], "1200")
+
+        # When account b books the credit, it leaves in_transit and becomes a suggested transfer until accepted.
+        self.add_transaction("b", "in-flight-arrived", amount="600", credit_debit_indicator="CRDT",
+                             booking_date="2027-01-02")
+        self.account("b", balances_json=json.dumps([balance("ITAV", "9600")]))
+        suggested = self.read(include_forecast=True, include_in_transit=True)
+        self.assertTrue(suggested["coverage"]["provisional"])
+        self.assertIn(f"{self.accounts['a']}/in-flight", suggested["coverage"]["pending_row_keys"])
+        self.assertEqual(suggested["forecast"]["savings"]["in_transit"], "600")
+        transfer = next(
+            row for row in self.store.transfers("owner", "2027-01")["transfers"]
+            if row["debit"]["entry_reference"] == "in-flight"
+        )
+        self.store.decide_transfer(
+            "owner",
+            debit={"account_id": self.accounts["a"], "entry_reference": "in-flight"},
+            credit={"account_id": self.accounts["b"], "entry_reference": "in-flight-arrived"},
+            action="accept",
+            expected_version=0,
+            expected_debit_fingerprint=transfer["debit"]["fingerprint"],
+            expected_credit_fingerprint=transfer["credit"]["fingerprint"],
+            source=transfer["source"],
+        )
+        arrived = snapshot()
+        self.assertEqual(arrived, before)
+
+        # An explicit user expense annotation is never overridden by in_transit.
+        self.add_transaction("a", "manual-expense", amount="100", booking_date="2027-01-02")
+        self.metadata("a", "manual-expense", {"creditor_accounts": [number("savings")]})
+        self.annotation(reference="manual-expense", category_id=self.categories["food"], kind="expense")
+        self.assertEqual(self.read()["summary"]["spent"], "100")
+
+    def test_in_transit_respects_explicit_source_and_rejected_transfer(self):
+        txs = [
+            month_tx("acc-a", "default-flight", amount="600", booking_date="2026-11-10", transaction_date="2026-11-10",
+                     kind="expense", category_id=None, source="default"),
+            month_tx("acc-a", "manual-flight", amount="100", booking_date="2026-11-10", transaction_date="2026-11-10",
+                     kind="expense", category_id="cat-food", source="manual"),
+            month_tx("acc-a", "rejected-flight", amount="200", booking_date="2026-11-10", transaction_date="2026-11-10",
+                     kind="expense", category_id=None, source="default", transfer_status="rejected"),
+            month_tx("acc-a", "ordinary", amount="50", booking_date="2026-11-10", transaction_date="2026-11-10",
+                     kind="expense", category_id="cat-food", source="default"),
+            month_tx("acc-a", "credit-same-key", amount="300", booking_date="2026-11-10", direction="CRDT",
+                     kind="refund", category_id="cat-food", source="default"),
+        ]
+        evaluated_at = month_ts("2026-11-22T12:00:00Z")
+        result = month_budget.evaluate_monthly_budget(
+            owner="owner",
+            period="2026-11",
+            currency="PLN",
+            evaluated_at=evaluated_at,
+            transactions=txs,
+            transfers=(),
+            scan_limited=False,
+            categories=[month_cat("cat-salary", "Salary"), month_cat("cat-food", "Food")],
+            rules=(),
+            identities={"acc-a": [], "acc-b": []},
+            limits=(),
+            account_component_timestamps={"acc-a": evaluated_at, "acc-b": evaluated_at},
+            account_kinds={},
+            settings=month_budget.MonthBudgetSettings(income_category_ids=("cat-salary",)),
+            in_transit_keys=frozenset({
+                ("acc-a", "default-flight"),
+                ("acc-a", "manual-flight"),
+                ("acc-a", "rejected-flight"),
+                ("acc-a", "credit-same-key"),
+            }),
+        )
+        # manual (100) + rejected (200) + ordinary (50) - refund (300) = 50; default-flight (600) is excluded.
+        self.assertEqual(result["summary"]["spent"], "50")
 
 
 if __name__ == "__main__":
