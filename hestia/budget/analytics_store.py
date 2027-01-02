@@ -29,7 +29,7 @@ from ..db import BudgetTransferDecision as Decision, BudgetTransferLeg as Leg
 from .analytics_core import (AnalyticsError, KINDS, COUNTERPARTY_RULE_PREFIX, clean_one_off_label, compare_money,
                              compatible_kind, compile_rules, counterparty_key_id, counterparty_rule_from_identification, counterparty_rule_parts,
                              counterparty_rule_value, default_effective_kind, effective_date, financial_fingerprint,
-                             first_matching_rule, match_rule, match_texts, pair_fingerprint)
+                             first_matching_rule, match_rule, match_texts, pair_fingerprint, rules_are_safe)
 from .client import _reject_constant, _unique_error_fields
 from .config import BudgetConfigError, _read_secret
 from .i18n import LANGUAGES
@@ -1247,8 +1247,7 @@ class BudgetAnalyticsStore(BudgetHTTPStore):
 
     def _snapshot_digest(self, session, owner):
         preview = self._account_projection(session, owner, classify=False)
-        _, safe = compile_rules(preview["rules"])
-        if safe:
+        if rules_are_safe(preview["rules"]):
             return preview["digest"]
         return self._account_projection(session, owner)["digest"]
 
