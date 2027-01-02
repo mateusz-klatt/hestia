@@ -1127,6 +1127,73 @@ class DeviceExchangeWebTests(unittest.IsolatedAsyncioTestCase):
             store.exchange("member", "Phone 4", generation=0, jti="j3", session_expires_at=pre_revoke_exp, **flags)
         self.assertEqual((still_barred.exception.status, still_barred.exception.code), (401, "native_session_required"))
 
+    async def test_opt_out_drops_unused_presence_successor_across_owners_and_when_barred(self):
+        from hestia import alarm
+
+        now = 1_700_000_000.0
+        store = device_token.DeviceTokenStore(self.sessions, clock=lambda: now, session_secret=self.secret)
+        store_sql.add_user("member", auth.hash_password("member password"), "viewer", path=self.path)
+        store_sql.add_user("second_owner", auth.hash_password("second password"), "viewer", path=self.path)
+        with self.sessions.begin() as session:
+            session.get(db.AppMeta, authz.POLICY_PHASE_KEY).value = authz.POLICY_PHASE_CUSTOM
+            session.get(db.User, "second_owner").budget_owner = True
+            session.add(db.PermissionGrant(username="member", permission_id=alarm.PERMISSION_REPORT))
+            session.add(db.PermissionGrant(username="member", permission_id="budget.view", target_owner="second_owner"))
+
+        flags = {
+            "delegated": True, "edit": True, "presence_opt_in": True,
+            "renew": True, "retry_renewal": True, "extend_hard_ttl": True, "presence_without_budget": True,
+        }
+        opt_out = {**flags, "presence_opt_in": False}
+        # 1. Ended Owner A token -> lost renewal creates member-owned presence-only successor -> member joins Owner B.
+        prior_a = store.exchange("member", "Phone A", generation=0, jti="ja", **flags)
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceiptDeviceToken, prior_a["token_id"]).expires_at = now - 1
+            session.query(db.PermissionGrant).filter_by(username="member", target_owner="second_owner").delete()
+        successor_self = store.exchange("member", "Phone A", prior_a["token"], generation=0, jti="ja", **flags)
+        self.assertEqual((successor_self["owner"], successor_self["issued_permissions"]), ("member", [alarm.PERMISSION_REPORT]))
+        with self.sessions.begin() as session:
+            session.add(db.PermissionGrant(username="member", permission_id="budget.view", target_owner="owner"))
+        with self.assertRaises(device_token.DeviceTokenError) as dropped:
+            store.exchange("member", "Phone A", prior_a["token"], generation=0, jti="ja", **opt_out)
+        self.assertEqual((dropped.exception.status, dropped.exception.code), (403, "budget_forbidden"))
+        with self.sessions() as session:
+            self.assertIsNotNone(session.get(db.BudgetReceiptDeviceToken, successor_self["token_id"]).revoked_at)
+            self.assertIsNone(session.get(db.BudgetReceiptDeviceToken, prior_a["token_id"]).renewed_to_id)
+
+        # Negative guards: ended cross-owner prior without an unused successor, and live cross-owner prior, stay 409.
+        with self.assertRaises(device_token.DeviceTokenError) as no_succ:
+            store.exchange("member", "Phone A", prior_a["token"], generation=0, jti="ja", **opt_out)
+        self.assertEqual((no_succ.exception.status, no_succ.exception.code), (409, "device_token_prior_invalid"))
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter_by(username="member", target_owner="owner").delete()
+            session.add(db.PermissionGrant(username="member", permission_id="budget.view", target_owner="second_owner"))
+        live_a = store.exchange("member", "Phone A Live", generation=0, jti="jal", **flags)
+        with self.sessions.begin() as session:
+            session.query(db.PermissionGrant).filter_by(username="member", target_owner="second_owner").delete()
+            session.add(db.PermissionGrant(username="member", permission_id="budget.view", target_owner="owner"))
+        with self.assertRaises(device_token.DeviceTokenError) as live_refused:
+            store.exchange("member", "Phone A Live", live_a["token"], generation=0, jti="jal", **opt_out)
+        self.assertEqual((live_refused.exception.status, live_refused.exception.code), (409, "device_token_prior_invalid"))
+
+        # 2. Barred pre-revoke session opting out of an ended token drops and revokes its unused successor.
+        phone_b = store.exchange("member", "Phone B", generation=0, jti="jb", session_expires_at=int(now + 3600), **flags)
+        other_b = store.exchange("member", "Phone B2", generation=0, jti="jb2", session_expires_at=int(now + 3600), **flags)
+        with self.sessions.begin() as session:
+            session.get(db.BudgetReceiptDeviceToken, phone_b["token_id"]).expires_at = now - 1
+        succ_b = store.exchange("member", "Phone B", phone_b["token"], generation=0, jti="jb",
+                                session_expires_at=int(now + 3600), **flags)
+        store.revoke("owner", other_b["token_id"])
+        with self.assertRaises(device_token.DeviceTokenError) as barred_opt_out:
+            store.exchange("member", "Phone B", phone_b["token"], generation=0, jti="jb",
+                           session_expires_at=int(now + 3600), **opt_out)
+        self.assertEqual((barred_opt_out.exception.status, barred_opt_out.exception.code), (403, "budget_forbidden"))
+        with self.sessions() as session:
+            succ_row = session.get(db.BudgetReceiptDeviceToken, succ_b["token_id"])
+            self.assertEqual(json.loads(succ_row.issued_permissions), ["budget.view"])
+            self.assertFalse(alarm.is_enrolled(session, succ_b["token_id"]))
+            self.assertIsNone(session.get(db.BudgetReceiptDeviceToken, phone_b["token_id"]).renewed_to_id)
+
 
 if __name__ == "__main__":
     unittest.main()

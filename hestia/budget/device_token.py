@@ -951,24 +951,42 @@ class DeviceTokenStore:
                 previous.renewed_to_id = None
 
     def _classify_prior_exchange(self, session, prior_token, *, owner, actor, moment, issued,
-                                 renew, retry_renewal, barred, presence_without_budget):
+                                 renew, retry_renewal, barred, presence_without_budget, presence_opt_in=True):
         if prior_token is None:
             return None, None, None, issued
-        previous = self._prior_device(
-            session, prior_token, owner, actor, allow_presence_owner_change=presence_without_budget,
-        )
+        try:
+            previous = self._prior_device(
+                session, prior_token, owner, actor, allow_presence_owner_change=presence_without_budget,
+            )
+        except DeviceTokenError:
+            if not (renew and retry_renewal and presence_without_budget and not presence_opt_in):
+                raise
+            # Ended delegated token whose lost renewal created an actor-owned presence-only successor (vesta#205).
+            row, digest = self._lookup_prior_row(session, prior_token)
+            if (
+                not _accepted(None if row is None else row.token_hmac, digest)
+                or (row.actor or row.owner) != actor
+                or alarm.device_token_live(row, moment)
+            ):
+                raise
+            successor = _unused_renewal_successor(
+                session, row, owner, actor, moment, allow_presence_owner_change=True,
+            )
+            if successor is None or not (successor.owner == actor and presence_only(successor)):
+                raise
+            return successor, None, row, frozenset()
         if alarm.device_token_live(previous, moment):
             return previous, None, None, issued
         if not renew:
             raise DeviceTokenError(409, _PRIOR_INVALID)
         if previous.revoked_at is None and alarm.PERMISSION_REPORT in _issued_mask(previous):
             return None, previous, None, issued
-        if retry_renewal and not barred:
+        if retry_renewal and (not barred or (presence_without_budget and not presence_opt_in)):
             successor = _unused_renewal_successor(
                 session, previous, owner, actor, moment, allow_presence_owner_change=presence_without_budget,
             )
             if successor is not None:
-                return successor, None, previous, issued
+                return successor, None, previous, frozenset() if barred else issued
         return None, None, None, issued - {alarm.PERMISSION_REPORT}
 
     @staticmethod
@@ -1122,7 +1140,7 @@ class DeviceTokenStore:
             previous, ended, ended_retry, issued = self._classify_prior_exchange(
                 session, prior_token, owner=owner, actor=actor, moment=moment, issued=issued,
                 renew=renew, retry_renewal=retry_renewal, barred=barred,
-                presence_without_budget=presence_without_budget,
+                presence_without_budget=presence_without_budget, presence_opt_in=presence_opt_in,
             )
             issued = self._narrow_prior_issued(issued, previous, barred=barred)
             if (
@@ -1192,8 +1210,7 @@ class DeviceTokenStore:
                 session, ended, _issued_mask(ended) - {alarm.PERMISSION_REPORT}, by_phone=not presence_opt_in,
             )
 
-    def _prior_device(self, session, prior_token, owner, actor, *, allow_presence_owner_change=False):
-        """The device of ``actor`` on this ledger that the token belongs to, whatever its state."""
+    def _lookup_prior_row(self, session, prior_token):
         modern = _modern_bearer(prior_token) is not None
         legacy = _bearer_token(prior_token)
         if not modern and legacy is None:
@@ -1206,6 +1223,11 @@ class DeviceTokenStore:
         except BudgetConfigError:
             raise DeviceTokenError(409, _PRIOR_INVALID) from None
         row = session.scalar(select(DeviceToken).where(DeviceToken.token_hmac == digest))
+        return row, digest
+
+    def _prior_device(self, session, prior_token, owner, actor, *, allow_presence_owner_change=False):
+        """The device of ``actor`` on this ledger that the token belongs to, whatever its state."""
+        row, digest = self._lookup_prior_row(session, prior_token)
         owner_ok = row is not None and (
             row.owner == owner or (allow_presence_owner_change and (owner == actor or presence_only(row)))
         )
