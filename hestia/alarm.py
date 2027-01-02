@@ -1375,12 +1375,14 @@ class AlarmEngine:
         armed_notice_before = None if armed_notice_row is None else armed_notice_row.value
         armed_members_row = session.get(AppMeta, _MISSING_ARMED_MEMBERS_KEY)
         armed_members_before = None if armed_members_row is None else json.loads(armed_members_row.value)
+        prior_audit_ids: dict[str, int | None] = {}
         if current_unsent is not None and armed_members_before is not None and (
             armed_members_before[0] == current_unsent or armed_notice_before == armed_members_before[0]
         ):
+            prior_audit_ids = dict(armed_members_before[1])
             prior_armed = {
-                name for name, saved_id in armed_members_before[1]
-                if noted.get(name) == current_unsent and _uncounted_audit_id(session, name) == saved_id
+                name for name, saved_id in prior_audit_ids.items()
+                if noted.get(name) == current_unsent and _uncounted_audit_id(session, name) in (saved_id, None)
             }
         elif current_unsent is not None and armed_notice_before == current_unsent:
             prior_armed = {name for name, notice in noted.items() if notice == current_unsent}
@@ -1409,7 +1411,7 @@ class AlarmEngine:
             session.delete(unsent)
             current_unsent = None
         armed_after = sorted(
-            [name, _uncounted_audit_id(session, name)]
+            [name, _uncounted_audit_id(session, name) or prior_audit_ids.get(name)]
             for name in armed_missing
             if current_unsent is not None and noted.get(name) == current_unsent
         )

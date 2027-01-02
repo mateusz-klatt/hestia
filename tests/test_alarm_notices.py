@@ -1144,6 +1144,30 @@ class NoticeTests(unittest.TestCase):
             self.assertIsNone(session.get(db.AppMeta, alarm._MISSING_ARMED_NOTICE_KEY))
             self.assertIsNone(session.get(db.AppMeta, alarm._MISSING_ARMED_MEMBERS_KEY))
 
+        # Pruning the member_uncounted audit row while the manual-arm notice is still unsent preserves it (#736).
+        self._both_home()
+        self._count("lodger", "home")
+        self.notifier.offline = True
+        self.engine.withdraw_presence("lodger-phone", "lodger")
+        self.engine.set_mode("armed", "owner")
+        pruned_notice_id = self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING)
+        self.assertIsNotNone(pruned_notice_id)
+        with self.sessions.begin() as session:
+            saved_audit_id = alarm._uncounted_audit_id(session, "lodger")
+            self.assertIsNotNone(saved_audit_id)
+            session.query(db.Audit).filter_by(action=alarm.AUDIT_MEMBER_UNCOUNTED, target="lodger").delete()
+            self.assertIsNone(alarm._uncounted_audit_id(session, "lodger"))
+        self.engine.set_mode("auto", "owner")
+        self.engine.unenroll("spouse-phone")
+        self.engine.set_mode("armed", "owner")
+        after_id = self.engine.idle_notice(alarm.PUSH_MEMBER_MISSING)
+        self.assertIsNotNone(after_id)
+        with self.sessions() as session:
+            self.assertEqual(
+                json.loads(session.get(db.AppMeta, alarm._MISSING_ARMED_MEMBERS_KEY).value),
+                [after_id, [["lodger", saved_audit_id]]],
+            )
+
 
 class NoticeApiTests(unittest.IsolatedAsyncioTestCase):
     asyncSetUp = test_alarm_api.AlarmApiTests.asyncSetUp
