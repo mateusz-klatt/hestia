@@ -4,6 +4,7 @@ from __future__ import annotations
 from copy import deepcopy
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import tempfile
 import threading
@@ -18,7 +19,7 @@ from sqlalchemy import delete, event, select
 
 from hestia import db
 from hestia.budget.analytics_core import AnalyticsError, financial_fingerprint
-from hestia.budget import analytics_core, analytics_store
+from hestia.budget import analytics_core, analytics_store, month_budget
 from hestia.budget.analytics_store import BudgetAnalyticsStore
 from hestia.budget.views import BudgetAccessDenied, BudgetUsersBackendRequired
 from hestia.budget.store import BudgetNotFound
@@ -1326,3 +1327,62 @@ class SpendingLimitStoreTests(AnalyticsCase):
                         if row["entry_reference"] == "card-repay")
         self.assertEqual(reverted["effective"], {"kind": "transfer", "category_id": None, "source": "default", "rule_id": None})
         self.assertEqual(views.overview("owner", "2026-11")["currencies"][0]["expenses"], "1000")
+
+
+class KeptBudgetPeriodTests(AnalyticsCase):
+    """Unchanged entries keep their chosen budget_period when config or the rule key is temporarily unavailable (#726)."""
+
+    def test_omitted_budget_period_is_kept_across_missing_config_and_rule_key(self):
+        salary = self.store.create_category("owner", "Synthetic salary")["id"]
+        iban = "PL61109010140000071219812874"
+        secret = self.rule_key_file.read_bytes()
+        with self.sessions.begin() as session:
+            session.add(db.BudgetTransactionMetadata(
+                account_id=self.accounts["b"], entry_reference="credit", owner="owner",
+                ledger_fingerprint=self.fingerprint("b", "credit"),
+                payload_json=json.dumps({"debtor_accounts": [{"scheme": "IBAN", "identification": iban}]}),
+                provenance_json="{}", source="api", observed_at=self.now, version=1,
+            ))
+            session.add(db.BudgetRule(
+                id="rule-iban-salary", owner="owner", field="counterparty_account", operator="equals",
+                value=analytics_core.counterparty_rule_from_identification(iban, secret, owner="owner"),
+                category_id=salary, kind="income", priority=1, enabled=True, version=1,
+                created_at=self.now, updated_at=self.now,
+            ))
+        config = json.dumps({"owner": {"income_category_ids": [salary], "income_window_start_day": 26}})
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: config}):
+            saved = self.annotation(account="b", reference="credit", mode="auto", budget_period="2027-01")
+            self.assertEqual(saved["budget_period"], "2027-01")
+            version = saved["version"]
+
+            # Unchanged entry + omitted budget_period with unreadable rule key keeps 2027-01; explicit fails 400.
+            with mock.patch.object(self.store, "_rule_key_context", return_value=None):
+                kept_key = self.annotation(account="b", reference="credit", mode="auto",
+                                           expected_version=version, label="Synthetic note 1")
+                self.assertEqual((kept_key["budget_period"], kept_key["label"]), ("2027-01", "Synthetic note 1"))
+                version = kept_key["version"]
+                with self.assertRaises(AnalyticsError) as refused:
+                    self.annotation(account="b", reference="credit", mode="auto",
+                                    expected_version=version, budget_period="2026-12")
+                self.assertEqual((refused.exception.code, refused.exception.status),
+                                 ("budget_analytics_invalid_request", 400))
+
+        # Unchanged entry + omitted budget_period with missing or broken month config keeps 2027-01.
+        for bad_config, note in (("", "Synthetic note 2"), ("{", "Synthetic note 3")):
+            with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: bad_config}):
+                kept = self.annotation(account="b", reference="credit", mode="auto",
+                                       expected_version=version, label=note)
+                self.assertEqual((kept["budget_period"], kept["label"]), ("2027-01", note))
+                version = kept["version"]
+
+        # Explicit budget_period with broken config still raises BudgetConfigError.
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: "{"}), \
+                self.assertRaises(month_budget.BudgetConfigError):
+            self.annotation(account="b", reference="credit", mode="auto",
+                            expected_version=version, budget_period="2026-12")
+
+        # Bank-changed entry + omitted budget_period with missing config still clears to None.
+        self.change_transaction("b", "credit", amount="99.99")
+        with mock.patch.dict(os.environ, {month_budget.MONTH_CONFIG_ENV: ""}):
+            cleared = self.annotation(account="b", reference="credit", mode="auto", expected_version=version)
+            self.assertIsNone(cleared["budget_period"])
